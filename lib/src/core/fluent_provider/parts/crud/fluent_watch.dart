@@ -46,6 +46,8 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
     bool dirty = false;
     // Set by onCancel: nothing runs, emits or arms a timer afterwards (a refresh in flight stops at its next step).
     bool cancelled = false;
+    // The table was emptied since the last result: with its database gone (`deleteDatabases`) the result is empty.
+    bool cleared = false;
     Set<String> shown = {};
     // Tables (not model types: one model may live in several tables or databases) whose changes can alter the result.
     final Set<String> loaded;
@@ -84,6 +86,7 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
             policy: policy,
           ));
           if (cancelled || controller.isClosed) return;
+          if (!dirty) cleared = false;
           shown = {for (final T m in result) if (m.primaryKeyValue != null) _tupleKey(m.primaryKeyValue as Object)};
           controller.add(result);
           // Rows that expire leave the result without any change event: look again when the next one does.
@@ -97,10 +100,18 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
           }
         } while (dirty && !cancelled);
       } catch (e, s) {
-        if (!cancelled && !controller.isClosed) controller.addError(e, s);
+        if (cancelled || controller.isClosed) return;
+        if (cleared && e is FluentException && const {FluentErrorCode.engineClosed, FluentErrorCode.databaseNotOpen, FluentErrorCode.notInitialized}.contains(e.code)) {
+          shown = {};
+          controller.add(const []);
+        } else {
+          controller.addError(e, s);
+        }
       } finally {
         running = false;
       }
+      // A change that arrived while the failed query ran: the error ended the loop, the change still counts.
+      if (dirty && !cancelled) unawaited(refresh());
     }
 
     // Whether [events] can change the result (see the doc above); errors count as "yes".
@@ -143,6 +154,7 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
       onListen: () {
         changes = FluentEngine().changeStream.where((e) => watched.contains('${e.dbName}/${e.table}')).listen((event) {
           if (cancelled) return;
+          if (event.kind == FluentChangeKind.clear && event.table == tableName && event.dbName == dbName) cleared = true;
           pending.add(event);
           frame ??= Timer(coalesce, onFrame);
         });
@@ -253,6 +265,8 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
       } finally {
         running = false;
       }
+      // A change that arrived while the failed query ran: the error ended the loop, the change still counts.
+      if (dirty && !cancelled) unawaited(refresh());
     }
 
     controller = StreamController<R>(

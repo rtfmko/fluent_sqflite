@@ -233,11 +233,17 @@ void main() {
 
     test('a throwing delete in the reset branch ends as the original typed error', () async {
       File(await fileOf('db6_throw')).writeAsBytesSync(List<int>.filled(4096, 0x41));
-      FluentLifecycleHooks.deleteFile = (String _) async => throw StateError('boom');
+      int deletes = 0;
+      FluentLifecycleHooks.deleteFile = (String _) async {
+        deletes++;
+        throw StateError('boom');
+      };
       await expectLater(
         FluentDb.init([FluentGroup(dbKey: FluentDbKey('db6_throw'), providerList: [items('r')], resetOnSchemaError: true)]),
-        throwsA(isA<FluentException>()),
+        throwsA(isA<FluentException>().having((e) => '${e.message} ${e.cause}', 'the failed open, not the failed delete', isNot(contains('boom')))),
       );
+      expect(deletes, greaterThan(0), reason: 'the recreation was tried');
+      expect(File(await fileOf('db6_throw')).readAsBytesSync(), List<int>.filled(4096, 0x41), reason: 'the file is left as it was');
     });
   });
 

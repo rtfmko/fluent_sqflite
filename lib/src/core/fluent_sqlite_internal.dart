@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'dart:ui' show Color, Locale;
@@ -15,6 +15,7 @@ import 'package:sqflite/sqflite.dart';
 import '../internal.dart';
 
 part '../core/fluent_analyzer/fluent_analyzer.dart';
+part '../core/fluent_analyzer/fluent_sql_values.dart';
 part '../core/fluent_engine/fluent_engine.dart';
 part '../core/fluent_engine/fluent_engine_queue.dart';
 part '../core/fluent_engine/fluent_transaction_scope.dart';

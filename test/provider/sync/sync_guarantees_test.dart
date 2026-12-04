@@ -220,14 +220,13 @@ void main() {
           if (state == LocalState.trashSynced && serverDeletes) continue; // the server has it deleted already
           for (final Policy policy in Policy.values) {
             final String name = 'G24: ${soft ? 'soft' : 'hard'} model, local ${state.name}, server ${serverDeletes ? 'deletes' : 'edits'}, ${policy.name}';
-            final bool known = _knownBug(soft, state, serverDeletes, policy) != null;
-            test(name, skip: _knownBug(soft, state, serverDeletes, policy), () async {
+            test(name, () async {
               if (soft) {
                 await _g24Case<GItem>(db, items, si, (n) => GItem(id: 1, name: n), (m) => m.name, state, serverDeletes, policy, trashOf);
               } else {
                 await _g24Case<GNote>(db, notes, sn, (n) => GNote(id: 1, name: n), (m) => m.name, state, serverDeletes, policy, null);
               }
-              if (!known) await finish();
+              await finish();
             });
           }
         }
@@ -843,9 +842,6 @@ void main() {
 class _Rollback implements Exception {
   const _Rollback();
 }
-
-/// The G24 cases the code does not keep yet (BUG skips; see the report).
-String? _knownBug(bool soft, LocalState state, bool serverDeletes, Policy policy) => null;
 
 /// One G24 case: row 1 in local [state], the server edits or deletes it, a pull with [policy]; checks the documented
 /// effect on row 1 (and that row 2 is untouched).

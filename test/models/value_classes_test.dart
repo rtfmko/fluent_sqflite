@@ -524,20 +524,6 @@ void main() {
     });
   });
 
-  group('FluentDbKey', () {
-    test('keys of the same name are equal and usable as map keys', () {
-      final a = FluentDbKey('cache');
-      final b = FluentDbKey('cache');
-      expect(a, b);
-      expect(a.hashCode, b.hashCode);
-      expect(a, isNot(FluentDbKey('other')));
-      expect({a: 1}[b], 1);
-      expect(<FluentDbKey>{a, b}, hasLength(1));
-      expect(a.toString(), 'cache');
-      expect(a == Object(), isFalse);
-    });
-  });
-
   group('FluentDbDataType.fromType', () {
     test('maps Dart values to SQLite storage classes', () {
       expect(FluentDbDataType.fromType(1), FluentDbDataType.integer);

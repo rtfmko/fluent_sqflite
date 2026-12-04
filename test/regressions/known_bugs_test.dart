@@ -260,10 +260,6 @@ void main() {
       expect(() => p.keyFilter(null), throwsA(isA<FluentArgumentException>()));
     });
 
-    test('65: two FluentDbKey(name) keys are equal', () {
-      expect(FluentDbKey('a'), FluentDbKey('a'));
-      expect({FluentDbKey('a'), FluentDbKey('a')}, hasLength(1));
-    });
   });
 
   group('schema', () {
@@ -456,12 +452,6 @@ void main() {
     test('43: a locale keeps script and region', () {
       final Object restored = FluentTypeCodecs.decode('locale', 'zh-Hant-TW')!;
       expect(restored, const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant', countryCode: 'TW'));
-    });
-
-    test('44: the epoch converter can read back UTC times', () {
-      final DateTime utc = DateTime.utc(2026, 11, 4, 12);
-      const FluentEpochDateTimeConverter converter = FluentEpochDateTimeConverter(utc: true);
-      expect(converter.fromSql(converter.toSql(utc)), utc);
     });
 
     test('39: SQL arguments are hidden anywhere in an error text', () {

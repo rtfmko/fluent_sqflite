@@ -16,6 +16,9 @@ metadata:
 
 ## Rules
 
+- Never write values into SQL text (`FluentFilter("\"email\" = '$email'")` is SQL injection): raw SQL takes `?` and
+  arguments (`FluentFilter('"email" = ?', [email])`, `rawQuery(sql, arguments: [...])`). The library reports text
+  values in raw SQL as `sqlValues` (hint) and injection-like SQL as `sqlInjection` (warning); see `doc/security.md`.
 - Build conditions with `FluentFilter`, never by string concatenation. Pass Dart values as they are
   (`FluentFilter.eq('done', true)`, `FluentFilter.gte('created_at', DateTime(2026))`, enums): each is stored like its column on save (converter, enum by name or index, `dateTimeFormat`).
 - `contains` / `startsWith` / `endsWith` take the text literally (`%` / `_` escaped); `like` keeps wildcards.

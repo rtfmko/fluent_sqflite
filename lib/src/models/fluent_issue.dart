@@ -64,6 +64,10 @@ enum FluentIssueKind {
   /// A synced table uses auto-increment keys: two devices create the same id.
   syncKey(FluentIssueType.hint, impact: FluentIssueImpact.high),
 
+  /// The same raw SQL (a hand-written `FluentFilter`, `rawQuery`, `execute`) ran with different text values written
+  /// into it: values from a user can change such a query (SQL injection). Pass them as arguments (`?`).
+  sqlValues(FluentIssueType.hint, impact: FluentIssueImpact.high),
+
   /// Reads load relations several levels deep and are slow.
   relations(FluentIssueType.hint),
 
@@ -162,6 +166,10 @@ enum FluentIssueKind {
   tuningReverted(FluentIssueType.autoFix),
 
   // ---- warnings -----------------------------------------------------------------------------------------------------
+
+  /// Raw SQL that looks like an injection: an always-true comparison of texts after `OR`, a comment right after a text
+  /// that swallows a quote, or a second statement in a filter. Reported, never blocked; checked also without hints.
+  sqlInjection(FluentIssueType.warning),
 
   /// A setting that cannot work was replaced by a safe one.
   configFallback(FluentIssueType.warning),

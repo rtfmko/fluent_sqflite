@@ -64,20 +64,25 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   static const String _sqlNowMs = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
   /// The version columns of a `FluentSyncable` provider, or `null`.
-  ({String version, String synced})? get _syncColumns {
+  ({String version, String synced, String changed})? get _syncColumns {
     final FluentProvider<T> self = this;
     if (self is! FluentSyncable) return null;
     final FluentSyncable sync = self as FluentSyncable;
-    return (version: sync.syncVersionColumn, synced: sync.syncedVersionColumn);
+    return (version: sync.syncVersionColumn, synced: sync.syncedVersionColumn, changed: sync.syncChangedAtColumn);
   }
 
   /// SQL assignments keeping the sync versions: a local change raises `sync_version`; a change received from the
   /// server ([synced]) marks the row synced. Empty for providers without sync.
+  ///
+  /// A local change also sets `sync_changed_at` when the row had nothing waiting (SQLite reads the old values for every
+  /// assignment of one `UPDATE`): the time the oldest unsent change was made, in the same statement.
   List<String> _versionSet({required bool synced}) {
-    final ({String version, String synced})? c = _syncColumns;
+    final ({String version, String synced, String changed})? c = _syncColumns;
     if (c == null) return const [];
     final String v = c.version.quotedIdentifier;
-    return synced ? ['${c.synced.quotedIdentifier} = $v'] : ['$v = $v + 1'];
+    final String s = c.synced.quotedIdentifier;
+    final String at = c.changed.quotedIdentifier;
+    return synced ? ['$s = $v'] : ['$at = CASE WHEN $v > $s THEN $at ELSE $_sqlNow END', '$v = $v + 1'];
   }
 
   /// `UPDATE` of [set] (+ [extra] SQL assignments, e.g. [FluentUpdate]s) on the rows matching [where].
@@ -90,6 +95,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// Updates [set] (and the [computed] SQL assignments) on the rows matching [where], keeping the sync versions (see
   /// [_versionSet]).
   Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const []}) {
+    if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed));
     final List<String> extra = [...computed, ..._versionSet(synced: synced)];
     if (extra.isEmpty) return ex.update(tableName.quotedIdentifier, set.quotedKeys, where: _clause(where), whereArgs: _args(where));
     final (String sql, List<Object?> args) = _updateSql(set, where, extra);
@@ -304,6 +310,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   Future<List<_WrittenRow>> _writeRows(DatabaseExecutor ex, List<Map<String, dynamic>> rows, FluentSaveStrategy strategy, {List<String>? conflictOn, bool synced = false, List<int>? calls}) async {
     final Set<String> keys = keyColumnNames;
     final List<String> match = conflictOn ?? keys.toList();
+    // Event routes (sync engine 2): the changes of this write become outbox entries in its transaction.
+    if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturingRows(ex, rows, match, () => _writeRows(ex, rows, strategy, conflictOn: conflictOn, calls: calls));
     if (calls != null && calls.length > 1) {
       final List<int> groups = await _orderedCallGroups(ex, rows, calls, strategy, match);
       if (groups.length > 1) {
@@ -499,14 +507,14 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     toInsert.sort(); // in item order, as one call per item would insert them: generated keys do not depend on merging (G7)
     if (toInsert.isNotEmpty) {
       final Batch inserts = ex.batch();
-      final ({String version, String synced})? sync = _syncColumns;
+      final ({String version, String synced, String changed})? sync = _syncColumns;
       final _StatementCache cache = _StatementCache();
       final String table = tableName.quotedIdentifier;
       for (final int i in toInsert) {
         final Map<String, Object?> row = {
           ...rows[i],
           if (times != null) ...{times.created: now, times.updated: now},
-          if (sync != null) ...{sync.version: 1, sync.synced: synced ? 1 : 0},
+          if (sync != null) ...{sync.version: 1, sync.synced: synced ? 1 : 0, sync.changed: synced ? 0 : now},
         };
         if (row.isEmpty) {
           inserts.insert(table, row);
@@ -892,8 +900,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// Why [column] cannot be set by a field update (a column the library keeps), or `null` when it can.
   String? _libraryColumnHint(String column) {
     if (column == _softDeleteColumn) return 'Use delete() / deleteWhere() to move rows to the trash and trash.restore() / trash.restoreWhere() to bring them back.';
-    final ({String version, String synced})? sync = _syncColumns;
-    if (sync != null && (column == sync.version || column == sync.synced)) {
+    final ({String version, String synced, String changed})? sync = _syncColumns;
+    if (sync != null && (column == sync.version || column == sync.synced || column == sync.changed)) {
       return 'Sync versions are kept by the library: every local write marks the row changed, syncWithServer marks it pushed.';
     }
     if (column == _expiryColumn) return "The expiry comes from the model's timeToLive: save the model again to renew it; clearExpired() removes expired rows.";
@@ -999,6 +1007,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
 
   /// Soft-deletes the not yet deleted rows matching [where]; owned soft-deletable children get the same [stamp].
   Future<int> _softDeleteWhere(DatabaseExecutor ex, FluentFilter where, Object stamp, {bool synced = false}) async {
+    if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _softDeleteWhere(ex, where, stamp));
     final String column = _softDeleteColumn!;
     _mayHaveTrash = true; // saves look for their keys in the trash from now on
     final FluentFilter alive = where.and(FluentFilter.isNull(column.quotedIdentifier));
@@ -1017,6 +1026,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// Restores the soft-deleted rows matching [where] (only those deleted at [stamp], when given) and the owned
   /// children that were deleted together with them.
   Future<int> _restoreWhere(DatabaseExecutor ex, FluentFilter where, {Object? stamp, bool synced = false}) async {
+    if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _restoreWhere(ex, where, stamp: stamp));
     final String column = _softDeleteColumn!;
     FluentFilter deleted = where.and(stamp == null ? FluentFilter.isNotNull(column.quotedIdentifier) : FluentFilter('${column.quotedIdentifier} = ?', [stamp]));
     // A row whose owner is still in the trash stays there: restoring it alone would make a visible orphan.
@@ -1081,6 +1091,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// What SQLite's `ON DELETE CASCADE` removes without passing through a provider is prepared first, for the rows
   /// of [where] and every cascaded descendant: sync tombstones (unless [synced]) and the polymorphic clean-up.
   Future<int> _hardDeleteWhere(DatabaseExecutor ex, FluentFilter where, {bool synced = false}) async {
+    if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _hardDeleteWhere(ex, where), deletes: true);
     // Sync: the server learns about the deletion with the next push — also of owned children the cascade removes.
     if (!synced) await _writeTombstones(ex, where);
     await _polymorphicCascade(ex, where, synced: synced);
@@ -1224,7 +1235,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     final String column = _softDeleteColumn!;
     FluentFilter deleted = FluentFilter.isNotNull(column.quotedIdentifier);
     // Sync: a deletion the server has not received yet stays in the trash until it is pushed.
-    final ({String version, String synced})? sync = _syncColumns;
+    final ({String version, String synced, String changed})? sync = _syncColumns;
     if (sync != null) deleted = deleted.and(FluentFilter('${sync.version.quotedIdentifier} <= ${sync.synced.quotedIdentifier}'));
     if (olderThan <= Duration.zero) return deleted;
     final DateTime now = FluentClock.now();

@@ -55,6 +55,10 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
   /// Column holding the last version sent to the server (kept by the library).
   String get syncedVersionColumn => 'synced_version';
 
+  /// Column holding when the oldest change not sent yet was made (epoch ms; 0 while nothing waits or the change is
+  /// older than the column; kept by the library).
+  String get syncChangedAtColumn => 'sync_changed_at';
+
   /// Syncs running per provider: a second call while one runs waits for it (and shares it when it does the same).
   static final Map<Object, (String, Future<Object?>)> _running = {};
 
@@ -251,6 +255,8 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
       } finally {
         running = false;
       }
+      // A change that arrived while the failed query ran: the error ended the loop, the change still counts.
+      if (dirty && !controller.isClosed) unawaited(refresh());
     }
 
     void schedule() => frame ??= Timer(coalesce, () {
@@ -329,10 +335,12 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
       if (push) {
         // Rows sent in this sync and edited again meanwhile wait for the next sync (no endless round trips).
         final Set<String> sent = {};
+        Object? after; // the last key of the batch before: the next batch goes on from there (linear, not quadratic)
         for (int round = 0; round < 10000; round++) {
           stopIfCancelled();
-          final FluentSyncBatch<T> batch = await pendingSyncBatch(where: where, limit: batchSize, skip: rejected);
+          final FluentSyncBatch<T> batch = await pendingSyncBatch(where: where, limit: batchSize, skip: rejected, after: after);
           if (batch.isEmpty) break;
+          if (batch.versions.isNotEmpty) after = batch.versions.last.$1;
           final List<String> keys = [for (final (Object id, int _) in batch.versions) _syncKeyText(id)];
           if (keys.isNotEmpty && batch.deletedKeys.isEmpty && keys.every(sent.contains)) break;
           sent.addAll(keys);
@@ -340,9 +348,19 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
           // meanwhile): deleting one later must tell the server.
           await markSent(batch);
           // A cancel stops waiting: the batch stays pending (the server may have it already; it is sent again).
-          final FluentPushResult<T> answer = await _unlessCancelled(_inCallback(() => onPush!(batch)), cancel);
-          stopIfCancelled(); // cancelled while the answer was on its way: it is ignored (the batch is sent again)
+          final FluentPushResult<T> answer;
+          try {
+            answer = await _unlessCancelled(_inCallback(() => onPush!(batch)), cancel);
+            stopIfCancelled(); // cancelled while the answer was on its way: it is ignored (the batch is sent again)
+          } on _SyncCancelled {
+            await recordPushFailed(batch, null);
+            rethrow;
+          } catch (e) {
+            await recordPushFailed(batch, FluentLog.redact('$e'));
+            rethrow;
+          }
           if (!answer.isAccepted) {
+            await recordPushFailed(batch, FluentLog.redact(answer.error == null ? 'the server did not accept the changes' : '${answer.error}'));
             return failed('the server did not accept the changes (FluentPushResult.failed${answer.error == null ? '' : ': ${FluentLog.redact('${answer.error}')}'})', error: answer.error);
           }
           // Only keys of this batch count: an unknown key refuses nothing that was sent.

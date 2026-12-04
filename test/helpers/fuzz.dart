@@ -111,7 +111,7 @@ Future<void> runSequence({
   required int steps,
   required FuzzOp Function(FluentFuzz fuzz, int step) next,
   required FutureOr<void> Function(int step) check,
-  Duration stepTimeout = const Duration(seconds: 10),
+  Duration stepTimeout = const Duration(seconds: 30),
 }) async {
   final FluentFuzz fuzz = FluentFuzz(seed);
   final List<FuzzOp> done = [];

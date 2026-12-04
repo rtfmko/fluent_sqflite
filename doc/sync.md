@@ -83,6 +83,12 @@ print('${result.pushed} sent, ${result.pulled} received, ${result.conflicts} con
 
 * **Change tracking is automatic.** Every local write raises the row's `sync_version`; a push marks only the version
   it sent, so edits made meanwhile go with the next push. Rows received from the server are not sent back.
+  `sync_changed_at` keeps since when the oldest unsent change waits (set in the same statement, 0 for rows changed
+  before the column existed). A partial index of the waiting rows (`idx_<table>_unsynced`) lets a sync find them
+  without reading the synced ones: its cost follows what waits, not the size of the table.
+* **Push records:** every row and deletion a push sends or tries to send has a record in `__fluent_outbox`
+  (attempts, status, last error, when it was sent, how long it waited). Only syncs write them, never a local write;
+  `clearTable` / `FluentDb.clear` drop them with the table's data.
 * **Push:** batches of `batchSize` (default 500, `null`: all at once), in key order. `FluentPushResult.accepted` may
   return the server's version of the rows (`updated`: its ids, times; stored as synced) and the keys it refused
   (`rejected`: they stay waiting, counted in `result.rejected`). `FluentPushResult.failed` or an exception keeps
@@ -177,3 +183,174 @@ final Future<FluentSyncResult<Todo>> sync = todos.syncWithServer(onPush: push, o
 token.cancel();
 if ((await sync).isCancelled) return; // not an error
 ```
+
+## Automatic sync and background workers
+
+Declare once what to sync and how to reach the server, in a **top-level function**: the app and a background worker
+call the same function (a worker isolate has none of the app's objects).
+
+```dart
+FluentSyncSetup syncSetup() => FluentSyncSetup(
+  groups: [FluentGroup(dbKey: appDb, providerList: [ProjectProvider(), OrderProvider()])],
+  routes: [
+    // A mirrored table: the latest state of changed rows is pushed, the server's changes are pulled.
+    FluentRoute.state<Project>(onPush: api.pushProjects, onPull: api.pullProjects),
+    // Events: every committed change the test accepts becomes an entry, sent one by one.
+    FluentRoute.event<Order>('status',
+        when: (old, now) => now != null && old?.status != now.status,
+        send: FluentSend.one((e) async => await api.setStatus(e.model!, key: e.key) ? const FluentSendResult.sent() : const FluentSendResult.retryLater())),
+    // Another API for the same table, in batches, after the status changes of the same order.
+    FluentRoute.event<Order>('complete',
+        when: (old, now) => now?.status == 'done' && old?.status != 'done',
+        send: FluentSend.batch((b) async => [for (final ok in await api.complete(b)) ok ? const FluentSendResult.sent() : const FluentSendResult.retryLater()], max: 10),
+        after: ['status']),
+  ],
+  reachability: FluentReachability.check(api.ping), // or .host('api.example.com'), or .stream(yourConnectivity)
+  ready: () => auth.isSignedIn,
+);
+
+final FluentAutoSync sync = await FluentDb.autoSync(syncSetup); // instead of FluentDb.init
+await sync.syncNow();                                            // a "sync" button, pull-to-refresh
+sync.status.listen((s) => ...);                                 // online, running, pending, needsAttention, lastError
+final FluentSyncStats stats = await sync.stats();                // per route: pending, sent, failed, dead, attempts, waits
+final List<FluentOutboxEntry<Object?>> queue = await sync.entries(); // every entry: status, attempts, error, wait
+```
+
+* **Two kinds of route.** `FluentRoute.state` mirrors a `FluentSyncable` table (`syncWithServer` on the triggers).
+  `FluentRoute.event` sends changes as events: an entry is written **in the same transaction** as the change (a
+  rolled-back change leaves none), with the row as it was then (`entry.model`; for a deletion the row before it). One
+  table may have several event routes (other APIs); `coalesce: true` keeps only the latest waiting entry of a row.
+* **When it sends.** After a local write, by the route's `FluentWindow`: at `maxItems` waiting, after `quiet` without a
+  new change, or when the oldest waited `maxWait`; also when the server can be reached again, when the app comes back
+  to the foreground, every `pullEvery` (pull; default only on the triggers), on `syncNow()`, and at once when the app
+  goes to the background. A run that could move nothing (`ready` says no, a worker holds the file, the server refuses
+  the rows) is tried again by itself after 5 s, then less often, up to 5 min; after sign-in call `syncNow()`.
+* **Order and errors.** Entries of one row go in order; a failed one holds only its own row. `after:` holds a route
+  until the named ones have nothing earlier for the same row. `FluentSendResult.sent` / `retryLater(after:)` /
+  `rejected(reason)` per entry. A thrown error: no answer (network, timeout), 5xx, 408, 429 → the entry is tried again
+  later (backoff with jitter) and the rest of the queue goes on; three such failures in a row stop their route (it backs
+  off, or waits as long as `Retry-After` says) while the other routes go on; when no route gets an answer the run ends
+  and the status says offline. 401 / 403 → the route pauses (`needsAttention`) until `syncNow()`; other 4xx → `dead`.
+  After `maxAttempts` (10) an entry is `dead` (calls without an answer and 401 / 403 do not count, so a phone without
+  a connection never makes entries dead): `retry(entry)`, `retryFailed()` or `discard(entry)`.
+* **Delivery is at least once.** Every entry has an idempotency key (`entry.key`; `FluentSyncBatch.idempotencyKey(model)`
+  and `deletedIdempotencyKeys` for state routes): the same for every try, in every isolate. Send it; the server drops
+  repeats by it.
+* **Reachability without plugins.** Dart cannot hear the system's network changes without a plugin, so the engine
+  asks only when something waits and only in the foreground: `host` opens a TCP connection (nothing is sent), `check`
+  is your own call, `stream` takes your plugin's values. Offline waits grow from `offlineRetry` (5 s) to 5 min;
+  `stableFor` (2 s) guards against flapping networks. Without `reachability`, a run whose calls get no answer marks it
+  offline.
+* **Retention.** Sent entries stay listed `keepSent` (7 days), dead / discarded ones `keepDead` (30 days); purged by the
+  app (never by a worker).
+
+### Background workers
+
+> **Important — callbacks run without the app.** A background worker runs `syncSetup()` in its own isolate: none
+> of the app's objects exist there (no providers / blocs / GetIt registrations, no signed-in user in memory, no
+> `BuildContext`). Everything the callbacks use must be made **inside the callback or the setup function**: create
+> the HTTP client there, read the token from storage (`flutter_secure_storage`, `shared_preferences`), take the base
+> URL from a constant. A callback that reads app state works in the app and fails in the background (the run reports
+> a `syncFailed` warning with this hint; nothing is lost, it is sent again).
+>
+> ```dart
+> class Api {
+>   static Future<http.Client> _client() async => http.Client();             // made per call: works in any isolate
+>   static Future<String?> _token() => const FlutterSecureStorage().read(key: 'token');
+>
+>   static Future<void> setStatus(FluentOutboxEntry<Order> e) async {
+>     final http.Response r = await (await _client()).post(Uri.parse('$baseUrl/orders/${e.model!.id}/status'),
+>         headers: {'Authorization': 'Bearer ${await _token()}', 'Idempotency-Key': e.key}, body: jsonEncode({'status': e.model!.status}));
+>     if (r.statusCode >= 300) throw FluentSyncException('HTTP ${r.statusCode}', statusCode: r.statusCode); // the error class
+>   }
+> }
+> ```
+
+
+`FluentDb.runSync(syncSetup, budget: ...)` runs one sync in any isolate (a `workmanager` task, a background fetch) and
+closes the databases. The package `fluent_sqflite_background` registers it with WorkManager / BGTaskScheduler.
+
+* **One executor at a time.** While `autoSync` runs in the foreground the app holds a claim to sync, renewed every
+  `leaseRenewEvery` (2 min) for `leaseFor` (5 min) with one single-row statement, and only while auto sync runs. A
+  worker that finds a live claim does nothing (`skipped: appActive`). A killed app never has to clear it: the claim
+  runs out. An app that starts while a worker runs asks it to hand over: the worker finishes its call and stops.
+  Entries a sync is sending are leased too: a worker killed during a call leaves its entry, sent again (same key)
+  after the lease runs out.
+* **Both may write at once.** WAL lets reads and writes go on together; `busy_timeout` makes a write wait for the
+  other's short transaction instead of failing. A lock held longer is tried again (4 tries in all) while a signal next
+  to the file makes the worker yield before its next call: the app's writes come first. Only a lock that never goes
+  away fails, with the transient `databaseBusy`. Two isolates starting at once on a new schema migrate it once.
+* **A worker only syncs.** It changes no schema (a file the app has not migrated yet is skipped: `schemaOutdated`),
+  starts no telemetry, hints, tuner or read pool, and deletes nothing (no start-up clean-up, trash or archive purge,
+  no timers); deletions the server sends are kept and applied by the app on its next start. An app started again
+  after being killed takes its old run's claim at once.
+* **`fluent_sqflite_background`** (a separate package) schedules it with `workmanager`: its `handleTasks(syncSetup,
+  budget: ...)` runs in the callback dispatcher, with a budget per platform (see its README).
+* **Reports.** Every run that did something is stored (`FluentSyncRunReport`: sent, failed, dead, pulled, errors);
+  empty runs write nothing. The app reads the worker runs once (`sync.backgroundRuns()`, also on `status`);
+  `keepRuns: FluentRunRetention.untilSeen` (default) deletes them at the next start, at most 100 are kept.
+* Change events do not cross isolates: when the app comes back to the foreground it checks `PRAGMA data_version` and
+  tells the screens of synced tables to read again.
+
+### Server answers, errors and run callbacks
+
+* **A server that answers "200" (or the object back).** `FluentSend.ok((e) => api.post(...))`: the entry is sent when
+  the future completes; `FluentSend.okBatch(..., max:)` for one call per batch. Throw `FluentSyncException(statusCode:)`
+  for HTTP errors so the error class applies (5xx / 408 / 429 back off, 401 / 403 pause, other 4xx refuse). A state
+  route's `onPush` returns `FluentPushResult.accepted()` for a plain "200", or `accepted(updated: objects)` when the
+  server sends the rows back (stored as synced, nothing is pushed again).
+* **`onError: (FluentSyncError e) => ...`** — every failed call with the **original** error and stack (not redacted:
+  for Crashlytics / Sentry), the route, the runner (app / worker) and the entries of the call; refusals too. Each
+  entry also keeps its last error (`sync.entries()`), and the log gets one `syncFailed` warning per run and route.
+* **`onSyncStarted: (runner, waiting) => ...`, `onSyncFinished: (report) => ...`** — a run with work starts / ends
+  (runs with nothing to do are not announced), in the app and in a worker: `report.waiting`, `sent`, `failed`,
+  `dead`, `pulled`, `duration`, `runner`. In a worker this is where a silent notification can be shown.
+* **`logEntries: true`** — every entry's outcome at debug level (route, table, key).
+* **`FluentSend.http`** for HTTP APIs: return `FluentHttpResponse(statusCode, headers:)` of your client; the codes in
+  `success:` (default 200, 201, 202, 204) send the entry, `Retry-After` on 429 / 503 sets the next try, any other code is
+  an error of its class. In a state route: `response.ensureSuccess({200, 201})` throws with the status.
+* **`keepAttempts: n`** keeps the last `n` tries of each event entry (`sync.attempts(entry)`: time, outcome, error,
+  app / worker); off by default (each entry still has its last error and the count).
+* **Status counts:** `sync.status` carries `pending` (`waiting` for a first / next try + `failed`) and `dead` (refused,
+  waiting for `retry` / `discard`) — a badge "3 not sent, 1 error" without `stats()`.
+
+### Parallel sending and live progress
+
+* **`concurrency: n`** on an event route (default 1) keeps up to `n` calls of it in flight; `maxConcurrency` (default 4)
+  caps all event routes next to each other in `routes`, which run together (12 waiting entries of two tables with
+  `concurrency: 6` each and `maxConcurrency: 12` go at once). The guarantees stay: one row never has two calls in
+  flight (its changes arrive in order), `after` holds, each answer is stored as it arrives, a network error, the budget
+  or a handover start no new call while the ones in flight end; a crash during parallel calls leaves leased entries
+  that go again with the same keys. State routes still run one after the other.
+* **`sync.progress`** — what the running sync does, after every call (`FluentSyncProgress`: `running`, `route`,
+  `inFlight`, `total` waiting at the start, `sent`, `failed`, `dead`, `remaining`): a progress bar "37 of 120 sent".
+  It is made only while someone listens (nothing is kept otherwise), and only in the app.
+
+### Sign-out: `reset`
+
+`await sync.reset()` forgets everything of the sync, so the next user never sends the last one's changes: waiting,
+failed and refused entries, the changes of mirrored tables not sent yet (their rows stay and count as synced; an
+`unsentChangesDiscarded` warning says how many), the pull state (the next pull asks for everything), deletions a
+worker kept, run reports, paused routes. A running call ends first. `reset(keepPending: true)` keeps what waits. The
+rows themselves stay: remove them with `clearTable()` / `FluentDb.clear()`. Send first with `syncNow()` when the
+changes should reach the server.
+
+### In the app at once, in the background every 30 minutes
+
+```dart
+FluentSyncSetup syncSetup() => FluentSyncSetup(
+  groups: [...],
+  routes: [
+    FluentRoute.state<Todo>(onPush: Api.pushTodos, onPull: Api.pullTodos, window: FluentWindow.immediate), // every write
+    FluentRoute.event<Order>('status', when: ..., send: FluentSend.ok(Api.setStatus), window: FluentWindow.immediate),
+  ],
+);
+
+await FluentDb.autoSync(syncSetup);                                         // app: each change is sent at once
+await FluentBackgroundSync.schedule(every: const Duration(minutes: 30));    // closed app: about every 30 min
+// or only on Wi-Fi / an unmetered network (Android): schedule(every: ..., unmeteredOnly: true)
+```
+
+While the app runs it holds the claim, so the background task does nothing then; once the app is gone (its claim runs
+out after `leaseFor`, 5 min) the task syncs. Android runs it at the earliest after 15 min; iOS decides when (often
+less often), so test it on a device.

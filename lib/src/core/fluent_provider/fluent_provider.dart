@@ -45,6 +45,7 @@ part 'parts/relations/fluent_relation_ops.dart';
 part 'parts/relations/fluent_relation_writer.dart';
 part 'parts/fluent_watch_remote.dart';
 part 'parts/sync/fluent_sync_core.dart';
+part 'parts/sync/fluent_outbox.dart';
 
 /// The data access object of one table: every read, write, delete, watch and sync call for the models [T].
 ///
@@ -173,8 +174,8 @@ abstract class FluentProvider<T extends FluentStorable> {
 
   /// Columns of the library's own bookkeeping that `fromCacheJson` never receives: the expiry and the sync versions.
   Set<String> get _hiddenColumns {
-    final ({String version, String synced})? sync = _syncColumns;
-    return {_expiryColumn, if (sync != null) ...[sync.version, sync.synced]};
+    final ({String version, String synced, String changed})? sync = _syncColumns;
+    return {_expiryColumn, if (sync != null) ...[sync.version, sync.synced, sync.changed]};
   }
 
   /// The plan with [isolateFactory], for a background isolate (call only when it is set).

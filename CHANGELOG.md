@@ -1,3 +1,111 @@
+## 2.0.0-dev.4 (pre-release for testing)
+
+### Sync engine 2 (phase 1: bookkeeping)
+
+* Every synced row knows since when its oldest unsent change waits (`sync_changed_at`, new column kept by the
+  library in the same statement that raises `sync_version`: no extra statement per write; `syncChangedAtColumn`
+  renames it).
+* Every push leaves a record per row and deletion in `__fluent_outbox`: attempts, status (`sending`, `sent`,
+  `failed`, `pending` after a cancel), last error (redacted), when it was sent and how long it waited. Written by
+  syncs only; `clearTable` and `FluentDb.clear` drop them. Foundation of auto sync and background workers.
+
+### Sync engine 2 (phases 2–6: auto sync and background workers)
+
+* `FluentDb.autoSync(setup)` syncs on its own: after local writes (per-route `FluentWindow`), when the server can be
+  reached again, on resume, every `pullEvery`, on `syncNow()`, and at once when the app goes to the background.
+  `FluentSyncSetup` (a top-level function shared by the app and workers) lists the groups and `FluentRoute`s.
+* `FluentRoute.state` mirrors a `FluentSyncable` table; `FluentRoute.event` sends changes as events: an entry per change
+  `when(old, now)` accepts, written in the change's transaction, with the row as it was; several routes per table,
+  `after:` dependencies, `coalesce`, `FluentSend.one` / `FluentSend.batch`, `FluentSendResult.sent / retryLater /
+  rejected`, `maxAttempts`.
+* Error classes: network / 5xx / 408 / 429 back off (jitter) entry by entry; three in a row stop their route, no answer
+  at all ends the run (offline status; such tries do not count for `maxAttempts`); 401 / 403 pause the route until
+  `syncNow()`; other 4xx make entries `dead` (`retry`, `retryFailed`, `discard`).
+* Runs that can move nothing (not ready, the file held by a worker, entries held by a refused one, rows the server
+  refuses) are tried again after 5 s, longer each time, up to 5 min; a new change, `syncNow()`, resume or coming back
+  online runs at once.
+* Idempotency keys: `FluentOutboxEntry.key`, `FluentSyncBatch.idempotencyKey(model)`, `deletedIdempotencyKeys` (stable
+  across tries and isolates; delivery is at least once).
+* `FluentReachability.host` (TCP), `.check` (the app's own call), `.stream` (the app's plugin); no plugin dependency.
+* Observability: `FluentAutoSync.status` (`FluentAutoSyncStatus`), `stats()` (`FluentSyncStats` per route), `entries()` /
+  `watchEntries()` (`FluentOutboxEntry`), `backgroundRuns()` (`FluentSyncRunReport`); retention `keepSent`, `keepDead`,
+  `keepRuns`.
+* `FluentDb.runSync(setup, budget:)` for background workers (any isolate): nothing deletes (start-up clean-up, purges,
+  timers off; server deletions are applied by the app), a claim to sync shared through the database (renewed every 2
+  min for 5 min while auto sync runs in the foreground) so app and worker never sync at once, leases on entries being
+  sent (a killed worker's entry is sent again with the same key), reports of runs that did something.
+* The schema sync takes the write lock first and checks again under it: two isolates starting at once migrate once.
+* Two connections opening one new file at once no longer fail with "database is locked" (`PRAGMA journal_mode`).
+* A worker renews its claim between calls (a run longer than `leaseFor` kept sending after its claim ran out).
+* A background run only syncs: no schema sync or migration (a file the app has not migrated is skipped:
+  `FluentSyncSkip.schemaOutdated`), no telemetry, hints, tuner, read pool, clean-up, `PRAGMA optimize`, never a
+  recreated file.
+* An app started again after being killed syncs at once (it no longer waited up to 5 min for its old run's claim).
+* `FluentSend.ok` / `okBatch` for servers that answer "200"; `onError` (`FluentSyncError`: the original error, stack,
+  route, runner, entries), `onSyncStarted` / `onSyncFinished` (`FluentSyncRunReport.waiting`, `duration`),
+  `logEntries`. A failed call of a worker logs a hint that background callbacks run without the app's objects.
+* `FluentSend.http` + `FluentHttpResponse` (success codes, `Retry-After`, `ensureSuccess`); `FluentAutoSync.reset`
+  for sign-out (`keepPending`); status counts `waiting` / `failed` / `dead`; `keepAttempts` + `attempts(entry)`
+  (`FluentSyncAttempt`).
+* Parallel sending: `concurrency` per event route, `maxConcurrency` per setup (rows stay in order, `after` holds,
+  answers stored as they arrive; a crash mid-flight leaves leased entries sent again with the same keys).
+  `FluentAutoSync.progress` (`FluentSyncProgress`): live progress of a run, made only while listened to.
+* Faster sending of big queues: the waiting entries are taken in queue order through a partial index, and the
+  answers that arrive together are stored in one transaction (x10 stress: 44.6 s → 12.5 s for 15 600 entries).
+* A write no longer fails when another connection (a background worker) holds the lock longer than `busy_timeout`:
+  it is tried up to 4 times while a signal makes the worker yield; a lock that never goes away is the transient
+  `databaseBusy`. A worker meeting the lock stops quietly (`skipped: appActive`).
+* A big `syncWithServer` push is linear and 40 times faster at 40 000 rows (73 s → 1.7 s): the push records used their
+  index only with the kind written into the statement; each batch goes on after the last key of the one before.
+* A route with `after` waits until the routes it names have sent what they could, instead of looking its held
+  entries over after each of their calls (stress: 47 s → see the report).
+* Partial indexes of the outbox per state: the start of a run, the status and taking entries no longer grow with the
+  queue.
+* Tests of parallel sending under chaos: a crash fuzz (random parallel scenarios killed at random statements), the
+  isolates fuzz with concurrency, budgets ending mid-flight and kills at random calls, and a sync stress test.
+* New package `fluent_sqflite_background`: background sync on `workmanager` (WorkManager / BGTaskScheduler),
+  `FluentBackgroundBudget` per platform.
+* New fuzz tests of the engine: one isolate against a reference model, and the app with background workers in real
+  isolates (never two executors sending at once, nothing lost, order per row).
+
+### Security
+
+* Raw SQL is checked for values written into its text (SQL injection): `sqlValues` (hint) when the same raw SQL runs
+  with changing text values (free text, or many name-like values; constants and enum names stay quiet), with the SQL
+  rewritten with `?`; `sqlInjection` (warning, every build) for SQL that looks like an injection (`OR 'a' = 'a'`, a
+  comment swallowing a quote, a second statement in a filter). Both only observe; mute them with
+  `setupLogging(mute: {'sqlValues:*'})`. New guide: `doc/security.md`.
+
+### 🐛 Fixed
+
+* Auto sync no longer runs again and again without a pause when a run can move nothing (see above): it waits 5 s,
+  longer each time, up to 5 min.
+* Entries a killed sync left leased are sent again by themselves once their lease ends (they waited for some other
+  reason to start a run).
+* Watchers get an empty list after `FluentDb.deleteDatabases` and go on in the reopened database (they got an error
+  and could keep showing the deleted rows).
+* Writes no longer slow down as the sync queue grows: auto sync counted the whole queue after every change to a synced
+  table. It now looks again only when a change can make a route due sooner (`maxItems`, or a window that may end
+  before the armed wake-up). At `FLUENT_STRESS=1000` (2 million waiting rows) writes stay at 13–14 µs a row instead of
+  slowing to 228.
+* A sync no longer reads every row of a syncable table to find what waits: the new partial index
+  `idx_<table>_unsynced` holds only the waiting rows (created at the next start). Counting, the window and the push
+  batches cost what waits, not the size of the table (a worker run at x1000 counted 2 million rows, 130 ms, several
+  times per run).
+* Sync writes no longer run the nine `CREATE ... IF NOT EXISTS` statements of the outbox in every transaction: the
+  outbox is looked for once per database (it was half of the statements of a worker).
+
+### Tests
+
+* Two rounds of mutation testing over the whole library and the packages `fluent_sqflite_test` and
+  `fluent_sqflite_background` (11 475 small injected bugs): the tests notice 79 % of the ones they reach (70 % before);
+  every test was checked to notice at least one bug or to guard what mutations cannot express. 65 new
+  `*_mutation_test.dart` files keep only tests that notice a bug no other test notices.
+* The sync stress test has no cap any more: `FLUENT_STRESS=1000` is 2 million entries and 2 million rows (peak memory
+  253 MB); `tool/mirror_test.sh` gives stress runs more time per scale step.
+* `tool/fuzz_parallel.sh` starts the slices a few seconds apart and starts a slice again when Flutter itself failed to
+  start (several Flutter starts at once on Windows).
+
 ## 2.0.0-dev.3 (pre-release for testing)
 
 No renames or removals; every call of 2.0.0-dev.2 still compiles. An app on dev.2 may notice these behaviour changes

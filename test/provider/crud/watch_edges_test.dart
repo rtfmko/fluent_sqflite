@@ -317,6 +317,31 @@ void main() {
       await sub.cancel();
     });
 
+    test('a change that arrives while the failing query runs is not lost', () async {
+      final DynamicProvider p = rows();
+      await db.open([p]);
+      final Completer<void> gate = Completer<void>();
+      int runs = 0;
+      final List<Object?> seen = [];
+      final List<Object> errors = [];
+      final StreamSubscription<int> sub = p.watchValue<int>(() async {
+        if (++runs == 1) {
+          await gate.future;
+          throw StateError('boom');
+        }
+        return p.count();
+      }, coalesce: Duration.zero).listen(seen.add, onError: errors.add);
+      await p.save(p.row({'id': 1}));
+      await db.settle(); // the change is there while the first query still runs
+      expect(runs, 1);
+      expect(seen, isEmpty);
+      gate.complete();
+      await db.settle();
+      expect(errors.single, isA<StateError>());
+      expect(seen, [1]);
+      await sub.cancel();
+    });
+
     test('cancelling a watchValue with a change waiting stops it', () async {
       final DynamicProvider p = rows();
       await db.open([p]);

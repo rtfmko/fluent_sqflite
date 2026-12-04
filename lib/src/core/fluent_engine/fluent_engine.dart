@@ -310,7 +310,10 @@ class FluentEngine {
 
   /// The diagnostics settings of database [dbName] (its `FluentDbConfig.diagnostics`, else the global ones).
   @internal
-  FluentDiagnostics diagnosticsOf(String? dbName) => (dbName == null ? null : _configs[dbName]?.diagnostics) ?? _config.diagnostics;
+  ///
+  /// A background worker (`FluentLifecycleHooks.workerMode`) measures, hints and tunes nothing.
+  FluentDiagnostics diagnosticsOf(String? dbName) =>
+      FluentLifecycleHooks.workerMode ? FluentDiagnostics.none : (dbName == null ? null : _configs[dbName]?.diagnostics) ?? _config.diagnostics;
 
   /// Calculates the sum of all currently active read operations across all databases.
   int get _globalActiveReads => _activeReadsPerDb.values.fold(0, (a, b) => a + b);
@@ -1122,6 +1125,9 @@ class FluentEngine {
 
   /// Runs an observer hook (analyzer, statistics) on the scheduling path: a failing hook never stops tasks from starting
   /// or leaves callers waiting; the first failure is reported once.
+  /// Runs an observer [hook] that can never stop a call ([_observe]); for hooks outside the engine (`onSql`).
+  void observe(String name, void Function() hook) => _observe(name, hook);
+
   void _observe(String name, void Function() hook) {
     try {
       observerProbe?.call(name);
@@ -1611,7 +1617,7 @@ class FluentEngine {
           );
         }
         // An emptied synced table is pulled in full again, and watchRemote fetches again.
-        for (final String bookkeeping in const ['__fluent_sync_state', '__fluent_fetch_state', '__fluent_tombstones']) {
+        for (final String bookkeeping in const ['__fluent_sync_state', '__fluent_fetch_state', '__fluent_tombstones', '__fluent_outbox']) {
           if ((await txn.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [bookkeeping])).isNotEmpty) {
             await txn.delete(bookkeeping.quotedIdentifier);
           }

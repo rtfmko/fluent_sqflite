@@ -55,6 +55,23 @@ void main() {
       expect(await names(raw.and(FluentFilter.notRelated('bs'))), ['with-thing-b', 'with-thing-c']);
     });
 
+    test('the arguments of raw SQL stay with their own placeholders when a related condition with arguments follows', () async {
+      // Each text has one real placeholder; a miscount moves 'alone' into the related condition and 'b1' into the raw one.
+      const List<String> texts = [
+        "\"name\" <> '' AND \"name\" <> ? AND \"name\" <> 'z'", // empty string literal
+        '1 = 2-1 AND "name" <> ?', // a minus that starts no comment
+        '1 = 1 -- note ?\n AND "name" <> ?', // a placeholder on the line after a comment
+        '2 * 1 = 2 AND "name" <> ?', // a star that starts no comment
+        '/**/ "name" <> ?', // an empty block comment
+        '1 = 1 /* a */ AND "name" <> ?', // a placeholder after a block comment
+        '2 /* c */* 1 = 2 AND "name" <> ?', // a star right after the end of a comment
+      ];
+      for (final String text in texts) {
+        final FluentFilter raw = FluentFilter(text, const ['alone']);
+        expect(await names(raw.and(FluentFilter.related('bs', FluentFilter.eq('name', 'b1')))), ['with-b'], reason: text);
+      }
+    });
+
     test('a comment that never ends swallows the closing parenthesis: SQLite rejects it as a typed error', () async {
       // The placeholder scan stops at the end of the text (nothing after an unterminated comment counts), and the
       // statement itself is invalid because the comment also swallows what the library appends.

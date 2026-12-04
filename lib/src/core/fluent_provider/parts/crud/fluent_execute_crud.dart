@@ -278,7 +278,10 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
     final int unsent = _syncColumns == null ? 0 : await _countUnsent(txn) + await _countTombstones(txn);
     final int count = await _hardDeleteWhere(txn, FluentFilter.empty, synced: true);
     await _forgetFetchState(txn);
-    if (_syncColumns != null) await _dropAllTombstones(txn);
+    if (_syncColumns != null) {
+      await _dropAllTombstones(txn);
+      await FluentSyncCore._dropOutbox(txn, tableName);
+    }
     if (unsent > 0) {
       FluentLog.issue(
         FluentIssueKind.unsentChangesDiscarded,

@@ -331,10 +331,9 @@ void main() {
       await expectCode(Person(name: 'a').save(dbKey: FluentDbKey('nowhere')), FluentErrorCode.databaseNotOpen);
     });
 
-    test('before init: notInitialized or providerNotFound, still through the Future', () async {
+    test('after close: notInitialized, still through the Future', () async {
       await db.close();
-      final Future<Object?> f = Person(name: 'a').save();
-      await expectLater(f, throwsA(isA<FluentException>()));
+      await expectCode(Person(name: 'a').save(), FluentErrorCode.notInitialized);
     });
   });
 }

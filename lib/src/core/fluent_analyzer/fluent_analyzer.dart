@@ -82,6 +82,14 @@ class FluentAnalyzer {
   /// Longest span (ms) of the identical reads of a polling hint.
   static const int pollingSpan = 60000;
 
+  /// Different name-like text values (enum names, ids) one raw SQL shape runs with before `sqlValues` tells to pass
+  /// them as arguments; free text (spaces, `@`, quotes, ...) needs only two.
+  static const int sqlValuesDistinct = 8;
+
+  /// The most raw SQL shapes remembered for `sqlValues`; new shapes are not looked at beyond it.
+  static const int _maxSqlShapes = 500;
+  final Map<String, _SqlShapeValues> _sqlShapes = {};
+
   /// Treats the build as a release build (tests).
   @visibleForTesting
   static bool releaseMode = kReleaseMode;
@@ -118,6 +126,7 @@ class FluentAnalyzer {
   void reset() {
     _bursts.clear();
     _explained.clear();
+    _sqlShapes.clear();
     _holders.clear();
   }
 
@@ -177,6 +186,11 @@ class FluentAnalyzer {
       ),
     );
   }
+
+  /// [task] was called (queued or run in an open transaction): its raw SQL (a hand-written filter, `rawQuery`,
+  /// `execute`) is checked for values written into the text. `sqlInjection` is checked always, `sqlValues` while
+  /// hints are collected.
+  void onSql(FluentTask task) => _checkSql(task);
 
   /// [task] entered the queue of its database, which now holds [queued] calls.
   void onEnqueue(FluentTask task, int queued) {

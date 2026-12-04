@@ -53,6 +53,7 @@ void main() {
     for (int i = 0; i < 200 && !done(); i++) {
       await db.settle();
     }
+    expect(done(), isTrue, reason: 'it never happened');
   }
 
   Future<Set<String>> indexes() async => {for (final r in await users.rawQuery("SELECT name FROM sqlite_master WHERE type = 'index'")) r['name']! as String};

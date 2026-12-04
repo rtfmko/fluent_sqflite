@@ -251,6 +251,7 @@ void main() {
         for (int i = 0; i < 100 && !done(); i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
+        expect(done(), isTrue, reason: 'it never happened');
       }
 
       await until(() => sizes.isNotEmpty);

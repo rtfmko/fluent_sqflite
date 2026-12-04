@@ -38,6 +38,7 @@ Future<void> pumpUntil(bool Function() done) async {
   for (int i = 0; i < 200 && !done(); i++) {
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
+  expect(done(), isTrue, reason: 'it never happened');
 }
 
 void main() {
@@ -110,15 +111,19 @@ void main() {
       final Completer<FluentPushResult<Task>> server = Completer<FluentPushResult<Task>>();
       final Future<FluentSyncResult<Task>> sync = tasks.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) => server.future);
       await pumpUntil(() => seen.last.isSyncing);
+      expect(seen.last.lastSyncedAt, isNull, reason: 'not synced yet');
       server.complete(const FluentPushResult.accepted());
       await sync;
       await pumpUntil(() => seen.last.state == FluentSyncState.idle && seen.last.pending == 0);
-      expect(seen.last.lastSyncedAt, isNotNull);
+      final DateTime? syncedAt = seen.last.lastSyncedAt;
+      expect(syncedAt, isNotNull);
+      db.clock.advance(const Duration(minutes: 5));
 
       await tasks.save(Task(title: 'second'));
       await tasks.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => throw StateError('offline'));
       await pumpUntil(() => seen.last.state == FluentSyncState.failed);
       expect(seen.last.lastError, isA<FluentSyncException>().having((e) => e.cause, 'cause', isA<StateError>()), reason: 'G13: typed, the callback error kept as cause');
+      expect(seen.last.lastSyncedAt, syncedAt, reason: 'a failed sync does not count');
       expect(seen.last.pending, 1);
       await sub.cancel();
     });

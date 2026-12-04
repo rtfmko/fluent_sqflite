@@ -27,6 +27,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `flood` | hint | high | once per run | Thousands of calls queued at once. |
 | `queueWait` | hint | high | once per run | Calls wait long in the queue behind a slow call. |
 | `syncKey` | hint | high | once per run | A synced table uses auto-increment keys: two devices create the same id. |
+| `sqlValues` | hint | high | once per run | The same raw SQL ran with different text values written into it (injection risk): pass them as arguments (`?`). |
 | `relations` | hint | medium | once per run | Reads load relations several levels deep and are slow. |
 | `bigRead` | hint | medium | once per run | An unpaged read returns thousands of rows. |
 | `deepOffset` | hint | medium | once per run | A deep `offset`: keyset paging (`findPage`) costs the same on every page. |
@@ -57,6 +58,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `trashRevived` | autoFix | — | every time | Saved models whose rows were in the trash were restored. |
 | `tuned` | autoFix | — | every time | The tuner applied a setting (`FluentDiagnostics.auto`). |
 | `tuningReverted` | autoFix | — | every time | The tuner took a setting back (it did not help, or it failed). |
+| `sqlInjection` | warning | — | once per run | Raw SQL that looks like an injection (`OR 'a' = 'a'`, a comment swallowing a quote, a second statement in a filter); reported in every build, never blocked. |
 | `configFallback` | warning | — | once per run | A setting that cannot work was replaced by a safe one. |
 | `duplicateGroup` | warning | — | once per run | The same database name was given twice to `init`. |
 | `noGroups` | warning | — | once per run | `init` got no group with providers. |

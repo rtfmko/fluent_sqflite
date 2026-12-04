@@ -467,12 +467,12 @@ void main() {
   });
 
   group('G6: known gaps', () {
-    test('G6: -0.0 keeps its sign', () async {
+    test('G6: -0.0 reads back as 0.0 (known limit of SQLite: equal value, the sign is lost)', () async {
       final VCase c = cases.firstWhere((c) => c.name == 'double');
       final VProvider p = await open(c, VMode('plain'), FluentDateTimeFormat.timestamp);
       await p.save(p.row(id: 1, v: -0.0));
-      expect((await p.findById(1))!.v, isA<double>().having((d) => d.isNegative, 'isNegative', isTrue));
-    }, skip: 'LIMIT: SQLite stores the REAL -0.0 as 0.0 (the value is equal, the sign is lost); not reported, not in the docs');
+      expect((await p.findById(1))!.v, isA<double>().having((d) => d, 'value', 0.0).having((d) => d.isNegative, 'isNegative', isFalse));
+    });
 
     test('G25/G26: a converter declared in missingColumns for a buildJson field (as doc/models.md shows) raises no warning', () async {
       final VCase c = cases.firstWhere((c) => c.name == 'DateTime');

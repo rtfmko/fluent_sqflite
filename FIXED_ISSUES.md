@@ -4,6 +4,185 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## Sync engine 2 (2026-11-21, in 2.0.0-dev.4)
+
+Found while building auto sync and background workers (phases 1–6 of the plan in `TODO.md`):
+
+1. **HIGH, two connections opening one new file at once.** `PRAGMA journal_mode = WAL` of the second one failed with
+   "database is locked" (changing the journal mode needs the file alone, and SQLite does not apply `busy_timeout` to
+   it), so `init` failed. Now the mode is read first (WAL is kept in the file: nothing to change) and a change is
+   tried again within `busyTimeout`. Test: `sync_worker_test.dart` (two isolates starting at once, several rounds).
+2. **MEDIUM, a schema sync racing another connection.** The up-to-date check ran before the transaction; a second
+   connection that waited for the first would apply the same DDL again. The schema transaction is exclusive now and
+   checks again under the lock. Test: same.
+3. **Design, outbox queries.** Without an index on event entries, the per-row order check scanned the outbox for every
+   entry (quadratic in the queue length). Partial indexes `__fluent_outbox_event` / `__fluent_outbox_due`. Test:
+   `sync_engine_test.dart` (query plan, 2000 entries).
+4. **HIGH, a long worker run lost its claim.** A worker renewed its claim only when it started: a run longer than
+   `leaseFor` let it run out while the worker still sent, so the app could take it and both would send at once. The
+   worker now renews it between calls and stops when it lost it. Found while planning the isolates fuzz.
+5. **LOW, entry order of merged saves.** Unawaited saves the engine merged into one batch made their entries in "stored
+   rows first, new rows after" order instead of call order. Found by `sync_engine_fuzz_test.dart`.
+
+6. **HIGH, an app started again waited for its killed run's claim.** After the app was killed, the next start found the
+   old run's claim alive and synced nothing for up to `leaseFor` (5 min). The app now takes a claim of an earlier app
+   run at once (there is one app; a worker's claim is still respected and asked to hand over). Found by
+   `sync_crash_test.dart`; test: `sync_engine_test.dart`.
+7. **Design, a worker did runtime work.** A background run synced the schema, loaded and wrote telemetry, opened a read
+   pool, probed full-text and row flags, could recreate the file (`resetOnSchemaError`) and ran `PRAGMA optimize`. It
+   now only reads whether the schema matches (one statement) and syncs; a file the app has not migrated is skipped
+   (`schemaOutdated`). Test: `sync_worker_test.dart` (statement log of a worker run).
+
+8. **HIGH, parallel sending left entries leased but never sent.** While the scheduler leased the next entries (a
+   database call), a call in flight could fail with a network error and stop the run: the leased entries were not
+   sent and stayed "sending" until their lease ran out (5 min). They are given back now (waiting again, the try not
+   counted). Found by `sync_engine_fuzz_test.dart` seed 700056 (fails 28 of 30 replays without the fix:
+   `FLUENT_SEED=700056 FLUENT_REPEAT=30`).
+9. **MEDIUM, parallel sending reached fewer calls in flight than allowed.** Each slot was leased with its own query, so
+   the first calls ended before the last ones started (9 of 12). The free slots of a route are leased in one query
+   now and split into calls. Test: `sync_engine_test.dart` (12 entries at once).
+
+10. **MEDIUM, sending slowed down as the queue grew.** Taking the next entries sorted the whole waiting set and sent a
+    growing `NOT IN` list of the entries tried in the run. A partial index of the waiting entries in queue order
+    (`__fluent_outbox_queue`) and a run mark on each taken entry (`run_id`) replace both. Found by
+    `test/stress/sync_stress_test.dart` (x10: 15 600 entries 44.6 s before).
+11. **MEDIUM, one transaction per answered call.** Every answer was stored in its own transaction. Answers that arrive
+    while the scheduler waits are stored together, one transaction per database (a kill before that leaves the
+    entries leased: they go again with the same keys). x10: 44.6 s → 12.5 s for 15 600 entries (0.8 ms each with
+    concurrency 8).
+
+12. **HIGH, a write failed while another connection held the lock longer than `busy_timeout`.** The app's `BEGIN
+    IMMEDIATE` failed with a raw `sqlError` ("database is locked") while a background worker (or any other connection
+    on the file) held the write lock past `busy_timeout`. A transaction that has not started its body is now tried up
+    to 4 times (each waits `busy_timeout` inside SQLite); meanwhile a signal next to the file
+    (`<db>-fluent-app-waiting`) makes a worker yield before its next call, so the app's writes come first. A lock that
+    never goes away fails with the typed, transient `databaseBusy`; a worker that meets the lock stops its run
+    (`skipped: appActive`) instead of reporting an error. Found by `sync_isolates_fuzz_test.dart` (22 seeds of a 10k
+    run under load); tests: `test/db/busy_lock_test.dart`, `sync_worker_test.dart`.
+13. **MEDIUM, the start of every run and every take grew with the queue.** The run start and the status counted with
+    `stats()` (a full pass over the outbox); taking the next entries used an index the planner swapped for one that
+    sorted all waiting entries, and passed retries that were not due. Partial indexes per state
+    (`__fluent_outbox_pending`, `__fluent_outbox_retry`, `__fluent_outbox_dead`) serve the takes and the counts;
+    `stats()` stays the full report. Found by `test/stress/sync_stress_test.dart`; test: `sync_engine_test.dart`
+    (query plans).
+14. **HIGH, a big push of a mirrored table was quadratic.** 10 000 rows 540 µs a row, 20 000 rows 972 µs, 40 000
+    rows 1 836 µs (73 s). The cause: the push records (`__fluent_outbox`) were updated with a bound `kind = ?`, so
+    SQLite could not use their partial index (`WHERE kind <> 'event'`) and every update scanned the outbox. The kind is
+    written into the statements now: 40 000 rows in 1.7 s, 43 µs a row at every size. Also, a batch now goes on after
+    the last key of the one before (one key column), so the read of changed rows passes every row once. A row edited while the push runs, already passed, waits for the next
+    sync (as documented) instead of being sent again in the same one. Found by measuring the slow stress step (the
+    event routes were linear already); tests: `sync_bookkeeping_test.dart` ("push batches"). The same file's check
+    "a local write costs no extra statement" counted nothing (the counter was installed after the database opened):
+    fixed, it now counts.
+15. **HIGH, a route with `after` was looked over after every call of the route it waits for.** Its entries are held
+    row by row while that route sends; the scheduler took again after each finished call and each take passed every
+    held entry: 3 210 takes of 12 ms (39 of 47 s) in the stress step "what is left" (10 000 held entries). The route
+    now waits until the routes it names have sent everything they could in the run, then sends in the same run (each
+    row's order is kept either way). Measured with timers in the scheduler phases (two earlier guesses — the fake
+    server's bookkeeping and Windows timers — were wrong and are not changed in the library). Test:
+    `sync_engine_test.dart` (804 takes before, under 20 now).
+16. **HIGH, a server deletion could be lost when the app started while a worker pulled.** The app applied the
+    deletions a worker had kept for it at start and on resume, without the claim: a worker still pulling stored a page
+    it had fetched before the server deleted the row, after the deletion, and the row came back for good. The app now
+    applies them only in its own run, after it took the claim (no worker writes then). Found by
+    `sync_isolates_fuzz_test.dart` seed 711847 (4 of 10 replays failed, 0 of 20 now); test: `sync_worker_test.dart`.
+17. **Tests, a kill that does not happen in real life.** The isolates fuzz killed a worker with `Isolate.kill` in the
+    middle of parallel calls; that leaves its sqflite_ffi connection (it lives in its own isolate) with an open
+    transaction for good, unlike the death of a process, and the app then got `databaseBusy` (correctly). A worker that
+    hangs to be killed now sends one call at a time (no transaction while it waits); kills during parallel stores are
+    the crash fuzz's (file copies). 12 of the 16 failures of a 20k run. Note for devices: a background engine stopped
+    while a transaction is open must close its connection (device check in `TODO.md`).
+18. **HIGH, one failed call stopped the whole run.** Any 5xx / 408 / 429 or lost connection counted as "the network is
+    gone": no new call of any route started and the status said offline, so a server with 5 % failures got about 20
+    entries per run (a worker runs every 15-30 min). A failure is about its entry now; 3 in a row stop the route (backoff,
+    `Retry-After`), several routes without an answer end the run; a backed-off route starts no run before its time.
+    Tests: `sync_engine_test.dart`, "one failure does not stop the rest" (a queue of 30: 1 sent before, 29 now).
+19. **HIGH, offline tries made entries dead.** Calls without an answer counted for `maxAttempts`: without `reachability`
+    a phone offline for about an hour (or a few `syncNow()`) made the first entries `dead`, which holds their rows until
+    `retryFailed()`. They do not count now (like 401 / 403). Same test group.
+20. **MEDIUM, `watchEntries()` could not be cancelled.** It was an `async*` generator: `cancel()` ended only at the next
+    change (a screen that closed kept listening, `await cancel()` hung), and a change during the first read was lost.
+    `watchEntries` and `status` are controllers now. Found by the test audit; tests: `sync_engine_audit_test.dart`.
+21. **MEDIUM, `watch` / `watchValue` / `watchSyncStatus` lost a change that arrived while a failing query ran.** The error
+    ended the loop and the waiting change with it: old data until the next change. Test: `watch_edges_test.dart`.
+22. **Test package, `FluentTestDb.settle()` could return before a stream showed its value or error** (the refresh timer of
+    the watch and settle's own in one tick of the Windows clock; after some 30 rounds almost always). Test:
+    `packages/fluent_sqflite_test/test/settle_test.dart`.
+23. **Tests, audit by mutation (2026-12).** 393 changes made to the library one at a time (347 that compile): 204 found
+    by the tests of their area, 8 by a timeout, 38 more by the new tests, 14 by the rest of the suite. Closed: polling helpers that gave up without
+    failing (4 files: the state of `watchSyncStatus` was never checked), a test without any check (ENG-3), dead skips;
+    `coalesce`, run budget, `pullMinInterval`, run retention, reachability, the app lifecycle observer, the refresh
+    after a worker, attempt history and reset had no real test (`sync_engine_audit_test.dart`,
+    `test/regressions/mutation_audit_test.dart`). What is left is mostly speed, texts and equal code.
+24. **HIGH, sync runs without a pause while nothing could go.** After each run the engine planned the next one for the
+    moment the oldest waiting change was "due", also when it could not go now: a failed entry waiting for its retry,
+    an entry held by a refused one of its row, `ready` answering false (signed out), the file held by a worker, rows
+    the server refuses in a push. Runs followed each other at once (50–200 in 200 ms: battery, CPU, for rows the
+    server refuses also network). The retry time is planned exactly now, and runs in a row that move nothing wait longer each time (5 s up to
+    5 min); a new local change, `syncNow()`, resume and coming back online still run at once. Found by mutation tests.
+    Test: `sync_engine_mutation_test.dart`.
+25. **MEDIUM, entries a killed sync left leased were sent again only when something else started a run.** The end of
+    their lease is planned now and counts as due. Test: same.
+26. **MEDIUM, watchers got an error instead of the empty result of `FluentDb.deleteDatabases`.** A watch read again when
+    the databases were closed and, after a reopen, not at all (a screen could keep showing the deleted rows). It now
+    gets an empty list and goes on in the reopened database. Test: `lifecycle_mutation_test.dart`.
+27. **Tests, audit by mutation of the whole library (2026-12).** 11 308 small bugs, 10 278 of them in code the tests run.
+    Of 2866 tests, 96 noticed none of the bugs they reach: value classes, texts and documentation checks, plus a few empty
+    ones, which were removed or rewritten (they read the source text, asserted what cannot change, or repeated another
+    test). Tests for the bugs nobody noticed: 31 `*_mutation_test.dart` files, only tests that notice a bug no other
+    test notices (233 written ones that did not were dropped); they notice 750 more bugs. The rest of the survivors
+    is mostly equivalent: guards that only save work, caches, log texts, paths for old SQLite versions.
+28. **Tests, second mutation round (2026-12), now with the libraries of `fluent_sqflite_test` and
+    `fluent_sqflite_background`.** 11 475 small bugs; the tests notice 79 % of the ones they reach (70 % before). All 3221
+    tests were judged: 88 notice none of the bugs they reach, all of them value classes, texts, documentation checks or
+    guards the mutations cannot express (none empty). 34 new `*_mutation_test.dart` files (35 written tests that noticed
+    nothing new were dropped) notice 282 more bugs, among them the `?` count of raw SQL in front of a related condition
+    (`relation_filter_resolution_test.dart`). No library bug found; the second wipeAll broadcast of
+    `deleteDatabases` (27) turned out redundant and was removed.
+29. **HIGH, writes got slower the longer the sync queue grew (stress x1000).** Every change to a synced table looked
+    at the windows again 50 ms later (`_nextDue`): a `COUNT(*)` over every waiting entry and row, on a read the next
+    write had to wait for. At x1000 (1.5M entries, 2M rows waiting) that made writing 15x slower and quadratic in the
+    queue (todos 14 → 228 µs a row over 2M rows). Now a change looks again only when it can make a route due sooner
+    than the armed wake-up: `maxItems` reached, or a route that had nothing waiting whose window may end first
+    (`_lookAgain`); a running sync looks again when it ends; the pause is no longer moved by every write (a steady
+    stream of writes put the look off for good). Writes stay at 13–14 µs a row at x1000. Tests: `sync_engine_test.dart`
+    ("writes while the next run is armed do not count the queue again ...", "maxItems is still reached by writes that
+    come one by one ...").
+30. **MEDIUM, every sync run read the whole syncable table.** The window, the counts at the start of a run and the
+    push batches filtered `sync_version > synced_version` without an index: a full scan of the table, also when
+    nothing waited (x1000: 130 ms per look, several per run). The partial index `idx_<table>_unsynced` (key columns +
+    `sync_changed_at`, only waiting rows) serves them all. Test: `sync_engine_test.dart` ("the waiting rows of a
+    mirrored table are found through their own index ..."); golden `ddl_models.sql`.
+31. **LOW, nine schema statements in every sync write.** `_ensureOutbox` (`CREATE TABLE` / `CREATE INDEX IF NOT
+    EXISTS`, two `DROP INDEX IF EXISTS`) ran in every bookkeeping transaction and every captured change: half of the
+    statements of a worker. Now `_ensureOutboxOnce`: a look at `sqlite_master`, remembered per database after the
+    commit. Test: `sync_engine_test.dart` ("sending writes no schema statements ...").
+32. **Tests, step limits under load.** Fuzz steps of 10 s timed out when eight slices ran isolates at once (every seed
+    passes 20 / 20 replays): 30 s now (`runSequence`, `waitAllSettled`, the engine fuzz).
+
+Chaos round of the engine fuzz: the same object saved 2–4 times without waiting, several syncNow at once with a
+trigger firing, writes while a sync runs, the app editing a row while its entry is sent, HTTP 300–504, broken answers
+(a body that does not parse, a wrong number of results), slow answers, timeouts, the server sending back the rows
+just pushed. `test/stress/sync_chaos_stress_test.dart`: 10 000 entries killed at random points of the whole sync
+(also while a group of answers is stored) and recovered; a worker syncing thousands while the app starts, writes
+1 000 more and presses sync now (never two senders).
+
+Tests of parallel sending under chaos: `sync_crash_fuzz_test.dart` (a random parallel sync per seed — concurrency
+1–8, batches, random answers and thrown network errors, the app or a worker with a random budget — killed before a
+random write / commit statement and recovered), `sync_isolates_fuzz_test.dart` with random concurrency, worker budgets
+that end mid-flight and workers killed at a random call, `sync_engine_fuzz_test.dart` with concurrency up to 8 and
+random latency, and `test/stress/sync_stress_test.dart` (a big queue sent in parallel by the app and a worker).
+
+New crash test: `sync_crash_test.dart` (the app and a worker killed before every write / commit statement of writes,
+pushes, pulls, entry sends and deferred deletions; every copy recovered by the app: intact, entries a prefix of the
+changes, everything sent with the same idempotency keys, the mirror equal to the server).
+
+New random tests: `sync_engine_fuzz_test.dart` (one isolate: writes, bursts, rolled-back and committed transactions,
+syncNow, clock, lifecycle, stop / start, network, random server answers; checked against a reference model) and
+`sync_isolates_fuzz_test.dart` (the app and up to three workers in real isolates on one file, workers waking while
+the app is in the background, the app coming back while they run, a worker killed in a call; a server in the test
+isolate checks that two executors never send at once).
+
 ## Stress round (2026-11-19, in 2.0.0-dev.3)
 
 New stress tests (`test/stress`, `FLUENT_STRESS` scale) found two limits; both fixed with regression tests first.

@@ -425,3 +425,19 @@ These compile unchanged but act differently; check the code that depends on them
 * Children of rows that a new `CHECK` / `UNIQUE` moved to a quarantine table stay in place and are reported as
   `danglingReferences` until the parent row is moved back (`foreign_key_check` lists them meanwhile).
 * Title, details and fix of issues delivered through `onIssue` / `report()` are redacted unless `showSqlArguments`.
+* Syncable tables get the column `sync_changed_at` (added at start, `NOT NULL DEFAULT 0`, no data rewritten) and the
+  database the table `__fluent_outbox` (one record per pushed row / deletion). Code reading these tables with
+  `SELECT *` (`rawQuery`) sees the new column; the model never does (2.0.0-dev.4).
+* Syncable tables get the partial index `idx_<table>_unsynced` (key columns + `sync_changed_at`, only rows with
+  `sync_version > synced_version`), created at the next start: a sync no longer reads every row to find what waits
+  (2.0.0-dev.4).
+* The schema sync runs in an exclusive transaction and checks the schema again under the lock (2.0.0-dev.4): a
+  second connection starting at the same time waits for the first (`busy_timeout`) instead of migrating again.
+* Databases with `FluentDb.autoSync` / `runSync` get the tables `__fluent_sync_owner`, `__fluent_sync_runs`
+  and `__fluent_deferred_deletes` (2.0.0-dev.4); every syncable database also `__fluent_sync_meta` (the installation id of
+  the idempotency keys). Nothing changes for apps that do not use them.
+* `FluentDb.runSync` never changes the schema: a background run on a file the app has not migrated to the current
+  models yet does nothing (`skipped: FluentSyncSkip.schemaOutdated`); the app migrates on its next start
+  (2.0.0-dev.4).
+* `syncWithServer` pushes in key order and goes on after the last key of each batch (2.0.0-dev.4): a row edited while
+  the push runs, already passed, is sent by the next sync instead of again in the same one (as documented).

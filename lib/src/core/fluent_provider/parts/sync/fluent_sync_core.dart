@@ -8,6 +8,13 @@ part of '../../fluent_provider.dart';
 const String _tombstoneTable = '__fluent_tombstones';
 const String _syncStateTable = '__fluent_sync_state';
 
+/// One record per row / deletion a push sent or tried to send (sync engine 2): attempts, status, error, when it was
+/// sent and how long it waited. Written only by syncs, never by a local write.
+const String _outboxTable = '__fluent_outbox';
+
+/// Settings of the sync engine per database (the installation id).
+const String _syncMetaTable = '__fluent_sync_meta';
+
 /// What applying a pull did.
 typedef FluentPullStats = ({int pulled, int conflicts, int remoteDeleted});
 
@@ -21,7 +28,7 @@ typedef FluentPullStats = ({int pulled, int conflicts, int remoteDeleted});
 ///   permanent deletes of rows the server knows leave a tombstone with that key, which the next push reports.
 extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   FluentFilter get _unsynced {
-    final ({String version, String synced}) c = _syncColumns!;
+    final ({String version, String synced, String changed}) c = _syncColumns!;
     return FluentFilter('${c.version.quotedIdentifier} > ${c.synced.quotedIdentifier}');
   }
 
@@ -29,7 +36,144 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   /// pooled connection).
   @internal
   Future<void> prepareSyncTables(DatabaseExecutor ex) async {
-    if (_syncColumns != null) await _ensureSyncTables(ex);
+    if (_syncColumns == null) return;
+    await _ensureSyncTables(ex);
+    await _ensureOutbox(ex);
+    // The id of this installation: part of every idempotency key (made once, kept by backups and restores of the file).
+    await ex.execute('CREATE TABLE IF NOT EXISTS $_syncMetaTable (key TEXT PRIMARY KEY, value TEXT)');
+    await ex.rawInsert("INSERT OR IGNORE INTO $_syncMetaTable (key, value) VALUES ('install', ?)", [_newEntryKey()]);
+  }
+
+  /// The id of this installation (see [prepareSyncTables]), or a fixed one for a database that never ran it.
+  Future<String> _installId() async {
+    try {
+      final List<Map<String, Object?>> r = await executor.rawQuery("SELECT value FROM $_syncMetaTable WHERE key = 'install'");
+      if (r.isNotEmpty) return r.first['value']! as String;
+    } catch (_) {
+      // read-only database of an older version: no table
+    }
+    return 'local';
+  }
+
+  /// Databases whose outbox was found complete by a committed write (keyed by the connection: a database deleted and
+  /// opened again is a new one).
+  static final Expando<bool> _outboxReady = Expando<bool>('outbox');
+
+  /// [_ensureOutbox] once per database: every sync write and every captured change calls it, so after a committed
+  /// look it costs nothing (a look per write transaction was a fifth of the SQL of sending at x1000). Remembered only
+  /// after the commit: a rolled-back transaction may have created what it found.
+  Future<void> _ensureOutboxOnce(DatabaseExecutor ex) async {
+    final Database db = ex.database;
+    if (_outboxReady[db] ?? false) return;
+    await _ensureOutbox(ex);
+    FluentTransactionScope.whenCommitted(dbName, () => _outboxReady[db] = true);
+  }
+
+  /// The indexes of the outbox as they are now, and the old ones it must not have.
+  static const List<String> _outboxIndexes = ['__fluent_outbox_row', '__fluent_outbox_event', '__fluent_outbox_pending', '__fluent_outbox_retry', '__fluent_outbox_dead'];
+  static const List<String> _oldOutboxIndexes = ['__fluent_outbox_due', '__fluent_outbox_queue'];
+
+  /// The outbox table (created at init; by the push path for databases that started before it existed). Every sync
+  /// write calls it: one look at the schema when all is there (it ran nine statements per write transaction, half of
+  /// what a worker sent to SQLite).
+  static Future<void> _ensureOutbox(DatabaseExecutor ex) async {
+    final Set<String> found = {
+      for (final Map<String, Object?> r in await ex.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (${List.filled(_outboxIndexes.length + _oldOutboxIndexes.length, '?').join(', ')})",
+        [..._outboxIndexes, ..._oldOutboxIndexes],
+      ))
+        r['name']! as String,
+    };
+    if (found.containsAll(_outboxIndexes) && !_oldOutboxIndexes.any(found.contains)) return;
+    await ex.execute(
+      'CREATE TABLE IF NOT EXISTS $_outboxTable (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, kind TEXT NOT NULL, '
+      "row_key TEXT NOT NULL, route TEXT NOT NULL DEFAULT 'state', version INTEGER, status TEXT NOT NULL, "
+      'attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0, last_attempt_at INTEGER, '
+      'next_attempt_at INTEGER, sent_at INTEGER, waited_ms INTEGER, last_error TEXT, lease_owner TEXT, lease_until INTEGER, payload TEXT, entry_key TEXT, op TEXT, run_id INTEGER)',
+    );
+    // One record per row / deletion and route (event entries, later, have one per change).
+    await ex.execute("CREATE UNIQUE INDEX IF NOT EXISTS __fluent_outbox_row ON $_outboxTable (tbl, kind, row_key, route) WHERE kind <> 'event'");
+    // Event entries: the per-row order check and the due entries of a route search these (no scan of the outbox).
+    await ex.execute("CREATE INDEX IF NOT EXISTS __fluent_outbox_event ON $_outboxTable (tbl, route, row_key, id) WHERE kind = 'event'");
+    // Replaced by the partial indexes below: the planner took it for "the waiting entries in queue order" and sorted
+    // all of them for every take.
+    await ex.execute('DROP INDEX IF EXISTS __fluent_outbox_due');
+    // Partial indexes of the states the engine asks for: taking the next entries, counting what waits, never passing the
+    // sent ones nor the entries waiting for a later retry (their cost does not grow with the queue).
+    await ex.execute('DROP INDEX IF EXISTS __fluent_outbox_queue');
+    await ex.execute("CREATE INDEX IF NOT EXISTS __fluent_outbox_pending ON $_outboxTable (tbl, route, id) WHERE kind = 'event' AND status = 'pending'");
+    await ex.execute("CREATE INDEX IF NOT EXISTS __fluent_outbox_retry ON $_outboxTable (tbl, route, next_attempt_at) WHERE kind = 'event' AND status IN ('failed', 'sending')");
+    await ex.execute("CREATE INDEX IF NOT EXISTS __fluent_outbox_dead ON $_outboxTable (tbl, route) WHERE kind = 'event' AND status = 'dead'");
+  }
+
+  /// Records a send attempt of [batch] (status `sending`): one more attempt for a record that waits, a new count for
+  /// one that was sent before (a new change). No UPSERT: old Android SQLite versions lack it.
+  Future<void> _recordAttempt(DatabaseExecutor ex, FluentSyncBatch<T> batch) async {
+    final List<(String, String, int?, int)> sent = _recordsOf(batch);
+    if (sent.isEmpty) return;
+    await _ensureOutbox(ex);
+    final int now = FluentClock.millis;
+    final Batch writes = ex.batch();
+    for (final (String kind, String key, int? version, int since) in sent) {
+      writes.rawInsert("INSERT OR IGNORE INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at) VALUES (?, ?, ?, 'state', 'pending', 0, ?)", [tableName, kind, key, since]);
+      writes.rawUpdate(
+        "UPDATE $_outboxTable SET attempts = CASE WHEN status = 'sent' THEN 1 ELSE attempts + 1 END, "
+        "created_at = CASE WHEN status = 'sent' THEN ? ELSE created_at END, "
+        "last_error = CASE WHEN status = 'sent' THEN NULL ELSE last_error END, "
+        "sent_at = NULL, waited_ms = NULL, status = 'sending', version = ?, last_attempt_at = ? "
+        "WHERE tbl = ? AND kind = '$kind' AND kind <> 'event' AND row_key = ? AND route = 'state'",
+        [since, version, now, tableName, key],
+      );
+    }
+    await writes.commit(noResult: true);
+  }
+
+  /// The outbox records of [batch]: rows (`row`, stored key text, version, pending since) and deletions (`delete`).
+  ///
+  /// The kind is `row` or `delete` (library text, written into statements: a bound kind cannot use the partial
+  /// index `__fluent_outbox_row`, and every update of a record would scan the outbox).
+  List<(String, String, int?, int)> _recordsOf(FluentSyncBatch<T> batch) => [
+    for (int i = 0; i < batch.versions.length; i++) ('row', _encodeKey(batch.versions[i].$1), batch.versions[i].$2, i < batch.rowSince.length ? batch.rowSince[i] : 0),
+    for (int i = 0; i < batch.tombstones.length; i++) ('delete', batch.tombstones[i], null, i < batch.tombstoneSince.length ? batch.tombstoneSince[i] : 0),
+  ];
+
+  /// Ends the attempt of [batch] that got no answer: `failed` with [error], or back to `pending` ([error] `null`:
+  /// cancelled; the attempt still counts). Never fails the sync: the records are bookkeeping.
+  @internal
+  Future<void> recordPushFailed(FluentSyncBatch<T> batch, String? error) async {
+    final List<(String, String, int?, int)> sent = _recordsOf(batch);
+    if (sent.isEmpty) return;
+    try {
+      await _run<void>(
+        FluentDbAction.relationWrite,
+        data: () => _write('Sync', (txn) async {
+          await _ensureOutbox(txn);
+          final Batch writes = txn.batch();
+          for (final (String kind, String key, int? _, int _) in sent) {
+            writes.rawUpdate(
+              "UPDATE $_outboxTable SET status = ?, last_error = COALESCE(?, last_error) WHERE tbl = ? AND kind = '$kind' AND kind <> 'event' AND row_key = ? AND route = 'state' AND status = 'sending'",
+              [error == null ? 'pending' : 'failed', error, tableName, key],
+            );
+          }
+          await writes.commit(noResult: true);
+        }),
+      );
+    } catch (e, st) {
+      FluentLog.report(e, stackTrace: st, tag: 'sync:$tableName', context: const {'what': 'outbox records of a failed push'});
+    }
+  }
+
+  /// The outbox records of this table, oldest first (tests and the observability API).
+  @internal
+  Future<List<Map<String, Object?>>> outboxRecords() => _run<List<Map<String, Object?>>>(
+    FluentDbAction.relationRead,
+    data: () async => executor.query(_outboxTable, where: 'tbl = ?', whereArgs: [tableName], orderBy: 'id'),
+  );
+
+  /// Drops the outbox records of [table] (a local reset of the table).
+  static Future<void> _dropOutbox(DatabaseExecutor ex, String table) async {
+    await _ensureOutbox(ex);
+    await ex.delete(_outboxTable, where: 'tbl = ?', whereArgs: [table]);
   }
 
   /// Reads on the main connection still create the tables when missing (databases opened before they existed).
@@ -71,7 +215,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   /// Before a permanent delete of [where] (not one received from the server): remember the server keys of rows the
   /// server already knows, so the next push can report the deletion.
   Future<void> _writeTombstones(DatabaseExecutor ex, FluentFilter where) async {
-    final ({String version, String synced})? c = _syncColumns;
+    final ({String version, String synced, String changed})? c = _syncColumns;
     if (c == null) return;
     final String? deleted = _softDeleteColumn;
     final String synced = c.synced.quotedIdentifier;
@@ -233,19 +377,24 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   /// Committed data only: the transaction watchdog never lets this read into a transaction it was not called in (a
   /// batch with changes that roll back later would leave the server with them, and the committed rows marked synced).
   @internal
-  Future<FluentSyncBatch<T>> pendingSyncBatch({FluentFilter? where, int? limit, List<Object> skip = const []}) => _run<FluentSyncBatch<T>>(
+  ///
+  /// [after]: the key of the last row of the batch before (one key column): the read goes on from there in the key
+  /// index instead of passing every row again, so a big push is linear. Rows before it wait for the next sync.
+  Future<FluentSyncBatch<T>> pendingSyncBatch({FluentFilter? where, int? limit, List<Object> skip = const [], Object? after}) => _run<FluentSyncBatch<T>>(
     FluentDbAction.relationRead,
     committedOnly: true,
     data: () async {
-      final ({String version, String synced}) c = _syncColumns!;
-      final FluentFilter pending = _resolveRelated(_scoped(where, _unsynced));
+      final ({String version, String synced, String changed}) c = _syncColumns!;
+      final String? key = keyColumnNames.length == 1 ? keyColumnNames.single : null;
+      final FluentFilter beyond = after == null || key == null ? _unsynced : _unsynced.and(FluentFilter('${key.quotedIdentifier} > ?', [_storedId(after)]));
+      final FluentFilter pending = _resolveRelated(_scoped(where, beyond));
       await _flushValueLists();
       // Skipped keys are dropped here, not in SQL (one NOT IN of every refused key passes the variable limit): at
       // most skip.length of the first limit + skip.length rows are skipped, so a full batch remains.
       final Set<String> skipped = {for (final Object id in skip) _keyText(_storedId(id)!)}; // keyed like the stored rows
       final List<Map<String, Object?>> found = await executor.query(
         tableName.quotedIdentifier,
-        columns: [...keyColumnNames, c.version].quotedAll,
+        columns: [...keyColumnNames, c.version, c.changed].quotedAll,
         where: pending.whereClause,
         whereArgs: _sqlArgs(pending.whereArgs),
         orderBy: keyColumnNames.map((k) => k.quotedIdentifier).join(', '),
@@ -254,6 +403,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       final List<Map<String, Object?>> rows = [for (final Map<String, Object?> r in found) if (!skipped.contains(_keyText(idFromRow(r)!))) r].take(limit ?? found.length).toList();
       // The keys of the batch are Dart values (what the models carry); filters convert them like on save.
       final List<(Object, int)> versions = [for (final Map<String, Object?> r in rows) (_dartIdOf(r)!, r[c.version]! as int)];
+      final String install = await _installId();
       final List<T> models = [];
       final int step = keysPerChunk(_maxParamsPerChunk);
       for (int i = 0; i < versions.length; i += step) {
@@ -266,7 +416,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       List<Map<String, Object?>> tombstones = const [];
       if (left != 0) {
         await _ensureSyncTablesForRead();
-        tombstones = await executor.query(_tombstoneTable, columns: ['key'], where: 'tbl = ?', whereArgs: [tableName], orderBy: 'deleted_at, key', limit: left < 0 ? null : left);
+        tombstones = await executor.query(_tombstoneTable, columns: ['key', 'deleted_at'], where: 'tbl = ?', whereArgs: [tableName], orderBy: 'deleted_at, key', limit: left < 0 ? null : left);
       }
       return FluentSyncBatch<T>(
         changed: [for (final T m in models) if (!soft || (m as FluentSoftDeletable).deletedAt == null) m],
@@ -274,6 +424,10 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         deletedKeys: [for (final Map<String, Object?> t in tombstones) _decodeKey(t['key']! as String)],
         versions: versions,
         tombstones: [for (final Map<String, Object?> t in tombstones) t['key']! as String],
+        rowSince: [for (final Map<String, Object?> r in rows) r[c.changed] as int? ?? 0],
+        rowKeys: {for (final (Object id, int version) in versions) FluentSyncBatch.keyText(id): stateEntryKey(install, id, version)},
+        deletedIdempotencyKeys: [for (final Map<String, Object?> t in tombstones) '$install:$tableName:delete:${t['key']}:${t['deleted_at']}'],
+        tombstoneSince: [for (final Map<String, Object?> t in tombstones) t['deleted_at'] as int? ?? 0],
       );
     },
   );
@@ -284,15 +438,18 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   @internal
   Future<void> markSent(FluentSyncBatch<T> batch) {
     final List<Object> ids = [for (final (Object id, int _) in batch.versions) id];
-    if (ids.isEmpty) return Future<void>.value();
+    if (ids.isEmpty && batch.tombstones.isEmpty) return Future<void>.value();
     return _run<void>(
       FluentDbAction.relationWrite,
       data: () => _write('Sync', (txn) async {
         final String synced = _syncColumns!.synced.quotedIdentifier;
-        await _forKeyChunks(ids, (keys) {
-          final FluentFilter where = keys.and(FluentFilter('$synced = 0'));
-          return txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET $synced = -1 WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
-        });
+        if (ids.isNotEmpty) {
+          await _forKeyChunks(ids, (keys) {
+            final FluentFilter where = keys.and(FluentFilter('$synced = 0'));
+            return txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET $synced = -1 WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
+          });
+        }
+        await _recordAttempt(txn, batch);
       }),
     );
   }
@@ -305,7 +462,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   Future<int> markPushed(FluentSyncBatch<T> batch, {List<Object> rejected = const [], List<T> updated = const []}) => _run<int>(
     FluentDbAction.relationWrite,
     data: () => _write('Sync', (txn) async {
-      final ({String version, String synced}) c = _syncColumns!;
+      final ({String version, String synced, String changed}) c = _syncColumns!;
       final Set<String> refused = {for (final Object id in rejected) _keyText(id)};
       final Batch writes = txn.batch();
       final List<Object> sent = [];
@@ -327,9 +484,33 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         if (n == 0) unmarked.add(sent[i]);
       }
       if (unmarked.isNotEmpty) await _tombstonesOfGone(txn, unmarked, [...updated, ...batch.changed, ...batch.deleted]);
+      await _recordPushed(txn, batch, refused);
       return marked;
     }),
   );
+
+  /// Records the answer to [batch]: every row and deletion the server took is `sent` (with the time it waited), the
+  /// [refused] keys are `failed`. A row edited while the push ran counts as sent too: its newer change is a new send.
+  Future<void> _recordPushed(DatabaseExecutor ex, FluentSyncBatch<T> batch, Set<String> refused) async {
+    final List<(String, String, int?, int)> sent = _recordsOf(batch);
+    if (sent.isEmpty) return;
+    await _ensureOutbox(ex);
+    final int now = FluentClock.millis;
+    final Set<String> refusedKeys = {for (final (Object id, int _) in batch.versions) if (refused.contains(_keyText(id))) _encodeKey(id)};
+    final Batch writes = ex.batch();
+    for (final (String kind, String key, int? _, int _) in sent) {
+      if (kind == 'row' && refusedKeys.contains(key)) {
+        writes.rawUpdate("UPDATE $_outboxTable SET status = 'failed', last_error = ? WHERE tbl = ? AND kind = '$kind' AND kind <> 'event' AND row_key = ? AND route = 'state'", ['rejected by the server', tableName, key]);
+      } else {
+        writes.rawUpdate(
+          "UPDATE $_outboxTable SET status = 'sent', sent_at = ?, waited_ms = CASE WHEN created_at > 0 THEN MAX(0, ? - created_at) END, last_error = NULL "
+          "WHERE tbl = ? AND kind = '$kind' AND kind <> 'event' AND row_key = ? AND route = 'state'",
+          [now, now, tableName, key],
+        );
+      }
+    }
+    await writes.commit(noResult: true);
+  }
 
   /// Tombstones for the pushed rows [ids] that were deleted for good while the push ran (that delete wrote none: the
   /// server did not know them yet). The server key comes from [known] (the server's answer first).

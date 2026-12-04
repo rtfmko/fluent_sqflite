@@ -530,7 +530,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     final List<String> needed = [
       tableName,
       for (final FluentRelationLink l in _links) if (l.isManyToMany) l.linkTable!,
-      if (_syncColumns != null) ...[_tombstoneTable, _syncStateTable],
+      if (_syncColumns != null) ...[_tombstoneTable, _syncStateTable, _outboxTable, _syncMetaTable],
       if (fullText != null) _ftsTable,
     ];
     return needed.every(tables.contains) && snapshot.fingerprint == _fingerprint(desired, ctx);

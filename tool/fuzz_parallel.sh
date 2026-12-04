@@ -34,9 +34,18 @@ echo "fuzz: sequences $FROM .. $(( FROM + CHUNK * SHARDS - 1 )) in $SHARDS slice
 PIDS=()
 for (( i = 0; i < SHARDS; i++ )); do
   START=$(( FROM + i * CHUNK ))
-  ( FLUENT_FUZZ=$CHUNK FLUENT_FUZZ_FROM=$START bash "$ROOT/tool/mirror_test.sh" "fuzz_$i" "${FILES[@]}" > "$LOGS/fuzz_$i.log" 2>&1 ) &
+  # Flutter itself may fail to start when several start at once (Windows: "engine.realm ... used by another process",
+  # "Unable to determine engine version"): such a slice ran no test, so it starts again (up to 3 tries).
+  (
+    for try in 1 2 3; do
+      FLUENT_FUZZ=$CHUNK FLUENT_FUZZ_FROM=$START bash "$ROOT/tool/mirror_test.sh" "fuzz_$i" "${FILES[@]}" > "$LOGS/fuzz_$i.log" 2>&1
+      grep -qE 'Unable to determine engine version|being used by another process' "$LOGS/fuzz_$i.log" && ! grep -qE '^[0-9:]+ \+[0-9]+' "$LOGS/fuzz_$i.log" || break
+      sleep $(( 10 * try ))
+    done
+  ) &
   PIDS+=($!)
   echo "  slice $i: $START .. $(( START + CHUNK - 1 )) (pid $!)"
+  sleep 5 # the slices do not start Flutter at the same moment
 done
 
 FAILED=0

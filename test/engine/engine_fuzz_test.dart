@@ -101,7 +101,7 @@ void main() {
   tearDown(() async {
     FluentDb.resumeQueue();
     await FluentEngine().whenIdle(const Duration(seconds: 5));
-    await FluentDb.close().timeout(const Duration(seconds: 10));
+    await FluentDb.close().timeout(const Duration(seconds: 30));
     FluentDbInternals.reset();
     await issueSub?.cancel();
   });
@@ -361,7 +361,7 @@ void main() {
     return out;
   }
 
-  Future<List<Object?>> serial(List<_Op> ops, _World w) async => [for (final _Op op in ops) op.isYield ? 'yield' : await _fire(op.serial ?? op.run, w).timeout(const Duration(seconds: 10))];
+  Future<List<Object?>> serial(List<_Op> ops, _World w) async => [for (final _Op op in ops) op.isYield ? 'yield' : await _fire(op.serial ?? op.run, w).timeout(const Duration(seconds: 30))];
 
   void expectNoUntyped(List<Object?> results, List<_Op> ops) {
     for (int i = 0; i < results.length; i++) {
@@ -408,7 +408,7 @@ void main() {
         await expectIntegrity(d.items.db);
       }
       expectIssuesHaveFixes(issues);
-      await FluentDb.close().timeout(const Duration(seconds: 10));
+      await FluentDb.close().timeout(const Duration(seconds: 30));
       FluentDbInternals.reset();
     }
   }

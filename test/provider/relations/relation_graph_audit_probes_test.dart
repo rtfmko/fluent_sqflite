@@ -107,12 +107,5 @@ void main() {
         expect(await _count(sql, 'rg_comments'), 0, reason: 'comments are owned by the article and must be deleted with it');
       });
     });
-
-    test('declarations are never mutated by the graph build', () async {
-      final Comment sample = Comment(text: '');
-      final List<FluentRelation> declared = sample.relations;
-      expect(declared.first.onDelete, isNull);
-      expect(declared.first.foreignKey, isNull);
-    });
   });
 }

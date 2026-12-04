@@ -77,7 +77,7 @@ Nothing else, ever. *Tested by:* reads, watches, every save strategy, restarts, 
 row count; the schema fuzz.
 
 **G29. Exactly what was asked.** A read returns exactly the requested rows and fields (no `_fs_metadata`,
-`sync_version`, `synced_version`, `expiry_date` or archives unless asked, also for `findMaps()` without columns and for
+`sync_version`, `synced_version`, `sync_changed_at`, `expiry_date` or archives unless asked, also for `findMaps()` without columns and for
 `fromCacheJson`); a save stores exactly the model's fields; an update or patch changes only the given fields;
 `updateAll` returns the number of distinct rows it updated. *Tested by:* byte-for-byte comparisons of untouched rows
 and columns.

@@ -188,8 +188,8 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
       );
     if (selected != null) return rows;
     // All columns were asked for: the library's own bookkeeping (expiry, sync versions) is not part of the model's fields.
-    final ({String version, String synced})? sync = _syncColumns;
-    final Set<String> hidden = {_expiryColumn, ?sync?.version, ?sync?.synced};
+    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final Set<String> hidden = {_expiryColumn, ?sync?.version, ?sync?.synced, ?sync?.changed};
     return [for (final Map<String, dynamic> row in rows) row.keys.any(hidden.contains) ? {for (final MapEntry<String, dynamic> e in row.entries) if (!hidden.contains(e.key)) e.key: e.value} : row];
   }
 
@@ -318,8 +318,8 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     final String column = orderBy ?? keys.first;
     // Columns the model does not carry (type metadata, archives, the expiry computed on save, sync versions) cannot
     // give the cursor its value: refused before reading, not after the first page.
-    final ({String version, String synced})? sync = _syncColumns;
-    final bool notInModel = FluentProvider._isInternalColumn(column) || column == _expiryColumn || column == sync?.version || column == sync?.synced;
+    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final bool notInModel = FluentProvider._isInternalColumn(column) || column == _expiryColumn || column == sync?.version || column == sync?.synced || column == sync?.changed;
     // A sample that does not even write the key (a generic or empty sample) says nothing about the fields: no check.
     final Set<String>? sample = _modelFields;
     final Set<String>? fields = sample != null && sample.containsAll(keys) ? sample : null;

@@ -74,7 +74,8 @@ CREATE TABLE "fx_todos" (
   "_fs_metadata" TEXT,
   "expiry_date" INTEGER,
   "sync_version" INTEGER NOT NULL DEFAULT 1,
-  "synced_version" INTEGER NOT NULL DEFAULT 0
+  "synced_version" INTEGER NOT NULL DEFAULT 0,
+  "sync_changed_at" INTEGER NOT NULL DEFAULT 0
 );
 
 -- table plain_types
@@ -120,6 +121,9 @@ CREATE INDEX "idx_fx_tags_expiry_date" ON "fx_tags" ("expiry_date") WHERE "expir
 
 -- index idx_fx_todos_expiry_date
 CREATE INDEX "idx_fx_todos_expiry_date" ON "fx_todos" ("expiry_date") WHERE "expiry_date" IS NOT NULL;
+
+-- index idx_fx_todos_unsynced
+CREATE INDEX "idx_fx_todos_unsynced" ON "fx_todos" ("id", "sync_changed_at") WHERE "sync_version" > "synced_version";
 
 -- index idx_plain_combo
 CREATE UNIQUE INDEX "idx_plain_combo" ON "plain_types" ("name", "qty");

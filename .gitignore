@@ -1,6 +1,7 @@
 # Everything that starts with a dot (tool folders, IDE settings, caches), in every folder
 .*
 !.gitignore
+!.pubignore
 # the pinned Flutter SDK version (FVM)
 !.fvmrc
 

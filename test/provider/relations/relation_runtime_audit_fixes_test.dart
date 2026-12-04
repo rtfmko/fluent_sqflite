@@ -1,5 +1,4 @@
 // Regression tests for the relation runtime audit findings (RR-1 .. RR-4, PC-2, PC-4, DOC-6).
-import 'dart:io';
 
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -361,17 +360,6 @@ void main() {
     });
   });
 
-  group('RR-4: countRelated of a oneOf relation', () {
-    test('a oneOf relation has no where: count, load and filter agree', () {
-      // The oneOf factory takes no where / orderBy / limit; a load reads the target by key only
-      // (applyListOptions: false), and the relation filter ignores it too. The count does the same.
-      final FluentRelation<Owner, FluentStorable> relation = FluentRelation.oneOf<Owner>('x', (o) => null, types: [Row]);
-      expect(relation.where, isNull);
-      final String reader = File('lib/src/core/fluent_provider/parts/relations/fluent_relation_reader.dart').readAsStringSync();
-      expect(reader, contains('applyListOptions: false'));
-    });
-  });
-
   group('PC-4: unchunked key lists', () {
     late FluentTestDb db;
     late OwnerProvider owners;
@@ -418,13 +406,6 @@ void main() {
   });
 
   group('DOC-6: internal parts of FluentFilter', () {
-    test('the deferred conditions and the marker are not public members', () {
-      final String src = File('lib/src/utils/fluent_filter.dart').readAsStringSync();
-      expect(RegExp(r'^\s+final List<FluentDeferredCondition> deferred;', multiLine: true).hasMatch(src), isFalse);
-      expect(RegExp(r'^\s+static final RegExp relatedMarker', multiLine: true).hasMatch(src), isFalse);
-      expect(File('lib/fluent_sqflite.dart').readAsStringSync(), contains('FluentFilterInternals'));
-    });
-
     test('the library still reads them through the internal extension', () {
       expect(FluentFilter.related('x').deferred, hasLength(1));
       expect(FluentFilter.eq('a', 1).deferred, isEmpty);

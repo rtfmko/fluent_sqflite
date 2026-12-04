@@ -223,4 +223,15 @@ void main() {
     final FStamped? row = await stamped.findById(1);
     expect(row?.createdAt, isNotNull);
   });
+
+  test('a pulled model with only one of the times keeps that one', () async {
+    final DateTime created = DateTime.utc(2020, 1, 2);
+    final DateTime updated = DateTime.utc(2021, 3, 4);
+    await stamped.syncWithServer(
+      strategy: FluentSyncStrategy.pull,
+      onPull: (_) async => FluentPullResult(items: [FStamped(id: 1, text: 'x', created: created), FStamped(id: 2, text: 'y', updated: updated)]),
+    );
+    expect((await stamped.findById(1))!.createdAt!.isAtSameMomentAs(created), isTrue);
+    expect((await stamped.findById(2))!.updatedAt!.isAtSameMomentAs(updated), isTrue);
+  });
 }

@@ -167,7 +167,8 @@ void main() {
       await items.save(Item.of(id: 1));
       await items.save(Item.of(id: 2, timeToLive: const Duration(hours: 2)));
       final List<Map<String, Object?>> rows = await rawRows();
-      expect(rows.first.keys.toSet(), {...modelFields, '_fs_metadata', 'expiry_date', 'created_at', 'updated_at', 'deleted_at', 'sync_version', 'synced_version'}, reason: 'G29: no other column appears');
+      expect(rows.first.keys.toSet(), {...modelFields, '_fs_metadata', 'expiry_date', 'created_at', 'updated_at', 'deleted_at', 'sync_version', 'synced_version', 'sync_changed_at'}, reason: 'G29: no other column appears');
+      expect(rows[0]['sync_changed_at'], isA<int>().having((v) => v, 'a local save waits since its write', greaterThan(0)));
       expect(rows[0]['expiry_date'], isNull, reason: 'G29: no timeToLive, no expiry');
       expect(rows[1]['expiry_date'], isA<int>());
       expect(rows[1]['expiry_date'] as int, greaterThan(DateTime.now().millisecondsSinceEpoch), reason: 'the expiry lies in the future');

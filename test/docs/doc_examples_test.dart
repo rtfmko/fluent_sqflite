@@ -488,6 +488,20 @@ void main() {
     expect(const FluentTableConfig(serverKey: ['server_id']).serverKey, ['server_id']);
     const FluentSyncStatus status = FluentSyncStatus(state: FluentSyncState.idle, pending: 3);
     expect(status.hasPending && !status.isSyncing, isTrue);
+    // Auto sync (sync guide, "Automatic sync and background workers"): the setup and route declarations.
+    FluentSyncSetup setup() => FluentSyncSetup(
+      groups: const [],
+      routes: [
+        FluentRoute.event<Post>('published', when: (old, now) => now != null && old == null, send: FluentSend.one((e) async => const FluentSendResult.sent())),
+        FluentRoute.event<Post>('batch', when: (old, now) => now == null, send: FluentSend.batch((b) async => [for (final _ in b) const FluentSendResult.retryLater()], max: 10), after: const ['published'], window: const FluentWindow(quiet: Duration(seconds: 30))),
+      ],
+      reachability: FluentReachability.check(() async => true),
+      ready: () => true,
+      keepRuns: const FluentRunRetention.duration(Duration(days: 3)),
+    );
+    expect(setup().routes.map((r) => r.name), ['published', 'batch']);
+    expect(await FluentReachability.check(() async => throw StateError('down')).probe(), isFalse);
+    expect(const FluentSendResult.rejected('bad').kind, FluentSendOutcome.rejected);
   });
 
   test('analyzer examples (performance guide, troubleshooting skill)', () async {
@@ -747,5 +761,16 @@ void main() {
     final Object? error = event.error;
     expect(error, isA<FluentSyncException>());
     expect((error! as FluentSyncException).cause, isA<TimeoutException>());
+  });
+
+  test('security.md: a value as an argument stays a value; written into the text it is SQL (and reported)', () async {
+    await posts.saveAll([Post(title: 'a'), Post(title: 'b')]);
+    const String typed = "x' OR '1' = '1";
+    expect(await posts.find(where: const FluentFilter('"title" = ?', [typed])), isEmpty);
+    expect(await posts.find(where: FluentFilter.eq('title', typed)), isEmpty);
+    expect(await posts.find(where: const FluentFilter("\"title\" = '$typed'")), hasLength(2), reason: 'the injection works');
+    expect(db.issues.where((i) => i.kind == FluentIssueKind.sqlInjection), hasLength(1));
+    FluentDb.setupLogging(mute: {'sqlValues:*', 'sqlInjection:*'});
+    addTearDown(() => FluentDb.setupLogging(mute: const {}));
   });
 }

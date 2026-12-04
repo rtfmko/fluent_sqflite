@@ -110,13 +110,6 @@ class _FluentDbQueue extends Iterable<FluentTask> {
     return segment.lookups[_lookupShapeOf(read)]?.toList() ?? [read];
   }
 
-  /// Number of queued `findById` reads of [read]'s lookup shape in its segment.
-  int lookupGroupSize(FluentTask read) {
-    final _FluentReadSegment? segment = _segmentOfRead[read];
-    if (segment == null || read.action != FluentDbAction.findById) return 1;
-    return segment.lookups[_lookupShapeOf(read)]?.length ?? 1;
-  }
-
   /// Removes [task] wherever it waits; `false` when it is not queued.
   bool remove(Object? task) {
     if (task is! FluentTask) return false;

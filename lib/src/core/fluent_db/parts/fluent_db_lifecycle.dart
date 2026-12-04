@@ -11,6 +11,17 @@ extension FluentLifecycleHooks on FluentDb {
   /// Deletes the database file at the path (what `deleteDatabases` and `resetOnSchemaError` call). Tests replace it
   /// to simulate a file that cannot be deleted (a lock): the caller then checks that the file is really gone.
   static Future<void> Function(String path) deleteFile = (String path) => databaseFactory.deleteDatabase(path);
+
+  /// Called before the databases close (`close`, `restart`, `deleteDatabases`): the sync engine stops there (a started
+  /// call is awaited). A hook that fails is reported, never stops the close.
+  static final List<Future<void> Function()> beforeClose = [];
+
+  /// A background worker (`FluentDb.runSync`) is running in this isolate. Its only job is to sync: `init` changes nothing
+  /// in the file (no schema sync or migration, no stored-format adoption, no bookkeeping tables, never a recreated file),
+  /// nothing deletes on its own (start-up clean-up, trash and archive purges, maintenance timers), and nothing of the
+  /// runtime machinery starts: no telemetry (cost model, `__fluent_stats`), hints, tuner, read pool or `PRAGMA optimize`.
+  /// A schema that differs from the models fails `init` with `migrationRefused`: the app migrates on its next start.
+  static bool workerMode = false;
 }
 
 /// The lifecycle of [FluentDb]: [FluentDb.planMigrations], [FluentDb.init], [FluentDb.restart], [FluentDb.close] and
@@ -244,10 +255,23 @@ extension _FluentDbLifecycle on FluentDb {
             await dao.adoptFullText(db, group.config.fullText);
             await dao.detectRowFlags(db);
           }
+        } else if (FluentLifecycleHooks.workerMode) {
+          // A background worker only syncs: the file is used as the app left it, or not at all.
+          final FluentSchemaSyncContext ctx = await _schemaContext(db, group, null);
+          if (!await fluentSchemaUpToDate(db, sortedDaos, ctx)) {
+            throw FluentSchemaException(
+              'The schema of "$currentDbName" differs from the models; a background worker never migrates.',
+              code: FluentErrorCode.migrationRefused,
+              hint: 'The app migrates it on its next start (an app update not opened yet); the worker syncs after that.',
+            );
+          }
+          // Only what saving the server's rows needs (relation sides); no full-text or row-flag probes (their defaults
+          // are the safe ones), no stats, no maintenance.
+          await FluentRelationSchema.keepOneToOneSides(db, group.providerList);
         } else {
           FluentLog.debug('Syncing schema and maintenance for $currentDbName', tag: 'FluentDb:init');
           final bool danglingReferences = await _syncSchema(db, group, sortedProviders: sortedDaos);
-          await _runInitialMaintenance(group, cleanOrphans: danglingReferences || !group.config.enableForeignKeys);
+          if (!FluentLifecycleHooks.workerMode) await _runInitialMaintenance(group, cleanOrphans: danglingReferences || !group.config.enableForeignKeys);
           for (final FluentProvider dao in group.providerList) {
             await dao.detectRowFlags(db);
           }
@@ -295,7 +319,7 @@ extension _FluentDbLifecycle on FluentDb {
 
         // A refused plan is a decision, a busy / locked file is in use, a read-only file is prebuilt: none of them is a
         // broken file, so none deletes the database.
-        if (group.resetOnSchemaError && !isRetry && _recreateFixes(failure, group)) {
+        if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group)) {
           // Every database this call opened is closed (the retry opens them again), then the failing file is deleted.
           await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
           final Object? left = await _deleteDatabaseFile(group);
@@ -356,7 +380,7 @@ extension _FluentDbLifecycle on FluentDb {
           context: {'readConnections': readers.length, 'diagnostics': '${group.config.diagnostics ?? config.diagnostics}'},
         );
       }
-      await FluentTuner().start(dbNameWithDb);
+      if (!FluentLifecycleHooks.workerMode) await FluentTuner().start(dbNameWithDb);
     } catch (e, st) {
       // Nothing stays half started: the engine stops and the databases this call opened are closed again.
       final FluentException failure = e is FluentException
@@ -367,13 +391,13 @@ extension _FluentDbLifecycle on FluentDb {
       FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
       Error.throwWithStackTrace(failure, st);
     }
-    unawaited(_deleteLegacyStatsDb(uniqueGroupsMap.values.toList()));
+    if (!FluentLifecycleHooks.workerMode) unawaited(_deleteLegacyStatsDb(uniqueGroupsMap.values.toList()));
 
     _isInitialized = true;
     stopwatch.stop();
     FluentLog.info('Registry: Initialization complete in ${stopwatch.elapsedMilliseconds}ms', tag: 'FluentDb:init', context: {'totalGroups': uniqueGroupsMap.length});
 
-    unawaited(_purgeSoftDeletedGlobal());
+    if (!FluentLifecycleHooks.workerMode) unawaited(_purgeSoftDeletedGlobal());
     _restartTimers(config);
   }
 
@@ -392,7 +416,7 @@ extension _FluentDbLifecycle on FluentDb {
     _trashPurgeTimer?.cancel();
     _optimizeTimer?.cancel();
     _trashPurgeTimer = _optimizeTimer = null;
-    if (!_isInitialized) return;
+    if (!_isInitialized || FluentLifecycleHooks.workerMode) return;
     final Duration? purgeEvery = config.trashPurgeInterval;
     // Library time (FluentClock): tests move them with the clock instead of waiting.
     if (purgeEvery != null) _trashPurgeTimer = FluentClockTimer(purgeEvery, _purgeSoftDeletedGlobal, tag: 'FluentDb:purge');
@@ -449,7 +473,8 @@ extension _FluentDbLifecycle on FluentDb {
   /// file in WAL mode. Any problem leaves the pool empty (reads use the main connection) with a warning.
   Future<List<Database>> _openReadConnections(FluentGroup group, Database main, FluentConfig config) async {
     final FluentDbConfig cfg = group.config;
-    final int count = (cfg.readConnections ?? config.readConnections ?? FluentTuner.readConnections(group, config)).clamp(0, 4);
+    // A background worker reads little: no extra connections.
+    final int count = FluentLifecycleHooks.workerMode ? 0 : (cfg.readConnections ?? config.readConnections ?? FluentTuner.readConnections(group, config)).clamp(0, 4);
     if (group.inMemory || count == 0) return const [];
     final List<Database> readers = [];
     try {
@@ -673,6 +698,13 @@ extension _FluentDbLifecycle on FluentDb {
   /// closes [dbs] (every open database of the registry without it), then forgets the registered providers.
   Future<void> _closeAll({Set<Database>? dbs}) async {
     FluentLog.debug('Closing all database connections...', tag: 'FluentDb:close');
+    for (final Future<void> Function() hook in List.of(FluentLifecycleHooks.beforeClose)) {
+      try {
+        await hook();
+      } catch (e, st) {
+        FluentLog.report(e, stackTrace: st, tag: 'FluentDb:close');
+      }
+    }
     _trashPurgeTimer?.cancel();
     _trashPurgeTimer = null;
     _optimizeTimer?.cancel();
@@ -685,7 +717,7 @@ extension _FluentDbLifecycle on FluentDb {
     for (final Database db in uniqueDbs) {
       try {
         final String dbPath = db.path;
-        await _optimize(db);
+        if (!FluentLifecycleHooks.workerMode) await _optimize(db);
         await db.close();
         // The path only appears when the log may show it (showSqlArguments).
         FluentLog.debug('Database closed successfully', tag: 'FluentDb:close', context: FluentLog.showSqlArguments ? {'path': dbPath} : null);
@@ -761,6 +793,8 @@ extension _FluentDbLifecycle on FluentDb {
     // that were not deleted, plus the ones whose delete failed (they still hold their data, nothing is lost).
     final List<FluentGroup> reopened = reopen ? [for (final FluentGroup g in groups) if (!failed.contains(g)) g] : [for (final FluentGroup g in groups) if (!deleted.contains(g) || failed.contains(g)) g];
     if (reopened.isNotEmpty) await _init(reopened, FluentDb._lastFluentConfig, isRetry: false);
+    // Watchers need no second event: the wipeAll above makes them read again, and a read the closed database refuses
+    // shows them the empty table (`watch`, `cleared`).
     // A later restart() opens what stayed open: a deleted database is not created again behind the app's back.
     FluentDb._lastConfig = reopen ? groups : reopened;
     if (reopen && failed.isNotEmpty) {
@@ -795,9 +829,31 @@ extension _FluentDbLifecycle on FluentDb {
 
     if (isFullConfig) {
       await db.execute('PRAGMA foreign_keys = ${cfg.enableForeignKeys ? "ON" : "OFF"};');
-      await db.rawQuery('PRAGMA journal_mode = ${cfg.journalMode.value};');
+      await _setJournalMode(db, cfg);
 
       FluentLog.debug('Applied structural PRAGMAs (FKs and Journal Mode)', tag: 'FluentDb:cfg');
+    }
+  }
+
+  /// Sets the journal mode of [cfg]. The mode is kept in the file (WAL), so a connection that finds it set changes
+  /// nothing; changing it needs the file for itself, and SQLite does not wait (`busy_timeout`) for that: another
+  /// connection opening the same file at the same moment (a background worker, another isolate) made it fail with
+  /// "database is locked". It is tried again within `busyTimeout`.
+  Future<void> _setJournalMode(Database db, FluentDbConfig cfg) async {
+    final String wanted = cfg.journalMode.value.toLowerCase();
+    final Stopwatch waited = Stopwatch()..start();
+    final int limit = (cfg.busyTimeout ?? const Duration(seconds: 5)).inMilliseconds;
+    for (int attempt = 0;; attempt++) {
+      try {
+        final List<Map<String, Object?>> now = await db.rawQuery('PRAGMA journal_mode');
+        if ('${now.first.values.first}'.toLowerCase() == wanted) return;
+        await db.rawQuery('PRAGMA journal_mode = ${cfg.journalMode.value};');
+        return;
+      } on DatabaseException catch (e) {
+        final bool busy = RegExp('database is locked|SQLITE_BUSY|code 5', caseSensitive: false).hasMatch('$e');
+        if (!busy || waited.elapsedMilliseconds >= limit) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: attempt >= 4 ? 200 : 10 << attempt));
+      }
     }
   }
 

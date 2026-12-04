@@ -109,11 +109,16 @@ void main() {
       await expectLater(users.count(), throwsA(isA<FluentCancelledException>().having((e) => e.code, 'code', FluentErrorCode.engineClosed)));
     });
 
-    test('ENG-3: the engine shut down from inside a transaction does not hang', () async {
+    test('ENG-3: the engine shut down from inside a transaction does not hang, the transaction commits and the engine goes on', () async {
+      Object? error;
       await FluentDb.transaction(() async {
         await users.save(u(1, 'a@x', 'A'));
         await FluentEngine().shutdown(drainTimeout: const Duration(seconds: 1)).timeout(const Duration(seconds: 5));
-      }).timeout(const Duration(seconds: 10)).catchError((Object _) {});
+      }).timeout(const Duration(seconds: 10)).catchError((Object e) {
+        error = e;
+      });
+      expect(error, isNull, reason: 'a shutdown asked for by a running transaction is refused, the transaction commits');
+      expect(await users.count(), 1, reason: 'the write is there and the engine still takes calls');
     });
 
     test('ENG-6: collapsed findMaps callers get their own row maps', () async {

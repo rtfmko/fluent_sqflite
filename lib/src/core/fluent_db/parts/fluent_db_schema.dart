@@ -19,7 +19,8 @@ extension _FluentDbSchema on FluentDb {
     FluentLog.debug('Synchronizing schema for group: "${group.dbKey.dbName}"', tag: 'FluentDb:syncSchema');
     final Iterable<FluentProvider<FluentStorable>> providers = sortedProviders ?? group.providerList;
 
-    final FluentSchemaSyncContext ctx = await _schemaContext(db, group, group.archiveRetention);
+    // A worker never purges archived columns: the app does on its next start.
+    final FluentSchemaSyncContext ctx = await _schemaContext(db, group, FluentLifecycleHooks.workerMode ? null : group.archiveRetention);
     await FluentRelationSchema.keepOneToOneSides(db, providers);
     if (await fluentSchemaUpToDate(db, providers, ctx)) {
       FluentLog.debug('Schema of "${group.dbKey.dbName}" is unchanged: sync skipped', tag: 'FluentDb:syncSchema');
@@ -40,7 +41,11 @@ extension _FluentDbSchema on FluentDb {
     // Foreign keys switched from off to on: rows written while they were off may point nowhere. Nothing else differs
     // from the last start then (the setting is part of the fingerprint), so the rows are checked at this start.
     final bool switchedOn = ctx.foreignKeys && await fluentSchemaUpToDate(db, providers, await _schemaContext(db, group, group.archiveRetention, foreignKeys: false));
-    return _runSchemaTransaction(db, group, ctx, (txn) => _syncTables(txn, group, providers, ctx), checkForeignKeys: switchedOn);
+    return _runSchemaTransaction(db, group, ctx, (txn) async {
+      // Another connection (a background worker, another isolate) may have synced it while this one waited for the lock.
+      if (await fluentSchemaUpToDate(txn, providers, ctx)) return;
+      await _syncTables(txn, group, providers, ctx);
+    }, checkForeignKeys: switchedOn, exclusive: true);
   }
 
   /// One schema pass over [providers] inside [txn]: relation data that must move first, the tables (with their link
@@ -106,7 +111,7 @@ extension _FluentDbSchema on FluentDb {
 
   /// Runs [action] in one transaction with foreign keys off, records history (also for failures),
   /// and returns whether `PRAGMA foreign_key_check` reported violations afterwards.
-  Future<bool> _runSchemaTransaction(Database db, FluentGroup group, FluentSchemaSyncContext ctx, Future<void> Function(Transaction txn) action, {bool checkForeignKeys = false}) async {
+  Future<bool> _runSchemaTransaction(Database db, FluentGroup group, FluentSchemaSyncContext ctx, Future<void> Function(Transaction txn) action, {bool checkForeignKeys = false, bool exclusive = false}) async {
     // SQLite ignores `PRAGMA foreign_keys` inside a transaction, so it is switched off here. Otherwise
     // rebuilding a parent table (DROP + rename) would cascade-delete its children.
     final bool foreignKeysOn = ((await db.rawQuery('PRAGMA foreign_keys')).first.values.first as int? ?? 0) == 1;
@@ -117,7 +122,7 @@ extension _FluentDbSchema on FluentDb {
       await db.transaction((txn) async {
         await action(txn);
         await writeFluentSchemaHistory(txn, ctx.history, group.historyLimit);
-      });
+      }, exclusive: exclusive);
 
       // Only a schema change (a rebuild with foreign keys off) can leave rows pointing nowhere.
       if (foreignKeysOn && (ctx.changes.isNotEmpty || checkForeignKeys)) {

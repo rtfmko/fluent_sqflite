@@ -38,3 +38,8 @@ None.
 - Defensive branches left uncovered on purpose (engine pause double completion, the tuner's `_giveUp`, bookkeeping
   after a failed write): safety nets against hangs.
 - The FTS4 path is not tested: the FFI SQLite of the tests has no FTS4 (device check in `TODO.md`).
+- Event routes see the rows the library writes and deletes; children removed by SQLite's own `ON DELETE CASCADE` are
+  not entries (their owner's deletion is). Writes made before `FluentDb.autoSync` / `runSync` registered the routes
+  are not captured: open the databases through `autoSync`.
+- Delivery of entries is at least once (a call whose answer was lost is made again with the same idempotency key);
+  exactly once needs the server to drop repeats by that key.

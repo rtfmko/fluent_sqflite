@@ -6,7 +6,8 @@
 #   copy:     ${FLUENT_MIRRORS:-<checkout>/.mirrors}/<name> (own build folder; .mirrors is git-ignored and never copied)
 #   files:    the test databases live in <copy>/build/fluent_test_dbs (FLUENT_TEST_TMP), on the checkout's disk, not in
 #             the system temporary folder
-#   limit:    10 minutes (hung tests are killed, never waited for); FLUENT_TIME_LIMIT=<seconds> for long fuzz runs
+#   limit:    10 minutes (hung tests are killed, never waited for), plus 2 minutes per FLUENT_STRESS step;
+#             FLUENT_TIME_LIMIT=<seconds> for long fuzz runs
 #   coverage: pass --coverage; the result is <copy>/coverage/lcov.info
 #   stress:   test/stress writes its report to <checkout>/.mirrors/stress_<name>_<date-time>.md (FLUENT_STRESS_REPORT)
 set -u
@@ -28,5 +29,7 @@ export FLUENT_TEST_TMP="${FLUENT_TEST_TMP:-$COPY/build/fluent_test_dbs}"
 WIN_BASE="$BASE"; command -v cygpath > /dev/null 2>&1 && WIN_BASE="$(cygpath -m "$BASE")"
 export FLUENT_STRESS_REPORT="${FLUENT_STRESS_REPORT:-$WIN_BASE/stress_${NAME}_$(date +%Y%m%d-%H%M%S).md}"
 if [ ! -f .dart_tool/package_config.json ]; then "$TIMEOUT" 300 fvm flutter pub get > /dev/null 2>&1; fi
-"$TIMEOUT" "${FLUENT_TIME_LIMIT:-600}" fvm flutter test "$@" 2>&1 | grep -v -E "^  (package|dart)"
+# Stress runs get 2 more minutes per scale step (FLUENT_STRESS=1000: about 34 h); FLUENT_TIME_LIMIT wins.
+LIMIT="${FLUENT_TIME_LIMIT:-$(( 600 + 120 * ${FLUENT_STRESS:-0} ))}"
+"$TIMEOUT" "$LIMIT" fvm flutter test "$@" 2>&1 | grep -v -E "^  (package|dart)"
 echo "exit: ${PIPESTATUS[0]}"

@@ -24,6 +24,10 @@ class QueryCounter {
   String? widest;
   final List<String> statements = [];
 
+  /// The statements inside batches (not in [statements]), and the databases opened (paths).
+  final List<String> batchStatements = [];
+  final List<String> opened = [];
+
   /// Routes the global [databaseFactory] through a counter (call before opening the databases).
   static Future<QueryCounter> install() async {
     final DatabaseFactory inner = databaseFactory;
@@ -35,6 +39,7 @@ class QueryCounter {
         if (method == 'query') counter.reads++;
         if (method == 'execute' || method == 'insert' || method == 'update' || method == 'batch') counter.writes++;
         if (sql != null) counter.statements.add('$method: $sql');
+        if (method == 'openDatabase' && arguments is Map) counter.opened.add('${arguments['path']}');
         void bound(Object? sql, Object? args) {
           if (args is List && args.length > counter.maxArguments) {
             counter.maxArguments = args.length;
@@ -46,7 +51,10 @@ class QueryCounter {
           final Object? operations = arguments['operations'];
           if (operations is List) {
             for (final Object? op in operations) {
-              if (op is Map) bound(op['sql'], op['arguments']);
+              if (op is Map) {
+                bound(op['sql'], op['arguments']);
+                counter.batchStatements.add('${op['sql']}');
+              }
             }
           }
         }
@@ -65,6 +73,8 @@ class QueryCounter {
     maxArguments = 0;
     widest = null;
     statements.clear();
+    batchStatements.clear();
+    opened.clear();
   }
 
   /// Restores the previous factory.

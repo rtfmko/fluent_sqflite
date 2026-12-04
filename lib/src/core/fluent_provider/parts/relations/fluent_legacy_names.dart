@@ -154,7 +154,7 @@ Future<Map<String, String>> fluentAdoptLegacyNames(Transaction txn, Iterable<Flu
       if (await tableExists(fluentSchemaTable)) {
         await txn.rawUpdate('UPDATE ${fluentSchemaTable.quotedIdentifier} SET "table_name" = ? WHERE "table_name" = ?', [now, old]);
       }
-      for (final String table in const ['__fluent_tombstones', '__fluent_sync_state']) {
+      for (final String table in const ['__fluent_tombstones', '__fluent_sync_state', '__fluent_outbox']) {
         if (await tableExists(table)) await txn.rawUpdate('UPDATE ${table.quotedIdentifier} SET tbl = ? WHERE tbl = ?', [now, old]);
       }
       if (await tableExists('__fluent_stats')) await txn.rawDelete('DELETE FROM "__fluent_stats" WHERE tbl = ?', [old]);

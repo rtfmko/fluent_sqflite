@@ -29,6 +29,185 @@ to `FIXED_ISSUES.md`.
   optimal suggests a fix with copy-paste-ready code.
 - **Documentation for AI assistants** (`llms.txt`, `doc/ai/`, skills) stays in step with the API.
 
+## Next feature: sync engine 2 — outbox, auto sync, background workers
+
+Agreed 2026-11-21. One engine for every server exchange; `syncWithServer` stays as its one-shot call. Plan only: each
+phase starts with its regression tests, ends with the "Definition of done" of `ROADMAP.md` §4 and a fuzz / chaos run.
+
+### Decisions
+
+- **One mechanism, two kinds of route.** Every local change that must reach a server becomes an entry of the outbox
+  (`__fluent_outbox`), written **in the same transaction** as the change. A route says how entries are sent:
+  - `state` route (today's mirror): one pending entry per row (coalesced), payload = the row at send time, deletions
+    as tombstone entries. `syncWithServer` / `FluentSyncJob` are this route plus the pull.
+  - `event` route: one entry per matching change (`when: (old, now) => ...`), payload = snapshot at write time
+    (order status changes, "completed" calls to another API).
+  - "A local change not sent yet" (conflict rule of the pull) = a pending entry of a state route for that row: one
+    definition instead of `sync_version` / `synced_version` arithmetic.
+- **Why one engine:** the safety for two executors (app + worker: lease, idempotency key, per-row order, persisted
+  retry schedule) and the observability (entries, stats, retention) are needed by both kinds; written twice they
+  would drift. Pull, `since` / cursor, `serverKey`, conflict policies, `remoteDeletes`, `watchRemote` stay as they are.
+- **`syncWithServer` stays** (same signature, same results) on top of the engine: a manual one-shot sync without
+  `autoSync`. No rename, so no migration row for the call; behaviour changes get rows in `doc/ai/migrations.md`.
+- **Delivery guarantee: at least once.** Every entry has an idempotency key (`entry.key`, stable across retries and
+  isolates); exactly once needs the server to drop duplicates by that key (documented, shown in examples).
+- **No plugin in the core.** Background workers: the core is safe to run in any isolate and has one entry point;
+  `workmanager` integration is a separate package `fluent_sqflite_background` (Android WorkManager, iOS
+  BGTaskScheduler), built after the core.
+- **One declaration for app and worker.** A worker isolate has none of the app's objects, so sync is declared by a
+  top-level function both call:
+
+```dart
+// sync_setup.dart — top-level, used by main() and by the worker
+FluentSyncSetup syncSetup() => FluentSyncSetup(
+  groups: [FluentGroup(dbKey: appDb, providerList: [ProjectProvider(), OrderProvider()])],
+  routes: [
+    FluentRoute.state<Project>(push: api.pushProjects, pull: api.pullProjects),            // mirror + pull
+    FluentRoute.event<Order>('status', when: (old, now) => old?.status != now.status,
+        send: FluentSend.one((e) => api.setStatus(e.model, key: e.key))),                  // one at a time
+    FluentRoute.event<Order>('complete', when: (old, now) => now.isDone && !(old?.isDone ?? false),
+        send: FluentSend.batch((b) => api.complete(b.models), max: 10), after: ['status']),
+  ],
+  reachability: FluentReachability.check(() => api.ping()),   // or .host('api.example.com') / .stream(...)
+  ready: () => auth.isSignedIn,                               // nothing is sent while false
+  keepSent: const Duration(days: 2),
+);
+
+await FluentDb.autoSync(syncSetup);                               // app: init + triggers
+await FluentDb.runSync(syncSetup, budget: const Duration(seconds: 25)); // worker / CLI: init → sync → close
+```
+
+### Outbox entry (`__fluent_outbox`)
+
+`id`, `key` (idempotency, UUID v4), `db`, `table`, `row_key` (stored key text), `route`, `kind` (`state` / `event` /
+`delete`), `payload` (snapshot JSON for event routes, null for state), `status` (`pending` / `sending` / `sent` /
+`failed` / `dead` / `discarded`), `attempts`, `created_at`, `first_attempt_at`, `last_attempt_at`, `next_attempt_at`,
+`sent_at`, `last_error` (redacted text + code), `lease_owner`, `lease_until`. Indexes: (status, next_attempt_at),
+(table, row_key, route, id). Waited time = `sent_at - created_at` (item 11). Payload never in logs.
+
+### Sending rules
+
+1. Entries of one row and route are sent in `id` order; a failed one holds the later ones of that row (other rows go
+   on). `after: [...]` holds a route until the named routes have nothing pending for the same row.
+2. Window per route (item 4): send when `maxItems` are waiting, or nothing new came for `quiet` (default 10 s), or
+   the oldest waits `maxWait` (default 30 s); `syncNow()` and going to the background flush at once.
+3. `FluentSend.one` (item 5): one call per entry, each result stored on its own. `FluentSend.batch(max:)`: the
+   callback answers per entry (`sent`, `retryLater(after:)`, `rejected(reason)`); a thrown error retries the batch.
+4. Errors: network / 5xx / 408 / 429 → `failed`, `next_attempt_at` = backoff (`fluentRetryDelay`, `Retry-After`
+   wins); 401 / 403 → the route pauses (`needsAttention`, issue with hint) until `syncNow()` or `ready` changes; other
+   4xx / `rejected` → `dead` after `maxAttempts` (default 1 for rejections, 10 for failures). Never an endless loop.
+5. Lease: an entry is taken (`sending`, owner, `lease_until` = now + lease) in a write transaction before its call;
+   another isolate skips leased entries; an expired lease (process killed) returns it to `pending` with the same key.
+6. Retry schedule, window and leases live in the table, not in timers: a restart or a worker continues where the
+   last run stopped.
+
+### Auto sync (app)
+
+- Push triggers: committed local write (window above), back online, `resumed`, `syncNow()`.
+- Pull triggers (`pullEvery: null` by default): start, `resumed` (not more often than `pullMinInterval`, 1 min), back
+  online, `syncNow()`; `pullEvery` adds a timer.
+- Reachability: `host(name, port: 443)` (TCP connect, no data), `check(fn)`, `stream(Stream<bool>)`; none given →
+  sync on triggers and treat network errors as offline. Probe only with work waiting and in the foreground; offline
+  waits 5 s → 5 min with jitter; `stableFor` 2 s against flapping. One run at a time; a trigger during a run = one
+  more run after it.
+- Lifecycle: `close` / `restart` / `deleteDatabases` stop it (a started call is awaited, its lease released);
+  `clear` of a table drops its entries; a second `autoSync` replaces the first (`configFallback`).
+
+### Background workers (core, item 2 of the questions)
+
+- `runSync(setup, budget:)`: init with `FluentConfig.background()` (no tuner, no analyzer hints, stats in memory,
+  no maintenance timers), push + pull in route order, stops starting calls when the budget ends, closes.
+- Two isolates on one file: WAL, `busy_timeout`, `SQLITE_BUSY` → transient `databaseBusy` with retry; schema sync
+  under `BEGIN IMMEDIATE`, fingerprint checked again after the lock (two starts never migrate twice).
+- Change events do not cross isolates: on `resumed` the app compares `PRAGMA data_version` and publishes change
+  events for synced tables, so screens show what the worker sent / pulled.
+- Tests: two real isolates on one FFI file (app writes while a worker syncs; kill the worker mid-call; both start at
+  once on an old schema).
+
+### Who syncs: app or worker (agreed 2026-11-21)
+
+- **Executor lease, not a flag.** One row in `__fluent_sync_owner`: `owner` (isolate id), `kind` (app / worker),
+  `alive_until`. Taken in a `BEGIN IMMEDIATE` transaction, renewed by one single-row `UPDATE` (no other work in that
+  statement). Defaults: renewed every 2 min, lease 5 min (`FluentSyncSetup.leaseRenewEvery` / `leaseFor`, any value
+  the app wants; `leaseFor` at least 2 x `leaseRenewEvery`, else `configFallback`). Written **only while `autoSync`
+  runs in the foreground**: without `autoSync` nothing of this is written. A killed app never has to clear it: the
+  lease simply expires (a worker waits at most `leaseFor` after a kill: fine, Android's minimum period is 15 min).
+  A worker that finds a live app lease does nothing (and writes nothing, see the report below).
+- **Handover:** an app starting while a worker holds the lease writes `wanted`; the worker starts no new call,
+  finishes the running one, releases; the app takes over (and waits at most the worker's budget). The per-entry
+  leases stay as the second line of defense.
+- Clock jumps: a lease is never longer than its length from now (a lease set in the future after the clock went back
+  is shortened); tests move `db.clock` both ways.
+- **Concurrent writes from both isolates:** WAL (readers never block writers or each other), `busy_timeout` (a write
+  waits for the other's short transaction instead of failing), worker transactions kept short (one batch each), no
+  long transaction in worker code. SQLite allows one writer at a time: writes queue for milliseconds, never fail.
+- **Worker never deletes:** in `runSync` hard deletes, trash purge, retention, orphan clean-up, `cleanupOrphans` and
+  archive purges are off; remote deletions received by a worker's pull are stored as pending and applied by the app
+  on its next run. Test: a worker run leaves every row count >= before.
+- **Report of background work:** only runs that did something (sent, failed, dead or pulled > 0, or an error) are
+  rows of `__fluent_sync_runs`; an empty or skipped run writes nothing. One row per run (counters, not one row per
+  entry). `FluentDb.backgroundRuns()` returns them at app start, `autoSync` publishes them once on its status stream.
+  Retention `keepRuns`: `FluentRunRetention.untilSeen` (default: read by one app start, deleted at the next start),
+  or `FluentRunRetention.duration(d)`; always capped at 100 rows (oldest first); removed by the existing maintenance
+  purge, never by a worker.
+
+### `fluent_sqflite_background` (separate package, after the core)
+
+`FluentBackgroundSync.register(syncSetup, every: 15 min, requiresNetwork: true)` + the `callbackDispatcher`
+boilerplate; Android periodic minimum 15 min, iOS `BGAppRefreshTask` (~30 s, the system decides when): budgets per
+platform, setup steps (manifest, `Info.plist`, `AppDelegate`) in its README; example app.
+
+### Observability (items 7–11)
+
+- `syncNow({routes})` → `FluentSyncRun` (per route: sent, failed, dead, pulled); `retry(entry)`, `retryFailed()`,
+  `discard(entry)`.
+- `entries({route, table, status, since, limit})` / `watchEntries(...)` → `FluentOutboxEntry` (all columns above,
+  `waited`, `model` for event routes).
+- `stats({route})` → `FluentSyncStats`: created, sent, pending, failed, dead, attempts, last sent, next attempt,
+  average / max waited, last pull; per route.
+- `status` stream → `FluentAutoSyncStatus` (online, running, pending, needsAttention, last error); `FluentSyncState`
+  gets no new value (exhaustive switches in apps).
+- Retention (item 9): `keepSent` (default 7 days), `keepDead` (default 30 days), purged by the maintenance timer.
+
+### Migration of existing data
+
+At start, rows with `sync_version > synced_version` become pending state entries and `__fluent_tombstones` become
+delete entries, once (`storedFormatAdopted`); 1.x tables (`pushOnlyUnsynced` era) included. `sync_version` columns
+are kept until a later major version (the pull of older apps still reads them). Upgrade fixtures: dev.3 database with
+pending changes and tombstones → nothing lost, nothing sent twice.
+
+### Phases
+
+1. [x] **Bookkeeping foundation** (refined 2026-11-21: state routes keep the proven `sync_version` tracking; no
+       outbox row per local write): `sync_changed_at` set in the statement that raises `sync_version`,
+       `__fluent_outbox` records written by the push (attempt / sent / failed / pending after cancel, waited time),
+       dropped by `clearTable` / `FluentDb.clear`; every sync test unchanged and green
+       (`test/provider/sync/sync_bookkeeping_test.dart`). Event routes write real entries in phase 3.
+2. [x] **Executors:** claim to sync (`__fluent_sync_owner`), entry leases, idempotency keys (entries; deterministic for
+       state rows), per-row order, `after`, backoff in the table, error classes (network / auth / client).
+3. [x] **Routes:** `event` routes (`when`, snapshot payload, `coalesce`, captured in the write transaction by
+       `_writeRows` / `_setRows` / soft delete / restore / hard delete), `FluentSend.one` / `batch`, windows, `ready`.
+4. [x] **Auto sync:** `FluentSyncSetup`, `FluentDb.autoSync`, triggers (writes, lifecycle, reachability, `pullEvery`,
+       `syncNow`), stop on close / restart / deleteDatabases (`FluentLifecycleHooks.beforeClose`).
+5. [x] **Observability:** `entries`, `watchEntries`, `stats`, `status`, run reports, retention, `retry` / `discard`.
+6. [x] **Workers:** `FluentDb.runSync` (`FluentLifecycleHooks.noDeletes`: no start-up clean-up / purges / timers;
+       deferred server deletions), exclusive schema transaction re-checked under the lock, journal mode retried when
+       another connection opens the file, cross-isolate refresh on resume (`data_version`); real two-isolate tests
+       (`test/provider/sync/sync_worker_test.dart`). Instead of a `FluentConfig.background()` preset the worker flag
+       turns everything that deletes off.
+7. [ ] **`fluent_sqflite_background`** package: done (`packages/fluent_sqflite_background`, workmanager 0.10,
+       `FluentBackgroundBudget`, `handleTasks` / `runTask`, tests). Left: example app and the device check on Android and
+       iOS (real WorkManager / BGTaskScheduler runs, the iOS setup steps). Also check on Android that a background engine
+       stopped in the middle of a transaction (WorkManager timeout) releases the SQLite lock: an isolate killed inside
+       a transaction keeps a sqflite_ffi lock for good (tests); the app would then get `databaseBusy` until it restarts.
+8. [ ] **Docs and tools:** `doc/sync.md` rewritten (mirror, events, auto, background), sync skill, `llms.txt`,
+       `doc_examples_test`, issue kinds / error codes, `fluent_sqflite_test` helpers (`FakeServer`,
+       `FakeReachability`, `runWorker`), migration rows; outbox fuzz (random writes / routes / server answers /
+       crashes against a reference model) and chaos with two isolates.
+
+**Open:** default `keepSent` (7 days proposed); whether `FluentRoute.state` may also have `when` (partial mirror);
+how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state`).
+
 ## Before 2.0
 
 - [ ] CI: analyze + tests + coverage.
@@ -70,6 +249,10 @@ to `FIXED_ISSUES.md`.
       stored for the next start — risky; revisit with device data. Battery / thermal hook (`FluentDb.reportDeviceState`).
 - [ ] Migration check script for Mac and Windows: run by hand or in CI, it checks the migrations when a project moves to a
       new version of the library (schema changes, `FluentDbMigration` hashes and bodies) and reports what needs attention.
+- [ ] `findOne(where)`: returns the first row matching a filter as `T?` (no `limit: 1` + `.first` by hand). Not `where` on
+      `findById`, which stays a key lookup. Decide what it does with several matches (first by `orderBy`, or an error).
+- [ ] Composite filters `FluentFilter.allOf([...])` (AND) and `FluentFilter.anyOf([...])` (OR), next to the existing
+      `and` / `or`. Empty list: `allOf([])` always true, `anyOf([])` always false.
 - [ ] Pre-launch check script: one command that checks that everything is right before the app starts. It runs all
       checks at once, prints every warning together, and for each one says how to fix it (idea only, not built yet).
 - [ ] A query counter for users (N+1 guards) in `fluent_sqflite_test`, through an own hook instead of

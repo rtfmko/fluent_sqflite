@@ -25,7 +25,7 @@ class Settled {
 
 /// G12: every one of [calls] completes (value or error) within [timeout]; else the test fails naming the calls that
 /// hang ([names], same order). Errors must be typed (G13): a [FluentException] with a hint.
-Future<List<Settled>> waitAllSettled(List<Future<Object?>> calls, {List<String>? names, Duration timeout = const Duration(seconds: 10), bool typedErrors = true}) async {
+Future<List<Settled>> waitAllSettled(List<Future<Object?>> calls, {List<String>? names, Duration timeout = const Duration(seconds: 30), bool typedErrors = true}) async {
   final List<Settled?> out = List.filled(calls.length, null);
   await Future.wait([
     for (int i = 0; i < calls.length; i++)

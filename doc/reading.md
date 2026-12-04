@@ -175,6 +175,8 @@ await posts.execute('UPDATE posts SET rating = 0 WHERE rating IS NULL');
 The escape hatch for what the model API cannot express. `rawQuery` only runs read-only SQL (`SELECT`, `VALUES`, `WITH … SELECT`, reading `PRAGMA`s; one statement; anything
 that writes fails with `FluentArgumentException`), returns
 stored values and sees all rows (no soft-delete or expiry filter); `execute` runs statements that change data.
+Pass values as arguments (`rawQuery(sql, arguments: [...])`, `FluentFilter('"a" = ?', [a])`), never inside the
+text: see [Security](security.md).
 
 ## Through `FluentDb` and models
 

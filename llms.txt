@@ -19,7 +19,7 @@
 - [Writing](skills/fluent-sqflite-writes/SKILL.md): save strategies, FluentSaveResult, conflictOn, updates, soft delete, transactions, clear
 - [Relations](skills/fluent-sqflite-relations/SKILL.md): one, oneOwned, many, manyToMany, through, oneOf, auto, relations found in buildJson, loading, attach / detach
 - [Schema changes](skills/fluent-sqflite-schema/SKILL.md): automatic sync, FluentDbMigration, archive, quarantine, planMigrations / onMigrationPlan, schemaReport
-- [Sync](skills/fluent-sqflite-sync/SKILL.md): watchRemote, FluentSyncable push / pull, conflicts, server keys, remote deletes, tombstones, watchSyncStatus
+- [Sync](skills/fluent-sqflite-sync/SKILL.md): watchRemote, FluentSyncable push / pull, conflicts, server keys, remote deletes, tombstones, watchSyncStatus, autoSync (state and event routes, windows, reachability), runSync in background workers
 - [Testing](skills/fluent-sqflite-testing/SKILL.md): fluent_sqflite_test (FluentTestDb, db.clock, db.settle, issues), benchmark
 - [Troubleshooting](skills/fluent-sqflite-troubleshooting/SKILL.md): FluentErrorCode, FluentIssue kinds, logging, report, performance
 - [Upgrading](skills/fluent-sqflite-upgrade/SKILL.md): renamed / removed members and how to rewrite them
@@ -39,6 +39,7 @@
 - [Schema and migrations](doc/schema.md)
 - [Sync](doc/sync.md)
 - [Performance](doc/performance.md)
+- [Security](doc/security.md): SQL injection, raw SQL with `?`, the sqlValues / sqlInjection checks, data in logs
 - [Errors and logging](doc/errors-and-logging.md)
 - [Testing](doc/testing.md)
 - [Guarantees](doc/guarantees.md): what the library promises, how it is tested, its limits

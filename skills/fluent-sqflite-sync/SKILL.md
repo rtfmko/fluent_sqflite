@@ -110,8 +110,8 @@ for it, then run. Rows edited again while they are pushed go with the next sync.
 are reported in `deletedKeys` of their table.
 
 `remoteDeletes` (`FluentRemoteDeleteBehavior`): `auto` (default: trash for `FluentSoftDeletable` models, else delete),
-`soft` (trash; models without a trash keep the rows, with a warning), `hard`, `keep` (ignore the server's deletions). The version columns are `sync_version` / `synced_version`
-(`syncVersionColumn` / `syncedVersionColumn` on the provider rename them). `retries: 3, retryDelay: Duration(seconds: 1)` retries a failed sync with exponential backoff and jitter
+`soft` (trash; models without a trash keep the rows, with a warning), `hard`, `keep` (ignore the server's deletions). The bookkeeping columns are `sync_version` / `synced_version` / `sync_changed_at`
+(`syncVersionColumn` / `syncedVersionColumn` / `syncChangedAtColumn` on the provider rename them). `retries: 3, retryDelay: Duration(seconds: 1)` retries a failed sync with exponential backoff and jitter
 (not on 4xx except 408 / 429); sync again from the app's connectivity listener when the device is back online.
 A sync never reads uncommitted data: during a `FluentDb.transaction` on the same database it waits for the commit, at most
 `FluentConfig.committedReadTimeout` (30 s), then fails with the transient `FluentErrorCode.databaseBusy` (retried by `retries`).
@@ -126,3 +126,46 @@ FluentTableConfig get tableConfig => const FluentTableConfig(serverKey: ['server
 
 Synced tables need keys made on the device (text / UUID) or a `serverKey`: auto-increment ids collide between devices
 (the library prints a `syncKey` hint).
+
+## Auto sync and background workers
+
+Declare a **top-level** `FluentSyncSetup syncSetup()` (groups, routes, reachability, ready); the app calls
+`FluentDb.autoSync(syncSetup)` (instead of `init`), a worker `FluentDb.runSync(syncSetup, budget: ...)`.
+
+```dart
+FluentRoute.state<Project>(onPush: pushProjects, onPull: pullProjects);                  // mirror (syncWithServer)
+FluentRoute.event<Order>('status', when: (old, now) => now != null && old?.status != now.status,
+    send: FluentSend.one((e) async => ok(await api.setStatus(e.model!, key: e.key))));   // one entry per change
+FluentRoute.event<Order>('complete', when: (o, n) => n?.status == 'done' && o?.status != 'done',
+    send: FluentSend.batch(sendAll, max: 10), after: ['status'], window: const FluentWindow(quiet: Duration(seconds: 30)));
+```
+
+Event entries are written in the change's transaction (`entry.model`: the row then; `entry.key`: idempotency key, the
+same for every try — delivery is at least once). Per row in order; `FluentSendResult.sent / retryLater / rejected`;
+network / 5xx / 408 / 429 back off (the entry; three in a row: the route; no answer at all: offline, not counted for
+`maxAttempts`), 401 / 403 pause the route (`needsAttention`, `syncNow()` resumes), other 4xx →
+`dead` (`retry` / `discard`). Windows: `maxItems`, `quiet`, `maxWait`. `sync.syncNow()`, `sync.status`,
+`sync.stats()`, `sync.entries()`, `sync.backgroundRuns()`. The app holds a claim (renewed every 2 min for 5 min, only
+while auto sync runs in the foreground): a worker then does nothing; a worker never deletes (the app applies server
+deletions). Reachability: `FluentReachability.host / check / stream` (no plugin in the core).
+
+Types: `FluentAutoSync` (the handle), `FluentAutoSyncStatus`, `FluentSyncStats` / `FluentRouteStats`, `FluentOutboxEntry`
+(`FluentOutboxStatus`: pending, sending, sent, failed, dead, discarded; `FluentOutboxKind`: row, delete, event),
+`FluentSendResult` (`FluentSendOutcome`), `FluentSyncRunReport` (`FluentSyncRunner` app / worker, `FluentSyncSkip`
+appActive / offline / notReady / budget), `FluentRunRetention.untilSeen` / `.duration(d)`.
+
+**Background callbacks run without the app** (own isolate): create the HTTP client and read the token (storage)
+inside the callback, never from app state. `FluentSend.ok(fn)` / `okBatch(fn, max:)` for a server that answers "200";
+throw `FluentSyncException(statusCode:)` for HTTP errors. `FluentPushResult.accepted()` / `accepted(updated: echo)`.
+`onError: (FluentSyncError e) => crashlytics.recordError(e.error, e.stackTrace)` (original error, entries, runner);
+`onSyncStarted(runner, waiting)` / `onSyncFinished(report)` (sent, failed, dead, pulled, duration); `logEntries: true`.
+App at once + background every 30 min: `window: FluentWindow.immediate` on the routes and
+`FluentBackgroundSync.schedule(every: Duration(minutes: 30))`.
+`FluentSend.http((e) async => FluentHttpResponse(r.statusCode, headers: r.headers), success: {200, 201, 202})`
+(`Retry-After` honoured; `response.ensureSuccess()` in `onPush`). Sign-out: `sync.reset()` (forgets entries, unsent
+changes, pull state; `keepPending: true` keeps them; rows stay). `keepAttempts: 5` + `sync.attempts(entry)`
+(`FluentSyncAttempt`). Status: `pending`, `waiting`, `failed`, `dead`. Background on Wi-Fi only:
+`FluentBackgroundSync.schedule(unmeteredOnly: true)`.
+Parallel: `FluentRoute.event(..., concurrency: 4)` + `FluentSyncSetup(maxConcurrency: 8)` (one row stays in order,
+`after` holds). Live progress: `sync.progress` (`FluentSyncProgress`: running, route, inFlight, total, sent, failed,
+dead, remaining; lazy, app only).

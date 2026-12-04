@@ -15,6 +15,7 @@ fvm flutter test test/provider/crud/write_api_test.dart
 fvm dart analyze
 (cd packages/fluent_sqflite_test && fvm flutter test)       # the test helpers package
 (cd packages/fluent_sqflite_benchmark && fvm flutter test)  # the benchmark package
+(cd packages/fluent_sqflite_background && fvm flutter test) # background sync on workmanager
 ```
 
 ## Architecture
@@ -67,6 +68,15 @@ fvm dart analyze
   `_serverKey` (`FluentTableConfig.serverKey`, else the primary key); only a `syncWithServer` pull moves the `since`
   (`applyPull(rememberAs:)`). `watchRemote` (`parts/fluent_watch_remote.dart`) is the cache → server → cache stream;
   both share the retry rule in `utils/fluent_retry.dart`.
+- Sync engine 2 (`lib/src/sync/engine/`): `FluentDb.autoSync` / `runSync` run `FluentSyncEngine` (one per isolate) over
+  `FluentRoute.state` (`syncWithServer`, change tracking stays `sync_version`; `sync_changed_at` set in the same
+  statement) and `FluentRoute.event` (entries in `__fluent_outbox`, written by `parts/sync/fluent_outbox.dart` inside
+  the write: `_writeRows` / `_setRows` / soft delete / restore / hard delete call `_capturing*` when the provider has
+  captures; the outermost write captures). Typed callbacks live in the route classes (generic variance: never read
+  `route.onPush` from the engine). Bookkeeping SQL goes through `provider.bookkeeping(write:)`; never `UPSERT` (old
+  Android SQLite). One executor per file: the claim row in `__fluent_sync_owner` (one conditional `UPDATE`); entries
+  being sent are leased. A worker sets `FluentLifecycleHooks.workerMode` (no schema change, telemetry, maintenance or
+  deletion); the engine stops in `FluentLifecycleHooks.beforeClose`.
 - Filters are type-safe via `FluentFilter` (`lib/src/utils/fluent_filter.dart`). Conditions that need the provider
   (`related`, `search`) are `FluentDeferredCondition`s: the clause holds `\u0001<n>\u0001` markers, `and` / `or`
   renumber them, the provider writes them as SQL when the task runs (`parts/relations/fluent_relation_filter.dart`,
@@ -227,7 +237,7 @@ Layout: tests live by component, like `lib/src`: `test/engine`, `test/db`, `test
 `test/stats`, `test/models`, `test/interfaces`, `test/utils`, `test/provider/{crud,mapping,relations,schema,sync}`;
 `test/regressions` holds cross-cutting bug reproductions, `test/stress` the scaled stress runs (`FLUENT_STRESS`), `test/docs` the documentation checks, `test/helpers` shared
 models. Name a file after what it tests (`<area>_test.dart`); a file from an audit round keeps a suffix
-(`_audit_fixes`, `_audit_probes`, `_round3`). Performance tests assert statement counts or complexity (N+1 guards),
+(`_audit_fixes`, `_audit_probes`, `_round3`, `_mutation`). Performance tests assert statement counts or complexity (N+1 guards),
 never wall-clock times.
 
 Tests use the same helpers apps use: the `fluent_sqflite_test` package (`packages/fluent_sqflite_test`, a path

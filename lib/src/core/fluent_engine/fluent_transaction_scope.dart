@@ -297,6 +297,17 @@ class FluentTransactionScope {
         stackTrace: stackTrace,
       );
     }
+    if (fluentIsBusy(text)) {
+      return FluentQueryException(
+        'Database "$dbName" stayed locked by another connection; the transaction did not start',
+        code: FluentErrorCode.databaseBusy,
+        hint: 'Another connection (a background worker, another isolate or process) held the write lock through $fluentBusyTries '
+            'tries of busy_timeout each. Nothing was written: try again (it is transient). If it repeats, look for a '
+            'transaction that never ends in the other connection, or raise FluentDbConfig.busyTimeout.',
+        cause: e,
+        stackTrace: stackTrace,
+      );
+    }
     return FluentQueryException(
       'Transaction on database "$dbName" failed: ${FluentLog.redact(text)}',
       code: readOnly ? FluentErrorCode.readOnly : FluentErrorCode.sqlError,
@@ -316,16 +327,19 @@ class FluentTransactionScope {
     if (open != null) return open._inSavepoint(action);
     FluentTransactionScope? scope;
     Object? fromAction; // the error [action] threw itself (a provider maps its own SQL errors)
-    return db
-        .transaction(
-          (txn) => (scope = FluentTransactionScope(dbName, txn)).run(() async {
-            try {
-              return await action(scope!.txn);
-            } catch (e) {
-              fromAction = e;
-              rethrow;
-            }
-          }),
+    return fluentRetryBusy<R>(
+          db,
+          (started) => db.transaction(
+            (txn) => (scope = FluentTransactionScope(dbName, txn)).run(() async {
+              started();
+              try {
+                return await action(scope!.txn);
+              } catch (e) {
+                fromAction = e;
+                rethrow;
+              }
+            }),
+          ),
         )
         .then(
           (result) {
@@ -663,3 +677,57 @@ class _FluentLazyBatch implements Batch {
   @override
   int get length => _ops.length;
 }
+
+/// The file next to the database [path] that says the app waits for the write lock (a worker yields).
+@internal
+String fluentAppWaitingSignal(String path) => '$path-fluent-app-waiting';
+
+/// Whether the app signalled it waits for the write lock of [path] within the last 30 s.
+@internal
+bool fluentAppIsWaiting(String path) {
+  try {
+    final File f = File(fluentAppWaitingSignal(path));
+    return f.existsSync() && DateTime.now().difference(f.lastModifiedSync()) < const Duration(seconds: 30);
+  } catch (_) {
+    return false; // in memory, or no file system access: nothing to signal
+  }
+}
+
+/// Whether [e] is SQLite saying another connection holds the lock (`SQLITE_BUSY` / `SQLITE_LOCKED`).
+@internal
+bool fluentIsBusy(Object e) => RegExp(r'database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED|sqlite_error [56]\b|\(code [56]\)', caseSensitive: false).hasMatch('$e');
+
+/// Tries a transaction of [db] up to [fluentBusyTries] times while another connection (a background worker, another
+/// isolate or process) holds the write lock past `busy_timeout`: only while [attempt] has not started its body (it
+/// calls `started`), so nothing runs twice. Meanwhile a signal next to the file asks a worker to yield before its next
+/// call: the app's writes come first. The pauses between tries are short; reads are not held (WAL, read pool).
+@internal
+Future<R> fluentRetryBusy<R>(Database db, Future<R> Function(void Function() started) attempt) async {
+  bool began = false;
+  File? signal;
+  try {
+    for (int i = 0;; i++) {
+      try {
+        return await attempt(() => began = true);
+      } on DatabaseException catch (e) {
+        if (began || !fluentIsBusy(e) || i >= fluentBusyTries - 1) rethrow;
+        try {
+          signal ??= File(fluentAppWaitingSignal(db.path));
+          signal.writeAsStringSync('${DateTime.now().millisecondsSinceEpoch}');
+        } catch (_) {
+          signal = null; // in memory: nothing to signal
+        }
+        FluentLog.debug('Database "${FluentLog.showSqlArguments ? db.path : 'file'}" is locked by another connection; try ${i + 2} of $fluentBusyTries', tag: 'FluentDb:busy');
+        await Future<void>.delayed(Duration(milliseconds: 20 * (i + 1)));
+      }
+    }
+  } finally {
+    try {
+      if (signal != null && signal.existsSync()) signal.deleteSync();
+    } catch (_) {}
+  }
+}
+
+/// Tries of a transaction whose start finds the file locked (each waits `busy_timeout` inside SQLite).
+@internal
+const int fluentBusyTries = 4;

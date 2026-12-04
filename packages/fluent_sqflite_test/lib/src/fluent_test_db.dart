@@ -172,6 +172,11 @@ class FluentTestDb {
       bool changed = false;
       final StreamSubscription<Object?> changes = engine.changeStream.listen((_) => changed = true);
       await Future<void>.delayed(frame);
+      // The refresh timer of a watch can fire in the same tick as this one (Windows timers are 15 ms apart): what it
+      // started (a query, a stream error) needs a turn of the event loop to show.
+      for (int i = 0; i < 3; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
       await changes.cancel();
       if (!changed && engine.isIdle) return;
     }

@@ -55,6 +55,17 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
       result.add(FluentIndex([deleted], name: 'idx_${tableName}_$deleted', where: '${deleted.quotedIdentifier} IS NOT NULL'));
     }
 
+    // Sync: the rows that wait to be pushed, in key order (push batches, counting, the oldest change), without passing
+    // the synced ones: a sync run looked at every row of the table, also when nothing waited.
+    final ({String version, String synced, String changed})? sync = _syncColumns;
+    if (sync != null) {
+      result.add(FluentIndex(
+        [for (final FluentDbColumn c in primaryKeyColumns) c.name, sync.changed],
+        name: 'idx_${tableName}_unsynced',
+        where: '${sync.version.quotedIdentifier} > ${sync.synced.quotedIdentifier}',
+      ));
+    }
+
     for (final FluentIndex declared in [..._relationIndexes, ...modelSample.indexes]) {
       if (declared.fullText) continue; // kept in an FTS table (fluent_full_text.dart)
       final FluentIndex index = alive != null && declared.unique && declared.where == null ? FluentIndex(declared.columns, unique: true, name: declared.name, where: alive) : declared;
@@ -164,10 +175,12 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
     }
 
     // Sync bookkeeping (FluentSyncable): a local change raises sync_version, a push records synced_version.
-    final ({String version, String synced})? sync = _syncColumns;
+    final ({String version, String synced, String changed})? sync = _syncColumns;
     if (sync != null) {
       finalMap[sync.version] = FluentDbColumn.integer(sync.version, isNotNull: true, defaultValue: 1);
       finalMap[sync.synced] = FluentDbColumn.integer(sync.synced, isNotNull: true, defaultValue: 0);
+      // 0: nothing waits, or the change was made before the column existed (an older database).
+      finalMap[sync.changed] = FluentDbColumn.integer(sync.changed, isNotNull: true, defaultValue: 0);
     }
 
     final List<FluentDbColumn> keyColumns = _resolvePrimaryKeys(finalMap, model);

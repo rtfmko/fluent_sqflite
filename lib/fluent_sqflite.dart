@@ -12,6 +12,8 @@ library;
 export 'src/core/core.dart'
     hide
         FluentDbInternals,
+        FluentEventCapture,
+        FluentOutboxCore,
         FluentFullTextSchema,
         FluentLifecycleHooks,
         FluentProviderInternals,
@@ -41,7 +43,7 @@ export 'src/interfaces/interfaces.dart' hide FluentStorableInternals, fluentSame
 export 'src/models/models.dart' hide FluentDbColumnRules, fluentIsoText, fluentSqlLiteral;
 export 'src/relations/relations.dart';
 export 'src/soft_delete/soft_delete.dart';
-export 'src/sync/sync.dart';
+export 'src/sync/sync.dart' hide FluentEventRoute, FluentStateRoute, FluentSyncEngine, FluentThrottledResult, fluentReachabilityChanges;
 export 'src/timestamps/timestamps.dart';
 // Extensions the library uses itself stay internal: they would add members to String, Map, DateTime in user code.
 export 'src/utils/utils.dart'

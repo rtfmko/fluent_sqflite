@@ -4,7 +4,9 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../interfaces/fluent_storable.dart';
 import '../utils/utils.dart';
+import 'db/fluent_key.dart';
 
 /// What `syncWithServer` did.
 class FluentSyncResult<T> {
@@ -111,7 +113,7 @@ class FluentSyncStatus {
 class FluentSyncBatch<T> {
   /// Creates a batch (by the library).
   @internal
-  FluentSyncBatch({required this.changed, required this.deleted, required this.deletedKeys, required this.versions, required this.tombstones});
+  FluentSyncBatch({required this.changed, required this.deleted, required this.deletedKeys, required this.versions, required this.tombstones, this.rowSince = const [], this.tombstoneSince = const [], this.rowKeys = const {}, this.deletedIdempotencyKeys = const []});
 
   /// New or changed rows (live).
   final List<T> changed;
@@ -130,6 +132,32 @@ class FluentSyncBatch<T> {
   /// Tombstone keys as stored (library bookkeeping).
   @internal
   final List<String> tombstones;
+
+  /// Since when each row of [versions] waits to be sent, epoch ms (0: unknown; library bookkeeping).
+  @internal
+  final List<int> rowSince;
+
+  /// When each deletion of [tombstones] was made, epoch ms (library bookkeeping).
+  @internal
+  final List<int> tombstoneSince;
+
+  /// Idempotency keys of the rows, by row key text (library bookkeeping; see [idempotencyKey]).
+  @internal
+  final Map<String, String> rowKeys;
+
+  /// The idempotency key of each deletion of [deletedKeys] (same order): the same for every try of that deletion.
+  final List<String> deletedIdempotencyKeys;
+
+  /// The idempotency key of the change of [model] (one of [changed] / [deleted]): the same for every try of this change,
+  /// in every isolate, and a new one for the next change of the row. Send it so the server can drop a repeat (a push
+  /// whose answer was lost is sent again: delivery is at least once).
+  String? idempotencyKey(T model) {
+    final Object? id = model is FluentStorable ? model.primaryKeyValue : null;
+    return id == null ? null : rowKeys[keyText(id)];
+  }
+
+  /// The text form of a row key [id] used by [rowKeys] (by the library).
+  static String keyText(Object id) => id is FluentKey ? '${id.values}' : '$id';
 
   /// Whether there is nothing to send.
   bool get isEmpty => changed.isEmpty && deleted.isEmpty && deletedKeys.isEmpty;

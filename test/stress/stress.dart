@@ -27,10 +27,13 @@ int rssMb() => ProcessInfo.currentRss ~/ (1024 * 1024);
 
 /// Measures the steps of one stress test and appends them to the report.
 class StressReport {
-  StressReport(this.test);
+  StressReport(this.test, {int? scale}) : scale = scale ?? stressScale();
 
   /// The test this report is about.
   final String test;
+
+  /// The scale the test really ran at (a test may cap [stressScale]).
+  final int scale;
   final List<String> _lines = [];
   final List<(String step, int ms, int rss, String detail)> _steps = [];
   final Stopwatch _total = Stopwatch()..start();
@@ -54,7 +57,7 @@ class StressReport {
 
   void _print(String line) {
     // ignore: avoid_print
-    print('[stress x${stressScale()}] $test: $line');
+    print('[stress x$scale] $test: $line');
   }
 
   /// Appends this test's table (and its notes) to the report file and prints where it is.
@@ -65,7 +68,7 @@ class StressReport {
       ..writeln()
       ..writeln('## $test')
       ..writeln()
-      ..writeln('Scale ${stressScale()}, total ${(_total.elapsedMilliseconds / 1000).toStringAsFixed(1)} s, peak rss $peak MB, ${DateTime.now().toIso8601String()}')
+      ..writeln('Scale $scale${scale == stressScale() ? '' : ' (asked ${stressScale()}, capped)'}, total ${(_total.elapsedMilliseconds / 1000).toStringAsFixed(1)} s, peak rss $peak MB, ${DateTime.now().toIso8601String()}')
       ..writeln()
       ..writeln('| step | ms | rss MB | details |')
       ..writeln('|---|---:|---:|---|');

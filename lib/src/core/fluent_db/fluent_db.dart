@@ -982,6 +982,35 @@ class FluentDb {
     return true;
   }
 
+  /// Starts automatic sync in the app: opens the databases of [setup] (unless already open), then sends and fetches on
+  /// its own — after local writes (each route's window), when the server can be reached again, when the app comes back
+  /// to the foreground, every `pullEvery`, and on [FluentAutoSync.syncNow]. Event routes capture changes from the call
+  /// on, so call it before the app writes (instead of [init]).
+  ///
+  /// While it runs in the foreground the app holds the claim to sync (renewed every `leaseRenewEvery`): a background
+  /// worker ([runSync]) started meanwhile does nothing. Stopped by [FluentAutoSync.stop], [close], [restart] and
+  /// [deleteDatabases]. Never throws for a sync failure: see [FluentAutoSync.status].
+  ///
+  /// ```dart
+  /// final FluentAutoSync sync = await FluentDb.autoSync(syncSetup); // syncSetup: a top-level function
+  /// ```
+  static Future<FluentAutoSync> autoSync(FluentSyncSetup Function() setup) => FluentSyncEngine.startApp(setup);
+
+  /// One sync in a background worker (e.g. the callback of a `workmanager` task): opens the databases of [setup] with
+  /// nothing that deletes on its own (start-up clean-up, trash and archive purges, timers), syncs every route once
+  /// within [budget] unless the app holds the claim (then it does nothing: `skipped: appActive`), and closes them.
+  /// Deletions the server sends are kept for the app, which applies them on its next start. Runs that did something
+  /// are reported to the app ([FluentAutoSync.backgroundRuns]). Never throws: failures are in the report.
+  ///
+  /// ```dart
+  /// @pragma('vm:entry-point')
+  /// void callbackDispatcher() => Workmanager().executeTask((task, data) async {
+  ///   final FluentSyncRunReport r = await FluentDb.runSync(syncSetup, budget: const Duration(seconds: 25));
+  ///   return r.errors.isEmpty;
+  /// });
+  /// ```
+  static Future<FluentSyncRunReport> runSync(FluentSyncSetup Function() setup, {Duration? budget}) => FluentSyncEngine.runWorker(setup, budget: budget);
+
   /// See [FluentSyncable.syncWithServer]; the provider of [T] must use `with FluentSyncable<T>` (otherwise nothing is
   /// done: an `ignoredCall` issue and a result with `isSuccess: false`).
   static Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({
@@ -1119,11 +1148,15 @@ class FluentDb {
           action: FluentDbAction.transaction,
           table: '',
           dbName: dbName,
-          data: () => database.transaction((txn) {
-            final FluentTransactionScope open = scope = FluentTransactionScope(dbName, txn);
-            final Timer? watchdog = FluentEngine().watchTransaction(open);
-            return open.run(action).whenComplete(() => watchdog?.cancel());
-          }),
+          data: () => fluentRetryBusy<Object?>(
+            database,
+            (started) => database.transaction((txn) {
+              started();
+              final FluentTransactionScope open = scope = FluentTransactionScope(dbName, txn);
+              final Timer? watchdog = FluentEngine().watchTransaction(open);
+              return open.run(action).whenComplete(() => watchdog?.cancel());
+            }),
+          ),
         ),
       );
     } on DatabaseException catch (e, s) {
@@ -1386,6 +1419,7 @@ extension FluentDbInternals on FluentDb {
     // Policy: call → provider → global default → defaults. One copy of the task carries everything.
     final ExecutionPolicy effectivePolicy = task.policy.merge(provider.policy).merge(FluentEngine().config.defaultPolicy).flatten();
     final FluentTask effectiveData = task.copyWith(table: provider.tableName, dbName: provider.dbName, policy: effectivePolicy);
+    FluentEngine().observe('onSql', () => FluentAnalyzer().onSql(effectiveData));
 
     // Inside FluentDb.transaction the task runs right away in the open transaction: the transaction holds the
     // database's write slot, so queueing would wait for itself. Change events wait for the commit.

@@ -70,11 +70,12 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
     // The soft-delete state is never written by a save: only delete / restore change it.
     if (item is FluentSoftDeletable) finalSqlJson.remove((item as FluentSoftDeletable).softDeleteColumn);
     // Sync versions are kept by the row writer.
-    final ({String version, String synced})? sync = _syncColumns;
+    final ({String version, String synced, String changed})? sync = _syncColumns;
     if (sync != null) {
       finalSqlJson
         ..remove(sync.version)
-        ..remove(sync.synced);
+        ..remove(sync.synced)
+        ..remove(sync.changed);
     }
     // Creation / modification times are set by the row writer.
     final ({String created, String updated})? times = _timestampColumns;
