@@ -26,6 +26,4 @@ coverage/
 
 # FVM Version Cache
 .fvm/
-
-
-example/
+/example/
