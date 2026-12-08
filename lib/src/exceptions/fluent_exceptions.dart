@@ -99,6 +99,14 @@ enum FluentErrorCode {
   /// waiting for the sync itself. Transient: nothing was lost, a later attempt (`retries`) runs it.
   databaseBusy,
 
+  /// The key of the secrets store (`fluent_sqflite_background`) is gone or is another key: its values cannot be read
+  /// any more. Final: the user signs in again and the app writes new secrets (the store makes a new key itself).
+  secretsKeyLost,
+
+  /// The key of the secrets store could not be reached for now (a locked phone before its first unlock, a busy key
+  /// store, a failing key provider). Transient: nothing was lost, a later call tries again.
+  secretsUnavailable,
+
   /// An unexpected internal failure.
   engineError,
 }

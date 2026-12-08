@@ -165,6 +165,13 @@ enum FluentIssueKind {
   /// The tuner took a setting back (it did not help, or it failed).
   tuningReverted(FluentIssueType.autoFix),
 
+  /// fluent_sqflite_background secrets: a table of the store was made again, or a value that does not open was skipped
+  /// (it is kept; the next write of its name replaces it).
+  secretsRepaired(FluentIssueType.autoFix),
+
+  /// fluent_sqflite_background secrets: the rows of a lost key were deleted after `FluentSecretsConfig.keepLostFor`.
+  secretsLostPurged(FluentIssueType.autoFix),
+
   // ---- warnings -----------------------------------------------------------------------------------------------------
 
   /// Raw SQL that looks like an injection: an always-true comparison of texts after `OR`, a comment right after a text
@@ -300,6 +307,16 @@ enum FluentIssueKind {
   /// in a later pass; the result is complete, but the error was real.
   clearRetried(FluentIssueType.warning, repeats: true),
 
+  /// fluent_sqflite_background secrets: a background task found no key: the app never opened the secrets store.
+  secretsNoKey(FluentIssueType.warning),
+
+  /// fluent_sqflite_background secrets: the key provider could not be reached for now; nothing is lost, the next call
+  /// tries again.
+  secretsUnavailable(FluentIssueType.warning),
+
+  /// fluent_sqflite_background secrets: a value larger than `FluentSecretsConfig.maxValueBytes` was refused.
+  secretsTooLarge(FluentIssueType.warning),
+
   // ---- errors -------------------------------------------------------------------------------------------------------
 
   /// A database file could not be deleted.
@@ -313,6 +330,10 @@ enum FluentIssueKind {
 
   /// A callback of the app (`onSuccess`, ...) threw.
   callbackFailed(FluentIssueType.error),
+
+  /// fluent_sqflite_background secrets: the key of the secrets store is gone or is another key; the old secrets cannot
+  /// be read (the app makes a new key, the user signs in again).
+  secretsKeyLost(FluentIssueType.error),
 
   /// An unexpected internal failure.
   engineFailure(FluentIssueType.error);

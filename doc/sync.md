@@ -308,7 +308,11 @@ closes the databases. The package `fluent_sqflite_background` registers it with 
 * **`logEntries: true`** — every entry's outcome at debug level (route, table, key).
 * **`FluentSend.http`** for HTTP APIs: return `FluentHttpResponse(statusCode, headers:)` of your client; the codes in
   `success:` (default 200, 201, 202, 204) send the entry, `Retry-After` on 429 / 503 sets the next try, any other code is
-  an error of its class. In a state route: `response.ensureSuccess({200, 201})` throws with the status.
+  an error of its class. In a state route: `response.ensureSuccess({200, 201})` throws with the status. With your own
+  client in `FluentSend.one` / `batch`: `return FluentSendResult.fromStatus(r.statusCode, retryAfter: ...)` decides
+  the same way (2xx sent; 408 / 429 / 5xx tried again; 401 / 403 throw, so the route pauses; other 4xx rejected). Tokens
+  for the app and its background tasks: `FluentSecrets` in fluent_sqflite_background (encrypted, refreshed once over
+  all isolates, dropped after a sign-out).
 * **`keepAttempts: n`** keeps the last `n` tries of each event entry (`sync.attempts(entry)`: time, outcome, error,
   app / worker); off by default (each entry still has its last error and the count).
 * **Status counts:** `sync.status` carries `pending` (`waiting` for a first / next try + `failed`) and `dead` (refused,

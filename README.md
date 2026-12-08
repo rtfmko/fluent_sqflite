@@ -30,7 +30,7 @@ dependencies:
   fluent_sqflite: ^2.0.0
 ```
 
-Until 2.0.0 is out, `^2.0.0` does not resolve a pre-release: name the version (`fluent_sqflite: 2.0.0-dev.4`) or use git
+Until 2.0.0 is out, `^2.0.0` does not resolve a pre-release: name the version (`fluent_sqflite: 2.0.0-dev.5`) or use git
 (`fluent_sqflite: {git: {url: https://github.com/rtfmko/fluent_sqflite, ref: main}}`).
 
 Works on Android and iOS (sqflite). For desktop use [sqflite_common_ffi](https://pub.dev/packages/sqflite_common_ffi); for tests,
@@ -128,5 +128,3 @@ An example app (REST → cache → paged list, plus an on-device benchmark) is i
 ## License
 
 Apache-2.0.
-
-Documentation and architectural improvements were refined with the help of Google Gemini.

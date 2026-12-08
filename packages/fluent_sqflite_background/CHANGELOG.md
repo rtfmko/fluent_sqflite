@@ -1,3 +1,48 @@
+## 2.0.0-dev.5 (pre-release for testing)
+
+### Secrets store
+
+An encrypted store for tokens and keys, shared by the app and its background tasks (same key, same file). Guide:
+`doc/secrets.md` (with recipes for dio and http); design: `doc/secrets_design.md`.
+
+* `FluentSecrets`: `open`, `close`, `account(id)` / `main`, `accounts`, `state`, `states`, `rotateKey(to:)`, `reset`,
+  `deleteStore`, and the calls of `main`. `FluentSecretStore`: `read` / `readJson` / `readModel` / `readBytes` /
+  `readEntry` / `readAll` / `names` / `contains`, `write` / `writeModel` / `writeBytes` / `writeAll` / `delete` (with
+  `expiresAt`), `update` in one transaction, `watch`, `refresh` (one fetch over all isolates and processes),
+  `session`, `importOnce` (move from flutter_secure_storage / shared_preferences once), `signOut`, `remove`.
+  `FluentSecretSession`, `FluentSecretsConfig` (`keepLostFor`, `maxValueBytes`, `watchInterval`), `FluentSecretEntry`,
+  `FluentSecretsState` (`ready`, `noKey`, `unavailable`, `keyLost`).
+* Keys: `FluentKeyProvider.platform()` (Android Keystore, iOS Keychain), `fromKey()` (your own key store),
+  `memory()` (tests), `randomKey()`; custom providers may implement `replaceKey` / `forgetExcept`.
+  `FluentKeyException.missing` tells a key that is gone from a passing failure.
+* Crypto: AES-256-GCM with AAD, HKDF and HMAC-SHA256 (`pointycastle`, a new dependency); key chain provider key →
+  store key → one key per account; names and account ids are never stored in clear. The file (`fluent_secrets.db`,
+  on `sqflite`, a new direct dependency) lives outside backups.
+* Only the app makes a key (in `open()`); a background task reads with it and never makes, replaces or deletes one.
+  A lost key (a reinstall, a cleared key store) is reported (`keyLost`) and the app goes on with a new one; the old
+  rows are kept for `keepLostFor` and then purged. A key store that cannot be reached now (a locked phone) is
+  `unavailable` and tried again; nothing is ever deleted for it. A damaged file is moved aside.
+* A sign-out, `remove`, `reset` or a replaced lost key can never be undone by a refresh, session or import that started
+  before it. `reset()` and `deleteStore()` wait for the calls running on the store. `rotateKey()` never leaves the
+  store without a key.
+* Cost guards: at most 4 statements for a first read, 1 for a cached one, one key-store call per isolate, no timers in
+  a background task.
+
+### Background
+
+* `handleTasks` / `runTask(keyProvider:, secretsDirectory:)`: secrets in the task, opened when first read and closed
+  after the run; runs that overlap in one isolate keep the app's settings safe.
+
+### Platforms
+
+* The package is a Flutter plugin now. Android: minSdk 24, keys in the Keystore (a new alias per key), the file in
+  `noBackupFilesDir`. iOS 15: the key in the Keychain (`AfterFirstUnlockThisDeviceOnly`), the file in Application
+  Support excluded from backups; a Swift Package only (no podspec: Swift Package Manager must be on).
+* Checked on an Android phone (Android 16): a real WorkManager run reads the app's key, also with the app's process
+  killed and the screen locked; an update keeps the store; a reinstall starts a clean one. iOS is checked on a
+  simulator only.
+* `example/`: an app with a background probe task and integration tests for devices.
+
 ## 2.0.0-dev.4 (pre-release for testing)
 
 * First version: `FluentBackgroundSync.initialize`, `schedule`, `syncWhenOnline`, `cancel`, `handleTasks`, `runTask`

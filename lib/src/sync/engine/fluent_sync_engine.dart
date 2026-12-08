@@ -443,8 +443,16 @@ class FluentSyncEngine with WidgetsBindingObserver {
       }, write: true);
       all = all && got;
     }
+    _claimLost = !all;
+    if (all) _claimedAt = now;
     return all;
   }
+
+  /// When this engine last held the claim on every database (its own clock).
+  int _claimedAt = 0;
+
+  /// The last claim failed: another executor holds one.
+  bool _claimLost = false;
 
   /// Whether the app asked this worker to hand over.
   Future<bool> _handoverWanted() async {
@@ -457,7 +465,16 @@ class FluentSyncEngine with WidgetsBindingObserver {
 
   /// A worker between two calls: stops when the app asked for the claim, else renews it (a run longer than `leaseFor`
   /// must not let its claim run out while it still sends: the app would take it and both would send).
-  Future<bool> _mustYield() async => _appWaits() || await _handoverWanted() || !await _claim();
+  /// The app between two calls: when its claim may have run out (it renews every `leaseRenewEvery`; a frozen app or a
+  /// clock jump lets more time pass), it takes the claim again and stops when a worker holds it: the worker took a claim
+  /// that ran out and sends now (it is asked to hand over).
+  Future<bool> _mustYield() async {
+    if (runner == FluentSyncRunner.worker) return _appWaits() || await _handoverWanted() || !await _claim();
+    if (!_claimLost && FluentClock.millis - _claimedAt < setup.leaseRenewEvery.inMilliseconds) return false;
+    if (await _claim()) return false;
+    _wakeIn(const Duration(seconds: 5)); // a worker hands over between calls
+    return true;
+  }
 
   /// Whether the app waits for the write lock of a database of this run (a signal next to the file): a worker gives
   /// way before its next call, so the app's writes come first.
@@ -601,7 +618,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
           if (sent == 0 && pulled == 0) skipped = FluentSyncSkip.budget;
           break;
         }
-        if (runner == FluentSyncRunner.worker && await _mustYield()) break;
+        if (await _mustYield()) break;
         final _Route r = _routes[i];
         if (r.route is FluentStateRoute) {
           i++;
@@ -772,9 +789,10 @@ class FluentSyncEngine with WidgetsBindingObserver {
     }
 
     for (int round = 0; round < 1000000; round++) {
+      // The claim first: answers that come in meanwhile are stored before new calls start (progress counts them).
+      if (!halt && round > 0 && await _mustYield()) halt = true;
       await store();
       if (!halt && (_stopped || (deadline != null && FluentClock.millis >= deadline))) halt = true;
-      if (!halt && runner == FluentSyncRunner.worker && round > 0 && await _mustYield()) halt = true;
       bool launched = false;
       if (!halt) {
         for (final _Route r in eligible) {

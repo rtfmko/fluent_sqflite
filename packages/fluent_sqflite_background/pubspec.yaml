@@ -1,6 +1,6 @@
 name: fluent_sqflite_background
-description: "Background sync for fluent_sqflite: runs FluentDb.runSync in WorkManager (Android) and BGTaskScheduler (iOS) tasks through the workmanager plugin."
-version: 2.0.0-dev.4
+description: "Background sync and an encrypted secrets store for fluent_sqflite: FluentDb.runSync in WorkManager (Android) and BGTaskScheduler (iOS) tasks, tokens shared by the app and its tasks."
+version: 2.0.0-dev.5
 homepage: https://github.com/rtfmko/fluent_sqflite
 # Until fluent_sqflite 2.0.0 is on pub.dev: then remove this line and depend on fluent_sqflite: 2.0.0.
 publish_to: none
@@ -15,6 +15,8 @@ dependencies:
   fluent_sqflite:
     path: ../..
   workmanager: ^0.10.10
+  pointycastle: ^4.0.0
+  sqflite: 2.4.6
 
 dev_dependencies:
   flutter_test:
@@ -22,3 +24,14 @@ dev_dependencies:
   fluent_sqflite_test:
     path: ../fluent_sqflite_test
   flutter_lints: ^6.0.0
+  sqflite_common_ffi: ^2.4.7
+  sqflite_common: ^2.5.17
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.fluentsqflite.fluent_sqflite_background
+        pluginClass: FluentSecretsPlugin
+      ios:
+        pluginClass: FluentSecretsPlugin

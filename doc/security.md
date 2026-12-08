@@ -81,7 +81,9 @@ keep it off in release builds. See [Errors and logging](errors-and-logging.md).
 ## What is not covered
 
 * **Encryption.** The database is a plain SQLite file in the app's private storage. fluent_sqflite does not encrypt
-  it; keep secrets (tokens, passwords) in the platform's secure storage, not in tables.
+  it; keep secrets (tokens, passwords) out of tables: `FluentSecrets` of fluent_sqflite_background keeps them
+  encrypted (AES-256-GCM, the key in the Android Keystore / iOS Keychain), outside backups, shared with background
+  tasks; or use the platform's secure storage.
 * **Access control.** Every part of the app that can open the database can read all of it.
 * **The server.** Sync sends what your callbacks send: authenticate your requests and check on the server what a
   client may write.

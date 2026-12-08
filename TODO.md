@@ -29,6 +29,94 @@ to `FIXED_ISSUES.md`.
   optimal suggests a fix with copy-paste-ready code.
 - **Documentation for AI assistants** (`llms.txt`, `doc/ai/`, skills) stays in step with the API.
 
+## 2.0.0-dev.5 – dev.7: secrets, several users, sending after sign-out (agreed 2026-12-07)
+
+One feature per version, so each is tested alone. Design with the API and every decision:
+`packages/fluent_sqflite_background/doc/secrets_design.md` (API agreed 2026-12-07).
+
+### dev.5: secrets + groundwork for users and sending after sign-out
+
+The background task needs the API token, but the app and a task reaching `flutter_secure_storage` at the same time lose
+data. Decided: the store lives in `fluent_sqflite_background` (own folder, the package becomes a plugin), own minimal
+native key store, pluggable `FluentKeyProvider` (wrap / unwrap), `pointycastle`, envelope encryption with one data key
+per account, no recovery of a lost key, accounts and the sign-out epoch from the start, small failures never delete,
+one key-store call per isolate and no timers in a task. Plan, each step starting with its tests:
+
+- [x] Final review of the API: names agreed; `deleteDatabases` leaves secrets alone, `FluentSecrets.deleteStore()`
+      removes the store, its key and its file; `rotateKey(to:)` moves the store to another provider.
+- [x] Dart crypto (2026-12-07; `lib/src/secrets/`, tests in `test/secrets/`): key chain KEK → store key → account DEKs, HKDF subkeys, AES-GCM values with AAD, kind and format
+      version, HMAC names, key ids per row; `FluentKeyProvider` (`memory()`, `fromKey()`), `FluentKeyException(missing:)`.
+- [x] The store core (2026-12-07; `fluent_secret_store_core.dart`, the public API on it comes in its own step; cost guards
+      with the tests step): `fluent_secrets.db` on `sqflite` directly (`user_version`), outside backups and outside `FluentDb`'s
+      lifecycle; key making serialized by a lease row; accounts table (epoch,
+      `state` with `retired` reserved, `db` empty until dev.6); memory cache checked by `data_version`.
+- [x] States `ready` / `noKey` / `unavailable` / `keyLost` (2026-12-08; `test/secrets/secret_store_states_test.dart`):
+      passing failures tried 3 more times (50 / 200 / 800 ms) and again on the next call, nothing deleted; the app
+      replaces a lost key (old slot `lost_at`, rows kept for `keepLostFor`, then purged with `secretsLostPurged`; null:
+      forever); a task waits for the app's key without asking the provider again; a store key replaced by another
+      connection is noticed through `data_version`; a dropped table made again, a row that does not open skipped and
+      kept (`secretsRepaired`). Issue kinds `secretsNoKey`, `secretsUnavailable`, `secretsKeyLost`, `secretsRepaired`,
+      `secretsLostPurged`, `secretsTooLarge` in `FluentIssueKind`. Android finding: sqflite opens read-write files with
+      the platform's default `DatabaseErrorHandler`, which deletes a corrupted file → handled in the API / native
+      steps (see below).
+- [x] A store file lost under us (2026-12-08): `open` checks the SQLite header and moves a damaged file aside
+      (`fluent_secrets.db.corrupt-<time>`, `secretsRepaired`), also when SQLite reports it corrupt; on Android a new
+      file while the Keystore holds a key of ours is reported (`secretsKeyLost`, "the store file was lost").
+- [x] API (2026-12-08; `fluent_secrets.dart` + `fluent_secret_store.dart`, `test/secrets/fluent_secrets_api_test.dart`):
+      `FluentSecrets` (open / close / account / main / accounts / state / states / rotateKey(to:) / reset /
+      deleteStore + calls on main), `FluentSecretStore` (read*, write*, writeAll, update, delete, watch, refresh with a
+      lease row, session, importOnce, signOut, remove), `FluentSecretSession`, `FluentSecretsConfig`,
+      `FluentSecretEntry`, `FluentSecretsState`. App-only calls in a task: `ignoredCall`, nothing done.
+- [x] Native `FluentKeyProvider.platform()` (2026-12-08): the package is a plugin (`FluentSecretsPlugin`); Android
+      Keystore AES-GCM (a new alias per key, off the main thread, `noBackupFilesDir`), iOS Keychain
+      (`AfterFirstUnlockThisDeviceOnly`; Application Support excluded from backups, `completeUntilFirstUserAuthentication`).
+      Android compiles (`example`, debug APK); iOS not built here (needs a Mac).
+- [x] Background (2026-12-08): `handleTasks` / `runTask(keyProvider:, secretsDirectory:)`, the store opened lazily and
+      closed after the run; `FluentSendResult.fromStatus` in the main package. Dropped: a `schedule()` check (it cannot
+      tell whether the app uses secrets; the task reports `secretsNoKey` itself).
+- [x] Tests (2026-12-08): isolates (`secret_isolates_test.dart`: one fetch over four isolates, writes of several,
+      sign-out during a refresh), cost guards (`secret_costs_test.dart`: ≤ 4 statements for a first read, 1 for a
+      cached one, ≤ 5 for a session, ≤ 7 for a write; one provider call per isolate; no timers of ours in a task).
+- [x] Audit round (2026-12-08; two audits + coverage audit, fixes in `secret_audit_fixes_test.dart`, mutation-found
+      gaps in `secret_mutation_test.dart`, Kotlin JVM tests `android/src/test`): rotation safety, epochs and import
+      marks (schema 2), provider mismatch, only `open()` makes a key, `close()` waits; see `doc/secrets_design.md`.
+- [x] Android device checks (2026-12-08, emulator Android 17): `example/integration_test/secrets_test.dart` — a real
+      background isolate reads the app's key and makes none, a task before `open`, a wiped key store, a lost file.
+- [x] Android phone (2026-12-08, Samsung S22 Ultra, Android 16): the device tests (8/8); a real WorkManager run (the
+      example's probe task) reads the app's token with the Keystore key in its own isolate; the same with the app's
+      process killed and the screen locked (the system starts a new process for the job): `ready`, no key made; an
+      update install keeps the token; an uninstall + install starts a clean store with a new key, no issue, no crash.
+- [ ] iOS: simulator only (no iPhone): the build, the device tests and a simulated BGTask launch through the Mac
+      handoff. Not checkable without an iPhone, kept as known limits: a locked Keychain before the first unlock, file
+      protection classes, a real BGTaskScheduler schedule, a restore to another phone.
+- [ ] iOS build of the plugin (Swift Package only, no podspec) and the simulator checks on a Mac: see
+      `packages/fluent_sqflite_background/doc/ios_mac_handoff.md`.
+- [x] Docs (2026-12-08): `packages/fluent_sqflite_background/doc/secrets.md` (guide + dio / http recipes), package
+      README, `doc/sync.md`, `doc/security.md`, sync skill, issue kinds and error codes, CHANGELOGs.
+- [ ] workmanager_android still applies the Kotlin Gradle Plugin (Flutter warns it will stop building): follow its
+      update.
+
+### dev.6: several users over the whole library
+
+Today the same model in two databases works only with `dbKey:` on every call (checked 2026-12-07):
+
+- [ ] Open and close one database at run time (`init` again is a no-op; `close` / `restart` close all).
+- [ ] A current account: calls without `dbKey` (`model.save()`, `FluentDb.find<T>()`) go to the active account's
+      database instead of `ambiguousProvider`.
+- [ ] The database / account on `FluentOutboxEntry`, batches, errors and pull requests.
+- [ ] A running sync engine adds and removes databases (a second `autoSync` replaces the first; `close` stops all sync).
+- [ ] Background: setups built from `FluentSecrets.accounts()`, all accounts synced; the account's `db` in the store.
+- [ ] Tests with two account databases syncing at once; docs.
+
+### dev.7: sending after sign-out
+
+- [ ] `signOut(drain:)`: the account's database becomes retired (push only, its secrets readable only by its sender),
+      a fresh database for the next user at once; continued by background tasks.
+- [ ] Per route `afterSignOut: send | drop`; a deadline (7 days, `null` waits forever) → deleted with a warning and the
+      count; `onDrained(account, report)` to revoke the old token on the server.
+- [ ] The same user signing in again gets the retired database back (default) or starts clean.
+- [ ] Budget: the active database first, retired ones get the rest. Tests, docs.
+
 ## Next feature: sync engine 2 — outbox, auto sync, background workers
 
 Agreed 2026-11-21. One engine for every server exchange; `syncWithServer` stays as its one-shot call. Plan only: each

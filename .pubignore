@@ -1,0 +1,32 @@
+# What `dart pub publish` leaves out of the package.
+# When this file exists, pub no longer reads the .gitignore of this folder: its rules are repeated here.
+
+# --- from .gitignore ---
+.*
+*.class
+*.log
+*.pyc
+*.swp
+migrate_working_dir/
+*.iml
+*.ipr
+*.iws
+pubspec.lock
+**/doc/api/
+build/
+coverage/
+
+# --- development only (kept in git, not shipped) ---
+# Tests, fixtures (database files) and stress / fuzz runs: they need the path dev dependencies of this repository.
+test/
+# Separate packages, published on their own.
+packages/
+# Scripts for mirrors, fuzz slices and coverage.
+tool/
+# Plans, audit records and agent notes.
+TEST_PLAN.md
+ROADMAP.md
+TODO.md
+KNOWN_BUGS.md
+FIXED_ISSUES.md
+CLAUDE.md

@@ -66,7 +66,7 @@ Set<String> _anchorsOf(File f) {
 /// The source of the library and of the helper / benchmark packages (the names the guides may cite).
 String _libSource() {
   final StringBuffer sb = StringBuffer();
-  for (final String dir in ['lib', 'packages/fluent_sqflite_test/lib', 'packages/fluent_sqflite_benchmark/lib']) {
+  for (final String dir in ['lib', 'packages/fluent_sqflite_test/lib', 'packages/fluent_sqflite_benchmark/lib', 'packages/fluent_sqflite_background/lib']) {
     for (final FileSystemEntity e in Directory(dir).listSync(recursive: true)) {
       if (e is File && e.path.endsWith('.dart')) sb.writeln(e.readAsStringSync());
     }

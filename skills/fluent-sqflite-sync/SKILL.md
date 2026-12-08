@@ -155,7 +155,10 @@ Types: `FluentAutoSync` (the handle), `FluentAutoSyncStatus`, `FluentSyncStats` 
 appActive / offline / notReady / budget), `FluentRunRetention.untilSeen` / `.duration(d)`.
 
 **Background callbacks run without the app** (own isolate): create the HTTP client and read the token (storage)
-inside the callback, never from app state. `FluentSend.ok(fn)` / `okBatch(fn, max:)` for a server that answers "200";
+inside the callback, never from app state: `FluentSecrets` (fluent_sqflite_background) is made for this —
+`final s = await FluentSecrets.account(id).session(); ... s.refresh('token', fetch: ...)` (one fetch over all
+isolates, `null` after a sign-out). Own HTTP client: `return FluentSendResult.fromStatus(r.statusCode, retryAfter: d)`
+(2xx sent, 408/429/5xx retry, 401/403 pause the route, other 4xx rejected). `FluentSend.ok(fn)` / `okBatch(fn, max:)` for a server that answers "200";
 throw `FluentSyncException(statusCode:)` for HTTP errors. `FluentPushResult.accepted()` / `accepted(updated: echo)`.
 `onError: (FluentSyncError e) => crashlytics.recordError(e.error, e.stackTrace)` (original error, entries, runner);
 `onSyncStarted(runner, waiting)` / `onSyncFinished(report)` (sent, failed, dead, pulled, duration); `logEntries: true`.

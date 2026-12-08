@@ -1,0 +1,555 @@
+// Copyright 2026 RTFM. All rights reserved.
+// Use of this source code is governed by an Apache-2.0 license that can be
+// found in the LICENSE file.
+
+// The public secrets API: FluentSecrets (the store of the isolate, opened once, lazily), FluentSecretStore (one
+// account) and FluentSecretSession (the values of one run). Everything goes through one SecretStoreCore per isolate.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+// ignore: implementation_imports
+import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClockTimer, FluentException, FluentIssueKind, FluentLog, FluentQueryException;
+import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart';
+
+import 'fluent_key_provider.dart';
+import 'fluent_platform_keys.dart';
+import 'fluent_secret_crypto.dart';
+import 'fluent_secret_store_core.dart';
+import 'fluent_secrets_state.dart';
+
+part 'fluent_secret_store.dart';
+
+/// Settings of the secrets store.
+@immutable
+final class FluentSecretsConfig {
+  /// Settings; the defaults fit most apps.
+  const FluentSecretsConfig({this.keepLostFor = const Duration(days: 30), this.maxValueBytes = 64 * 1024, this.watchInterval = defaultWatchInterval});
+
+  /// How often [FluentSecretStore.watch] looks for changes of other isolates by default.
+  static const Duration defaultWatchInterval = Duration(seconds: 1);
+
+  /// How long the rows of a lost key stay in the file before the app deletes them (null: until `reset` /
+  /// `deleteStore`). They cannot be read, but come back if the old key does.
+  final Duration? keepLostFor;
+
+  /// The largest value in bytes (UTF-8 for text and JSON); a larger one is refused (`secretsTooLarge`).
+  final int maxValueBytes;
+
+  /// How often a [FluentSecretStore.watch] with listeners checks for writes of other isolates (one `PRAGMA`);
+  /// writes of this isolate are seen at once. Never in a background task.
+  final Duration watchInterval;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FluentSecretsConfig && other.keepLostFor == keepLostFor && other.maxValueBytes == maxValueBytes && other.watchInterval == watchInterval;
+
+  @override
+  int get hashCode => Object.hash(keepLostFor, maxValueBytes, watchInterval);
+}
+
+/// A value as stored, with its times ([FluentSecretStore.readEntry]).
+@immutable
+final class FluentSecretEntry {
+  /// An entry.
+  const FluentSecretEntry(this.value, {required this.updatedAt, this.expiresAt});
+
+  /// The value: a `String`, a JSON value (`Map`, `List`, `num`, `bool`) or `Uint8List`, as written.
+  final Object? value;
+
+  /// When it was written.
+  final DateTime updatedAt;
+
+  /// When it stops being read (null: never).
+  final DateTime? expiresAt;
+}
+
+/// The secrets of the app (tokens, keys, server addresses), encrypted in `fluent_secrets.db` and shared with its
+/// background tasks.
+///
+/// Open it in `main` ([open]: the app makes the key on the first start); a background task opens it itself through
+/// `FluentBackgroundSync.handleTasks` and never makes a key. Every value belongs to an account ([account]; the static
+/// calls use [main]). The store lives apart from the app's databases: `FluentDb.close` / `deleteDatabases` never touch
+/// it; [reset] and [deleteStore] do.
+///
+/// ```dart
+/// await FluentSecrets.open();
+/// final FluentSecretStore me = FluentSecrets.account(user.id);
+/// await me.writeAll({'token': access, 'refresh': refresh});
+/// final FluentSecretSession s = await me.session();   // a sync run: read once
+/// await me.signOut();                                  // values gone, a running refresh is dropped
+/// ```
+// ignore: avoid_classes_with_only_static_members (a namespace, like FluentDb)
+abstract final class FluentSecrets {
+  /// The name of the store file.
+  static const String fileName = 'fluent_secrets.db';
+
+  static FluentKeyProvider? _provider;
+  static FluentSecretsConfig _config = const FluentSecretsConfig();
+  static String? _directory;
+  static bool _background = false;
+
+  /// Whether [open] was called in this isolate: only then the app makes a key (a call before `open` must not make one
+  /// with the default provider when `open` passes another).
+  static bool _opened = false;
+  static Future<SecretStoreCore>? _opening;
+  static final StreamController<FluentSecretsState> _states = StreamController.broadcast();
+
+  /// Writes of this isolate (account ids; `*`: all accounts), for [FluentSecretStore.watch].
+  static final StreamController<String> _changes = StreamController.broadcast();
+
+  /// Sign-outs of this isolate per account, and resets: a session started before one is no longer current.
+  static final Map<String, int> _signOuts = {};
+  static int _generation = 0;
+
+  /// The refreshes running in this isolate (lease name → their end).
+  static final Map<String, Future<void>> _refreshing = {};
+
+  static int _watchers = 0;
+  static FluentClockTimer? _watchTimer;
+
+  /// Opens the store (in the app, in `main`: the first start makes the key). [keyProvider] defaults to
+  /// [FluentKeyProvider.platform]; [directory] to the platform's place outside backups (needed on desktop). Calls made
+  /// before [open] open the store with the defaults but never make a key. Opening again with other settings (compared
+  /// by value) closes the store and opens it with them. Returns the state: anything but `ready` is also reported as an
+  /// issue.
+  static Future<FluentSecretsState> open({FluentKeyProvider? keyProvider, FluentSecretsConfig config = const FluentSecretsConfig(), String? directory}) async {
+    final bool reopen = _opening != null && (!_sameProvider(keyProvider, _provider) || directory != _directory || config.keepLostFor != _config.keepLostFor);
+    final bool timer = config.watchInterval != _config.watchInterval;
+    // The settings first: a call made while the old store closes opens the new one.
+    _provider = keyProvider;
+    _config = config;
+    _directory = directory;
+    _opened = true;
+    if (reopen) {
+      await close();
+    } else if (timer) {
+      _stopWatchTimer();
+      _startWatchTimer();
+    }
+    return _use((SecretStoreCore c) async {
+      if (!c.app && !_background) {
+        c.app = true; // opened before by a call: now it may make the key
+        await c.check();
+      }
+      return c.state;
+    });
+  }
+
+  static bool _sameProvider(FluentKeyProvider? a, FluentKeyProvider? b) =>
+      identical(a, b) || ((a == null || a is PlatformKeyProvider) && (b == null || b is PlatformKeyProvider));
+
+  /// Closes the store of this isolate once the calls running on it ended; the next call opens it again with the same
+  /// settings.
+  static Future<void> close() async {
+    final Future<SecretStoreCore>? opening = _opening;
+    _opening = null;
+    _stopWatchTimer();
+    if (opening == null) return;
+    final SecretStoreCore core;
+    try {
+      core = await opening;
+    } catch (_) {
+      return; // it never opened: nothing to close
+    }
+    // Called from a callback of a running call (a fetch): it closes when that call ends (waiting would never end).
+    if (_insideCall) return unawaited(core.close());
+    await core.close();
+  }
+
+  /// The store of the account [id] (any string: a user id, an email hash, ...). Made on its first write.
+  static FluentSecretStore account(String id) => FluentSecretStore._(id);
+
+  /// The account the static calls use: `account('main')`.
+  static FluentSecretStore get main => const FluentSecretStore._('main');
+
+  /// The ids of the accounts that have a store.
+  static Future<List<String>> accounts() => _use((SecretStoreCore c) => c.accounts());
+
+  /// The state now (a call out of a state that is not `ready` tries again).
+  static Future<FluentSecretsState> state() => _use((SecretStoreCore c) async {
+    await c.check();
+    return c.state;
+  });
+
+  /// Every change of the state (e.g. `keyLost` → show the sign-in screen).
+  static Stream<FluentSecretsState> get states => _states.stream;
+
+  /// Wraps the store key under a new key of the provider; with [to], under another provider (the next `open`
+  /// calls, also in `handleTasks`, pass [to]). The store key, accounts and values stay. Without [to] the provider's
+  /// old key is forgotten first. The app only: in a background task it does nothing (a warning).
+  static Future<void> rotateKey({FluentKeyProvider? to}) async {
+    if (_ignoredInBackground('rotateKey')) return;
+    await _use((SecretStoreCore c) => c.rewrap(to ?? c.provider, forgetOld: to == null));
+    if (to != null) _provider = to;
+  }
+
+  /// Forgets every key, account and value: a new key, an empty store that goes on working. Sessions end. The app
+  /// only: in a background task it does nothing (a warning).
+  static Future<void> reset() async {
+    if (_ignoredInBackground('reset') || _ignoredInCall('reset')) return;
+    try {
+      // Alone: the calls running end first (a reset under them would drop the key they use), new ones wait.
+      await _exclusive(
+        () => _use((SecretStoreCore c) async {
+          await c.idle(own: 1);
+          await c.resetAll();
+        }),
+      );
+    } finally {
+      _generation++;
+      _changes.add('*');
+    }
+  }
+
+  /// Deletes the whole store: every account, the file (with its WAL and journal) and the provider's key. The next
+  /// call opens a new store (the app makes a new key). For "delete my data" flows. `FluentDb.deleteDatabases()` never
+  /// touches secrets. The app only: in a background task it does nothing (a warning).
+  static Future<void> deleteStore() async {
+    if (_ignoredInBackground('deleteStore') || _ignoredInCall('deleteStore')) return;
+    try {
+      // Alone: a call made meanwhile waits and opens the new store after the key was forgotten (else the forget
+      // would drop the key that call made).
+      await _exclusive(() async {
+        // The open store's provider and path (a rotation may have moved it); else where it would open: never opened
+        // just to be deleted, also when it cannot open.
+        ({FluentKeyProvider provider, String path})? store;
+        if (_opening != null) {
+          try {
+            store = await _use((SecretStoreCore c) async => (provider: c.provider, path: c.db.path));
+          } on FluentException {
+            store = null;
+          }
+        }
+        store ??= (provider: _provider ?? FluentKeyProvider.platform(), path: await _path());
+        await close();
+        try {
+          for (final String suffix in ['', '-wal', '-shm', '-journal']) {
+            final File f = File('${store.path}$suffix');
+            if (f.existsSync()) await f.delete();
+          }
+        } on FileSystemException catch (e, st) {
+          throw FluentLog.raise(
+            FluentQueryException('The secrets store file could not be deleted.', cause: e, stackTrace: st, hint: 'Another process may hold it open; try again. Nothing else was changed.'),
+            tag: 'FluentSecrets',
+          );
+        }
+        try {
+          await store.provider.forget();
+        } catch (e, st) {
+          throw FluentLog.raise(
+            FluentKeyException('The secrets store was deleted, but its key provider failed to forget its key.', cause: e, stackTrace: st, hint: 'The file is gone; the key it leaves cannot open anything. The next open makes a new key.'),
+            tag: 'FluentSecrets',
+          );
+        }
+      });
+    } finally {
+      _generation++;
+      _changes.add('*');
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------- calls on main --
+
+  /// [FluentSecretStore.read] of [main].
+  static Future<String?> read(String name) => main.read(name);
+
+  /// [FluentSecretStore.readJson] of [main].
+  static Future<T?> readJson<T>(String name) => main.readJson<T>(name);
+
+  /// [FluentSecretStore.readBytes] of [main].
+  static Future<Uint8List?> readBytes(String name) => main.readBytes(name);
+
+  /// [FluentSecretStore.write] of [main].
+  static Future<void> write(String name, Object value, {DateTime? expiresAt}) => main.write(name, value, expiresAt: expiresAt);
+
+  /// [FluentSecretStore.writeBytes] of [main].
+  static Future<void> writeBytes(String name, Uint8List value, {DateTime? expiresAt}) => main.writeBytes(name, value, expiresAt: expiresAt);
+
+  /// [FluentSecretStore.writeAll] of [main].
+  static Future<void> writeAll(Map<String, Object?> values, {DateTime? expiresAt}) => main.writeAll(values, expiresAt: expiresAt);
+
+  /// [FluentSecretStore.delete] of [main].
+  static Future<void> delete(String name) => main.delete(name);
+
+  /// [FluentSecretStore.watch] of [main].
+  static Stream<String?> watch(String name) => main.watch(name);
+
+  /// [FluentSecretStore.refresh] of [main].
+  static Future<String?> refresh(String name, {required String? stale, required Future<String> Function(String? old) fetch}) =>
+      main.refresh(name, stale: stale, fetch: fetch);
+
+  /// [FluentSecretStore.session] of [main].
+  static Future<FluentSecretSession> session() => main.session();
+
+  /// [FluentSecretStore.signOut] of [main].
+  static Future<void> signOut() => main.signOut();
+
+  // ------------------------------------------------------------------------------------------------ inside --
+
+  static bool _ignoredInBackground(String call) {
+    if (!_background) return false;
+    FluentLog.issue(
+      FluentIssueKind.ignoredCall,
+      'FluentSecrets.$call() was called in a background task and did nothing.',
+      hint: 'Call it from the app: a background task never makes, replaces or deletes keys.',
+      database: SecretStoreCore.storeName,
+      subject: call,
+    );
+    return true;
+  }
+
+  /// Called from a callback of a running call (a fetch, an import's read): a call that waits for the running calls
+  /// would wait for itself. Does nothing; reported.
+  static bool _ignoredInCall(String call) {
+    if (!_insideCall) return false;
+    FluentLog.issue(
+      FluentIssueKind.ignoredCall,
+      'FluentSecrets.$call() was called inside a callback of another secrets call (a fetch of refresh, a read of importOnce) and did nothing.',
+      hint: 'Call it after that call returned: it waits for the running calls, which would wait for it.',
+      database: SecretStoreCore.storeName,
+      subject: call,
+    );
+    return true;
+  }
+
+  static final Object _callZone = Object(), _exclusiveZone = Object();
+  static Future<void>? _busy;
+
+  static bool get _insideCall => Zone.current[_callZone] == true;
+
+  /// Runs [f] alone ([reset], [deleteStore]): new calls wait until it ends (calls made by [f] itself and by calls
+  /// already running do not).
+  static Future<R> _exclusive<R>(Future<R> Function() f) async {
+    while (_busy != null) {
+      await _busy;
+    }
+    final Completer<void> gate = Completer<void>();
+    _busy = gate.future;
+    try {
+      return await runZoned(f, zoneValues: {_exclusiveZone: true});
+    } finally {
+      _busy = null;
+      gate.complete();
+    }
+  }
+
+  /// The store a call runs on, counted ([SecretStoreCore.enter]); waits while [_exclusive] runs.
+  static Future<SecretStoreCore> _enter() async {
+    final bool joins = _insideCall || Zone.current[_exclusiveZone] == true;
+    for (;;) {
+      final Future<void>? busy = _busy;
+      if (busy != null && !joins) {
+        await busy;
+        continue;
+      }
+      final SecretStoreCore core = await _core();
+      if (core.closing || (_busy != null && !joins)) continue; // closed or locked meanwhile
+      core.enter();
+      return core;
+    }
+  }
+
+  static Future<SecretStoreCore> _core() {
+    Future<SecretStoreCore>? opening = _opening;
+    if (opening == null) {
+      opening = _opening = _open();
+      // A watch started before a close sees other connections again once the store is open.
+      unawaited(opening.then((_) => _startWatchTimer(), onError: (Object _) {}));
+    }
+    final Future<SecretStoreCore> current = opening;
+    // A failed open is tried again by the next call.
+    return current.catchError((Object e, StackTrace st) {
+      if (identical(_opening, current)) _opening = null;
+      return Future<SecretStoreCore>.error(e, st);
+    });
+  }
+
+  /// Runs [f] on the store of this isolate: [close] waits for it; errors reach the caller typed and logged once.
+  static Future<R> _use<R>(Future<R> Function(SecretStoreCore c) f) async {
+    final SecretStoreCore core;
+    try {
+      core = await _enter();
+    } on FluentException catch (e, st) {
+      Error.throwWithStackTrace(FluentLog.raise(e, tag: 'FluentSecrets'), st);
+    } catch (e, st) {
+      // The file, its directory or the platform failed: typed, logged once.
+      throw FluentLog.raise(
+        FluentQueryException('The secrets store could not be opened: ${FluentLog.redact('$e')}', cause: e, stackTrace: st, hint: 'Nothing was changed; the next call tries again. Check the directory of the store and the storage of the device.'),
+        tag: 'FluentSecrets',
+      );
+    }
+    try {
+      return await runZoned(() => f(core), zoneValues: {_callZone: true});
+    } on FluentException catch (e, st) {
+      Error.throwWithStackTrace(FluentLog.raise(e, tag: 'FluentSecrets'), st);
+    } on DatabaseException catch (e, st) {
+      throw FluentLog.raise(
+        FluentQueryException('The secrets store failed: ${FluentLog.redact('$e')}', cause: e, stackTrace: st, hint: 'Nothing was changed by this call; try again. If it keeps failing, check the storage of the device.'),
+        tag: 'FluentSecrets',
+      );
+    } finally {
+      core.leave();
+    }
+  }
+
+  /// Where the store file of this isolate lives (the directory is made when missing).
+  static Future<String> _path() async {
+    final String dir = _directory ?? await platformSecretsDirectory() ?? await databaseFactory.getDatabasesPath();
+    await Directory(dir).create(recursive: true);
+    return '$dir${Platform.pathSeparator}$fileName';
+  }
+
+  static Future<SecretStoreCore> _open() async {
+    final FluentKeyProvider provider = _provider ?? FluentKeyProvider.platform();
+    final String path = await _path();
+    final bool existed = File(path).existsSync() && File(path).lengthSync() > 0;
+    if (existed && !_looksLikeSqlite(path)) await _moveAside(path, 'its first bytes are not an SQLite file');
+    // Asked before the store opens: on a new store the app makes a key at once, and that one must not count.
+    final bool lostFile = !existed && !_background && provider is PlatformKeyProvider && await provider.hadKeys();
+    SecretStoreCore core;
+    try {
+      core = await _openCore(path, provider);
+    } on DatabaseException catch (e) {
+      if (!_isCorrupt(e)) rethrow;
+      await _moveAside(path, 'SQLite reports it as damaged', error: e);
+      core = await _openCore(path, provider);
+    }
+    if (lostFile) {
+      FluentLog.issue(
+        FluentIssueKind.secretsKeyLost,
+        'The secrets store file was lost: the platform has a key of it, but the file is new.',
+        details: 'Android deletes a database file it finds damaged; a cleanup of the app folder does the same.',
+        hint: 'A new store was made; sign the user in again.',
+        database: SecretStoreCore.storeName,
+      );
+    }
+    return core;
+  }
+
+  static Future<SecretStoreCore> _openCore(String path, FluentKeyProvider provider) async {
+    final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+    try {
+      return await SecretStoreCore.open(db, provider, app: !_background && _opened, keepLostFor: _config.keepLostFor, onState: _states.add);
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
+  }
+
+  static bool _looksLikeSqlite(String path) {
+    final RandomAccessFile f = File(path).openSync();
+    try {
+      final List<int> head = f.readSync(16);
+      return head.length == 16 && const AsciiCodec().decode(head.sublist(0, 15), allowInvalid: true) == 'SQLite format 3' && head[15] == 0;
+    } finally {
+      f.closeSync();
+    }
+  }
+
+  static bool _isCorrupt(DatabaseException e) {
+    final int code = (e.getResultCode() ?? 0) & 0xff;
+    return code == 11 || code == 26 || '$e'.contains('malformed') || '$e'.contains('not a database');
+  }
+
+  static Future<void> _moveAside(String path, String why, {Object? error}) async {
+    final String aside = '$path.corrupt-${DateTime.now().millisecondsSinceEpoch}';
+    await File(path).rename(aside);
+    for (final String suffix in ['-wal', '-shm', '-journal']) {
+      final File f = File('$path$suffix');
+      if (f.existsSync()) await f.rename('$aside$suffix');
+    }
+    FluentLog.issue(
+      FluentIssueKind.secretsRepaired,
+      'The secrets store file was damaged ($why); it was moved aside and a new store was made.',
+      details: 'The damaged file is kept next to the store as ${FluentSecrets.fileName}.corrupt-<time>; its secrets cannot be read.',
+      hint: 'Sign the user in again. Delete the kept file when it is not needed for a bug report.',
+      database: SecretStoreCore.storeName,
+      error: error,
+    );
+  }
+
+  static void _changed(String account) => _changes.add(account);
+
+  static void _watchStarted() {
+    _watchers++;
+    _startWatchTimer();
+  }
+
+  /// Starts the timer of the watches when there are some and it does not run (also after a close and reopen).
+  static void _startWatchTimer() {
+    if (_watchers <= 0 || _watchTimer != null || _background) return;
+    _watchTimer = FluentClockTimer(_config.watchInterval, () async {
+      final Future<SecretStoreCore>? opening = _opening;
+      if (opening == null) return;
+      final SecretStoreCore core = await opening;
+      if (core.closing) return;
+      core.enter();
+      try {
+        if (await core.changedElsewhere()) _changes.add('*');
+      } finally {
+        core.leave();
+      }
+    }, tag: 'FluentSecrets.watch');
+  }
+
+  static void _watchStopped() {
+    _watchers--;
+    if (_watchers == 0) _stopWatchTimer();
+  }
+
+  static void _stopWatchTimer() {
+    _watchTimer?.cancel();
+    _watchTimer = null;
+  }
+}
+
+/// Runs the store of this isolate as a background task's (`FluentBackgroundSync.handleTasks`): opened lazily with
+/// [keyProvider] and [directory], never makes or replaces a key, ignores the app-only calls. Close the store first
+/// (a store open as the app's stays the app's). Returns what puts the settings back (a run in the app isolate).
+/// Runs that overlap in one isolate share the first one's settings; the last one to end puts the app's back.
+void Function() secretsInBackground({FluentKeyProvider? keyProvider, String? directory}) {
+  if (_backgroundRuns++ == 0) {
+    final bool background = FluentSecrets._background, opened = FluentSecrets._opened;
+    final FluentKeyProvider? provider = FluentSecrets._provider;
+    final String? dir = FluentSecrets._directory;
+    _restoreApp = () {
+      FluentSecrets._background = background;
+      FluentSecrets._opened = opened;
+      FluentSecrets._provider = provider;
+      FluentSecrets._directory = dir;
+    };
+    FluentSecrets._background = true;
+    FluentSecrets._provider = keyProvider;
+    FluentSecrets._directory = directory;
+  }
+  bool ended = false;
+  return () {
+    if (ended) return;
+    ended = true;
+    if (--_backgroundRuns > 0) return;
+    _restoreApp?.call();
+    _restoreApp = null;
+  };
+}
+
+int _backgroundRuns = 0;
+void Function()? _restoreApp;
+
+/// Closes the store and forgets every setting of this isolate (tests).
+Future<void> secretsResetForTests() async {
+  await FluentSecrets.close();
+  FluentSecrets._background = false;
+  FluentSecrets._opened = false;
+  FluentSecrets._provider = null;
+  FluentSecrets._config = const FluentSecretsConfig();
+  FluentSecrets._directory = null;
+  FluentSecrets._signOuts.clear();
+  FluentSecrets._refreshing.clear();
+  FluentSecrets._watchers = 0;
+  FluentSecrets._busy = null;
+  _backgroundRuns = 0;
+  _restoreApp = null;
+}

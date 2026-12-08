@@ -2,7 +2,8 @@
 
 Background sync for [fluent_sqflite](../../README.md): the system wakes the app (Android WorkManager, iOS
 BGTaskScheduler, through the [workmanager](https://pub.dev/packages/workmanager) plugin) and `FluentDb.runSync` sends
-and fetches what the app left. No native code of its own: the plugin does the platform part.
+and fetches what the app left. It also keeps the app's tokens encrypted for those tasks ([FluentSecrets](#secrets-tokens-for-the-app-and-the-task)):
+its only native code is the key store of the secrets.
 
 ## One setup for the app and the background
 
@@ -75,15 +76,41 @@ the same idempotency keys (delivery is at least once: let the server drop repeat
 it ends, so it finishes before the system's own limit (iOS gives an app refresh task about 30 s, WorkManager about
 10 min). Defaults: 25 s, 9 min, 1 min.
 
+## Secrets: tokens for the app and the task
+
+`FluentSecrets` keeps tokens and keys encrypted in `fluent_secrets.db`, outside backups, readable by the app and its
+background tasks with the same key (Android Keystore, iOS Keychain). Full guide: [doc/secrets.md](doc/secrets.md).
+
+```dart
+await FluentSecrets.open();                                        // in main: the first start makes the key
+await FluentSecrets.account(user.id).writeAll({'token': access, 'refresh': refresh});
+
+// In a send callback (app or background): read once, refresh once over all isolates.
+final FluentSecretSession s = await FluentSecrets.account(user.id).session();
+if (unauthorized) await s.refresh('token', fetch: (_) => auth.refresh(s['refresh']!));
+return FluentSendResult.fromStatus(response.statusCode);
+
+await FluentSecrets.account(user.id).signOut();                    // a running refresh never writes back
+```
+
+A task opens the store when it first reads a secret (one key-store call per run) and never makes a key. Sign-out,
+lost keys (a reinstall), a locked phone, damaged files: see the guide.
+
 ## API
+
 
 * `FluentBackgroundSync.initialize(callbackDispatcher)` — in `main`.
 * `FluentBackgroundSync.schedule(every:, requiresNetwork:, unmeteredOnly:, requiresBatteryNotLow:)` — the periodic task
   (calling it again updates it); `unmeteredOnly: true` waits for Wi-Fi / an unmetered network (Android; iOS cannot tell).
 * `FluentBackgroundSync.syncWhenOnline(delay:, unmeteredOnly:)` — one run as soon as there is a network.
 * `FluentBackgroundSync.cancel()` — stops both.
-* `FluentBackgroundSync.handleTasks(setup, budget:, otherTasks:)` — the body of the callback dispatcher; your own
-  background tasks go to `otherTasks`.
+* `FluentBackgroundSync.handleTasks(setup, budget:, otherTasks:, keyProvider:, secretsDirectory:)` — the body of the
+  callback dispatcher; your own background tasks go to `otherTasks`; `keyProvider` only when the app passes its own to
+  `FluentSecrets.open`.
+* `FluentSecrets` (`open`, `account`, `main`, `accounts`, `state`, `states`, `rotateKey`, `reset`, `deleteStore`,
+  `close`), `FluentSecretStore` (read / write / update / watch / refresh / session / importOnce / signOut / remove),
+  `FluentSecretSession`, `FluentSecretsConfig`, `FluentKeyProvider` (`platform()`, `fromKey()`, `memory()`) — see
+  [doc/secrets.md](doc/secrets.md).
 * `FluentBackgroundSync.runTask(...)` — one task (tests). Returns `false` only for errors a later try may fix (Android
   then retries); a skipped run is a success.
 
@@ -94,3 +121,10 @@ iOS (iOS: background modes, the permitted BGTaskScheduler identifiers in `Info.p
 `AppDelegate`). The task name this package schedules is `fluent_sqflite.sync` (`FluentBackgroundSync.taskName`); the
 unique names are `fluent_sqflite.sync.periodic` and `fluent_sqflite.sync.once`. iOS decides when a background task
 runs (not at a fixed period); test it on a device.
+
+The secrets store needs no setup: Android minSdk 24, iOS 15 (the plugin registers itself). On iOS the plugin is a Swift
+Package only (no podspec): keep Swift Package Manager on (`flutter config --enable-swift-package-manager`, the default in
+current Flutter); its dependencies (sqflite_darwin, workmanager_apple) are Swift Packages too, so the app needs no
+CocoaPods. On desktop pass
+`FluentSecrets.open(keyProvider: FluentKeyProvider.fromKey(...), directory: ...)`. `example/` has an app and an
+integration test to run on a device (`cd example && flutter test integration_test -d <device>`).

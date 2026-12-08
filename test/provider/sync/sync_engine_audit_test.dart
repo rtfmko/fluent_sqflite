@@ -406,6 +406,30 @@ void main() {
       expect((await orders.db.rawQuery('SELECT owner, alive_until FROM __fluent_sync_owner')).single, {'owner': 'worker-x', 'alive_until': until});
     });
 
+    test('an app run that lost its claim mid-run (frozen longer than leaseFor, a worker took over) starts no further call', () async {
+      // Fuzz seed 722236 (sync_isolates_fuzz_test): the app checked its claim only when a run started; a worker that
+      // took the run-out claim sent while the app went on pushing.
+      await start(setupOf([
+        FluentRoute.event<Order>('orders', when: (o, n) => true, window: hold, send: FluentSend.one((e) async {
+          calls.add('orders:${e.rowKey}:${e.model?.status}');
+          if (calls.length == 1) {
+            // The app was frozen for 6 minutes: its claim ran out and a worker took it (before the app's renewal).
+            await orders.db.rawUpdate("UPDATE __fluent_sync_owner SET owner = 'worker-x', kind = 'worker', alive_until = ? WHERE id = 1", [db.clock.now.add(const Duration(minutes: 11)).millisecondsSinceEpoch]);
+            db.clock.advance(const Duration(minutes: 6));
+          }
+          return const FluentSendResult.sent();
+        })),
+        todoRoute(),
+      ]));
+      await orders.save(Order(id: 1, status: 'a'));
+      await orders.save(Order(id: 2, status: 'a'));
+      await todos.save(Todo(id: 1, title: 't'));
+      final Future<void> run = sync!.syncNow();
+      await run;
+      expect(calls, ['orders:1:a'], reason: 'no call after the claim was lost');
+      expect((await orders.db.rawQuery('SELECT owner, wanted FROM __fluent_sync_owner')).single, {'owner': 'worker-x', 'wanted': 1}, reason: 'the app asks the worker to hand over');
+    });
+
     test('a second autoSync replaces the first: its routes do nothing any more', () async {
       await start(setupOf([orderRoute(name: 'old', window: FluentWindow.immediate)]));
       sync = await FluentDb.autoSync(() => setupOf([orderRoute(name: 'new', window: FluentWindow.immediate)]));

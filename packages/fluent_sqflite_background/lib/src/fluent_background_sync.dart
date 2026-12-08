@@ -8,6 +8,9 @@ import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:workmanager/workmanager.dart';
 
+import 'secrets/fluent_key_provider.dart';
+import 'secrets/fluent_secrets.dart';
+
 /// How long one background run may sync, per platform. The system stops a background task when its own limit is
 /// reached (iOS gives an app refresh task about 30 s, Android WorkManager about 10 min); a run stops starting new
 /// calls when its budget ends, so it finishes before that. A run stopped by the system anyway loses nothing (the app,
@@ -89,6 +92,10 @@ abstract final class FluentBackgroundSync {
   /// gives `FluentDb.autoSync`), within [budget]. Tasks of other names go to [otherTasks] (your own background work);
   /// without it they succeed doing nothing.
   ///
+  /// `FluentSecrets` in the task use [keyProvider] (the same one the app passes to `FluentSecrets.open`; default the
+  /// platform's) and [secretsDirectory] (desktop only): the store is opened when the first secret is read, never makes
+  /// a key, and is closed when the run ends.
+  ///
   /// ```dart
   /// @pragma('vm:entry-point')
   /// void callbackDispatcher() => FluentBackgroundSync.handleTasks(syncSetup);
@@ -97,7 +104,12 @@ abstract final class FluentBackgroundSync {
     FluentSyncSetup Function() setup, {
     FluentBackgroundBudget budget = const FluentBackgroundBudget(),
     Future<bool> Function(String task, Map<String, dynamic>? inputData)? otherTasks,
-  }) => Workmanager().executeTask((String task, Map<String, dynamic>? inputData) => runTask(task, inputData, setup, budget: budget, otherTasks: otherTasks));
+    FluentKeyProvider? keyProvider,
+    String? secretsDirectory,
+  }) => Workmanager().executeTask(
+    (String task, Map<String, dynamic>? inputData) =>
+        runTask(task, inputData, setup, budget: budget, otherTasks: otherTasks, keyProvider: keyProvider, secretsDirectory: secretsDirectory),
+  );
 
   /// One task: the work of [handleTasks] (also for tests). Returns whether it succeeded: `false` only for errors a
   /// later try may fix (Android then retries with its backoff); a skipped run (the app is syncing, no network, a
@@ -109,9 +121,18 @@ abstract final class FluentBackgroundSync {
     FluentBackgroundBudget budget = const FluentBackgroundBudget(),
     Future<bool> Function(String task, Map<String, dynamic>? inputData)? otherTasks,
     TargetPlatform? platform,
+    FluentKeyProvider? keyProvider,
+    String? secretsDirectory,
   }) async {
-    if (task != taskName && task != Workmanager.iOSBackgroundTask) return otherTasks == null ? true : otherTasks(task, inputData);
-    final FluentSyncRunReport report = await FluentDb.runSync(setup, budget: budget.of(platform ?? defaultTargetPlatform));
-    return report.errors.isEmpty;
+    await FluentSecrets.close(); // a run in the app isolate: the app's store is not the task's
+    final void Function() restore = secretsInBackground(keyProvider: keyProvider, directory: secretsDirectory);
+    try {
+      if (task != taskName && task != Workmanager.iOSBackgroundTask) return otherTasks == null ? true : await otherTasks(task, inputData);
+      final FluentSyncRunReport report = await FluentDb.runSync(setup, budget: budget.of(platform ?? defaultTargetPlatform));
+      return report.errors.isEmpty;
+    } finally {
+      await FluentSecrets.close();
+      restore();
+    }
   }
 }

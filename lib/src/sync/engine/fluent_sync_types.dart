@@ -46,6 +46,25 @@ class FluentSendResult {
   /// The server refused it for good ([reason]): the entry is `dead` (see `FluentAutoSync.retry` / `discard`).
   const FluentSendResult.rejected([this.reason]) : kind = FluentSendOutcome.rejected, after = null;
 
+  /// The result of an HTTP [statusCode] of your own client (dio, http), as [FluentSend.http] decides it: 2xx sent;
+  /// 408, 429 and 5xx tried again ([retryAfter] = the `Retry-After` header; on 429 / 503 it holds the whole route);
+  /// other 4xx rejected (the entry is `dead`); 1xx / 3xx tried again. 401 / 403 throw a [FluentSyncException] with the
+  /// status: the route pauses until the user signs in again (`syncNow()`), and the entry never becomes `dead`.
+  factory FluentSendResult.fromStatus(int statusCode, {Duration? retryAfter}) {
+    if (statusCode >= 200 && statusCode < 300) return const FluentSendResult.sent();
+    if (retryAfter != null && (statusCode == 429 || statusCode == 503)) return FluentThrottledResult(after: retryAfter);
+    if (statusCode == 408 || statusCode == 429 || statusCode >= 500) return FluentSendResult.retryLater(after: retryAfter);
+    if (statusCode == 401 || statusCode == 403) {
+      throw FluentSyncException(
+        'HTTP $statusCode',
+        statusCode: statusCode,
+        hint: 'The server refused the credentials: the route pauses until the user signs in again and syncNow() is called.',
+      );
+    }
+    if (statusCode >= 400) return FluentSendResult.rejected('HTTP $statusCode');
+    return FluentSendResult.retryLater(after: retryAfter);
+  }
+
   /// The outcome.
   final FluentSendOutcome kind;
 

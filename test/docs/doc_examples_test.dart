@@ -502,6 +502,11 @@ void main() {
     expect(setup().routes.map((r) => r.name), ['published', 'batch']);
     expect(await FluentReachability.check(() async => throw StateError('down')).probe(), isFalse);
     expect(const FluentSendResult.rejected('bad').kind, FluentSendOutcome.rejected);
+    // doc/sync.md, the sync skill: the status of your own client.
+    expect(FluentSendResult.fromStatus(201).kind, FluentSendOutcome.sent);
+    expect(FluentSendResult.fromStatus(429, retryAfter: const Duration(seconds: 3)).after, const Duration(seconds: 3));
+    expect(FluentSendResult.fromStatus(422).kind, FluentSendOutcome.rejected);
+    expect(() => FluentSendResult.fromStatus(401), throwsA(isA<FluentSyncException>()));
   });
 
   test('analyzer examples (performance guide, troubleshooting skill)', () async {

@@ -4,6 +4,30 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## Secrets round (2026-12-08, in 2.0.0-dev.5)
+
+1. **HIGH, an app run that lost its claim kept sending.** The app checked its claim to sync only when a run started.
+   A run that went on past `leaseFor` without a renewal (the app frozen by the OS, a clock jump) let a worker take
+   the claim that ran out, and the app went on with new calls while the worker sent: two executors at once. The app
+   now takes its claim again between calls when it may have run out (older than `leaseRenewEvery`, or a renewal
+   failed) and stops the run when a worker holds it (the worker is asked to hand over). Found by
+   `sync_isolates_fuzz_test.dart` (seed 722236); test: `sync_engine_audit_test.dart` ("an app run that lost its
+   claim mid-run ...").
+2. **Secrets store audit (before release, `fluent_sqflite_background`).** Two code audits and a coverage audit of
+   the new store found: a rotation could leave the store without a key or mark a good key lost; another provider
+   was taken for a lost key; a sign-out, `remove`, `reset` or a replaced lost key could be undone by a refresh,
+   session or import that started before; swapped names / account ids were read; a call before `open()` made a key;
+   `close()` did not wait; `runTask` in the app isolate kept the task's settings; Android took an unrecoverable
+   key for a lost one. Tests: `test/secrets/secret_audit_fixes_test.dart`, `secret_mutation_test.dart` (gaps found
+   by mutations, all mutations killed), Kotlin `android/src/test`, device `example/integration_test/secrets_test.dart`.
+3. **Secrets store final audit (before release).** Three more audits found: iOS overwrote a Keychain key a read had
+   missed (every secret lost); Android before 12 took a key it could not read for a lost one; `update` hung on a
+   table dropped from outside; a rotation whose new wrap could not be stored lost the store; a dead app's key lease
+   delayed every call by 40 s; a `deleteStore` could forget the key a call made meanwhile; `reset` dropped the key
+   under running calls; `open` with new settings could keep the old store; `states` missed the first open;
+   overlapping background runs restored the wrong settings; a passing failure ended a session. Tests:
+   `test/secrets/secret_final_audit_test.dart`, `platform_keys_test.dart`, Kotlin `SecretKeyWrapperTest.kt`.
+
 ## Sync engine 2 (2026-11-21, in 2.0.0-dev.4)
 
 Found while building auto sync and background workers (phases 1–6 of the plan in `TODO.md`):

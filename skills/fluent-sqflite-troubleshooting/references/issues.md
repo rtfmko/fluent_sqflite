@@ -58,6 +58,8 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `trashRevived` | autoFix | — | every time | Saved models whose rows were in the trash were restored. |
 | `tuned` | autoFix | — | every time | The tuner applied a setting (`FluentDiagnostics.auto`). |
 | `tuningReverted` | autoFix | — | every time | The tuner took a setting back (it did not help, or it failed). |
+| `secretsRepaired` | autoFix | — | every time | fluent_sqflite_background secrets: a table of the store was made again, or a value that does not open was skipped (it is kept; the next write of its name replaces it). |
+| `secretsLostPurged` | autoFix | — | every time | fluent_sqflite_background secrets: the rows of a lost key were deleted after `FluentSecretsConfig.keepLostFor`. |
 | `sqlInjection` | warning | — | once per run | Raw SQL that looks like an injection (`OR 'a' = 'a'`, a comment swallowing a quote, a second statement in a filter); reported in every build, never blocked. |
 | `configFallback` | warning | — | once per run | A setting that cannot work was replaced by a safe one. |
 | `duplicateGroup` | warning | — | once per run | The same database name was given twice to `init`. |
@@ -100,8 +102,12 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `shutdownTimeout` | warning | — | every time | The engine stopped before every queued call finished. |
 | `closeFailed` | warning | — | every time | A connection could not be closed (harmless). |
 | `clearRetried` | warning | — | every time | `FluentDb.clear` could not delete a table at first (an error other than a restricting foreign key) and emptied it in a later pass; the result is complete, but the error was real. |
+| `secretsNoKey` | warning | — | once per run | fluent_sqflite_background secrets: a background task found no key: the app never opened the secrets store. |
+| `secretsUnavailable` | warning | — | once per run | fluent_sqflite_background secrets: the key provider could not be reached for now; nothing is lost, the next call tries again. |
+| `secretsTooLarge` | warning | — | once per run | fluent_sqflite_background secrets: a value larger than `FluentSecretsConfig.maxValueBytes` was refused. |
 | `fileDeleteFailed` | error | — | every time | A database file could not be deleted (`deleteDatabases(reopen: false)`, `resetOnSchemaError`); `deleteDatabases(reopen: true)` throws instead, so signed-out data is never served. |
 | `maintenanceFailed` | error | — | every time | Start-up or periodic maintenance failed (expired rows, dangling references, trash). |
 | `relationLoadFailed` | error | — | every time | Loading a relation failed; it was left unloaded. |
 | `callbackFailed` | error | — | every time | A callback of the app (`onSuccess`, ...) threw. |
+| `secretsKeyLost` | error | — | every time | fluent_sqflite_background secrets: the key of the secrets store is gone or is another key; the old secrets cannot be read (the app makes a new key, the user signs in again). |
 | `engineFailure` | error | — | every time | An unexpected internal failure. |

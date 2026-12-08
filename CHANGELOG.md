@@ -1,3 +1,16 @@
+## 2.0.0-dev.5 (pre-release for testing)
+
+* New error codes for the secrets store of `fluent_sqflite_background`: `secretsKeyLost` (the key is gone: sign in
+  again) and `secretsUnavailable` (the key cannot be reached for now: a later call tries again).
+* New issue kinds for the secrets store: `secretsNoKey`, `secretsUnavailable`, `secretsTooLarge` (warnings),
+  `secretsKeyLost` (error), `secretsRepaired`, `secretsLostPurged` (autoFix).
+* `FluentSendResult.fromStatus(statusCode, retryAfter:)`: the result of an HTTP status of your own client (dio, http),
+  decided as `FluentSend.http` does (2xx sent; 408 / 429 / 5xx tried again; 401 / 403 throw so the route pauses;
+  other 4xx rejected).
+* Fix: an app sync run frozen longer than `leaseFor` (a worker took the claim meanwhile) went on sending after it woke;
+  it now checks its claim again between calls when the claim is older than `leaseRenewEvery` (found by the isolates
+  fuzz test).
+
 ## 2.0.0-dev.4 (pre-release for testing)
 
 ### Sync engine 2 (phase 1: bookkeeping)
