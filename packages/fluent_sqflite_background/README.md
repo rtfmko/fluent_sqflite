@@ -122,6 +122,17 @@ iOS (iOS: background modes, the permitted BGTaskScheduler identifiers in `Info.p
 unique names are `fluent_sqflite.sync.periodic` and `fluent_sqflite.sync.once`. iOS decides when a background task
 runs (not at a fixed period); test it on a device.
 
+iOS with workmanager 0.10 (workmanager_apple 0.9), steps that are easy to miss (the example app has all of them):
+- The BGTask identifier is the **unique name** of the periodic task: list `fluent_sqflite.sync.periodic` in
+  `BGTaskSchedulerPermittedIdentifiers`, add `fetch` and `processing` to `UIBackgroundModes`, and in
+  `AppDelegate.didFinishLaunching` call `WorkmanagerPlugin.setPluginRegistrantCallback` (register the generated
+  plugins) and `WorkmanagerPlugin.registerPeriodicTask(withIdentifier: "fluent_sqflite.sync.periodic", ...)`.
+- `syncWhenOnline` is not a BGTask on iOS: workmanager runs a one-off task in the running app after the delay (no
+  network constraint), so it does not run once the app is suspended. Use `schedule` for runs the system starts.
+- The iOS Simulator refuses BGTask requests ("BGTaskScheduler is not available on this platform"), so
+  `_simulateLaunchForTaskWithIdentifier` finds nothing to launch there. On a simulator, start a background fetch
+  instead (same headless engine, task `iOSPerformFetch`, synced by `handleTasks`); see `example/lib/main.dart`.
+
 The secrets store needs no setup: Android minSdk 24, iOS 15 (the plugin registers itself). On iOS the plugin is a Swift
 Package only (no podspec): keep Swift Package Manager on (`flutter config --enable-swift-package-manager`, the default in
 current Flutter); its dependencies (sqflite_darwin, workmanager_apple) are Swift Packages too, so the app needs no

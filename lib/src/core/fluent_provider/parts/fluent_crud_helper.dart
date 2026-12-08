@@ -1313,7 +1313,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
         stackTrace: stackTrace,
       );
     }
-    final String? missing = RegExp(r'no such table: ([^\s,)]+)').firstMatch(text)?.group(1);
+    // Names stop at a quote too: the iOS plugin quotes the SQLite text inside its own (`... "no such table: x" UserInfo=...`).
+    final String? missing = RegExp(r'no such table: "?([^\s,)"]+)').firstMatch(text)?.group(1);
     if (e.isNoSuchTableError() || missing != null) {
       return FluentQueryException(
         'Table "${missing ?? tableName}" does not exist ($operation on "$tableName")',
@@ -1325,13 +1326,12 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
         stackTrace: stackTrace,
       );
     }
-    final String? column = RegExp(r'no such column: ([^\s,)]+)').firstMatch(text)?.group(1);
-    final bool syntax = column == null && text.contains('syntax error');
+    final String? column = RegExp(r'no such column: "?([^\s,)"]+)').firstMatch(text)?.group(1);
+    if (column != null) return _noSuchColumn(operation, column, cause: e, stackTrace: stackTrace);
+    final bool syntax = text.contains('syntax error');
     return FluentQueryException(
-      column != null ? '$operation on "$tableName" failed: no such column "$column"' : '$operation on "$tableName" failed: SQLite rejected the statement',
-      hint: column != null
-          ? 'Use column names of the table (see the model\'s buildJson); a FluentFilter on a typo\'d field fails the same way.'
-          : syntax
+      '$operation on "$tableName" failed: SQLite rejected the statement',
+      hint: syntax
               ? 'Check the SQL (raw filters, rawQuery, execute) against the cause below. A column name that is not a plain identifier '
                     "(a space, a dash, a dot) must be quoted in a FluentFilter and in orderBy: FluentFilter.eq('\"first name\"', value), orderBy: '\"first name\"'."
               : 'Check the SQL (raw filters, rawQuery, execute) against the cause below.',
@@ -1340,8 +1340,17 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     );
   }
 
+  /// The error of a statement naming [column], which the table does not have (from SQLite, or found by `_checkNames`
+  /// where SQLite would read the name as a string).
+  FluentQueryException _noSuchColumn(String operation, String column, {Object? cause, StackTrace? stackTrace}) => FluentQueryException(
+    '$operation on "$tableName" failed: no such column "$column"',
+    hint: 'Use column names of the table (see the model\'s buildJson); a FluentFilter on a typo\'d field fails the same way.',
+    cause: cause,
+    stackTrace: stackTrace,
+  );
+
   static String _constraintDetail(String text) {
-    final RegExpMatch? m = RegExp(r'constraint failed: ([^,)\n]+)').firstMatch(text);
+    final RegExpMatch? m = RegExp(r'constraint failed: ([^,)\n"]+)').firstMatch(text);
     return m?.group(1)?.trim() ?? 'see the original error';
   }
 

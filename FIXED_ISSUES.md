@@ -4,6 +4,46 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## iOS checks on a Mac (2026-12-08, in 2.0.0-dev.5)
+
+1. **HIGH, iOS: the periodic background sync never synced.** workmanager_apple 0.9 hands a BGAppRefresh run to Dart
+   under the BGTask identifier, the unique name `fluent_sqflite.sync.periodic`, not the task name
+   `fluent_sqflite.sync`; `FluentBackgroundSync.runTask` took it for an app task (`otherTasks`, or a success doing
+   nothing). Now both names run the sync. Test: `packages/fluent_sqflite_background/test/fluent_background_sync_test.dart`
+   ("iOS: a periodic run arrives under its unique name ...").
+2. **The iOS device test hung and failed (test bug).** `example/integration_test/secrets_test.dart` and the example
+   probe called `hasKeys`, which only the Android plugin has: on the main isolate a `MissingPluginException`, from a
+   background isolate no answer at all (the run hung for 10 minutes). They now ask `readKey` on iOS (the Keychain
+   item), the background runs have a 30 s limit, and the rotate / `deleteStore` key checks run on iOS too. 8/8 pass on
+   the iOS Simulator. Report: `packages/fluent_sqflite_background/doc/ios_mac_report.md`.
+3. **iOS: names in SQL error messages took the platform's quote.** The iOS plugin quotes the SQLite text inside its
+   own (`Error Domain=SqfliteDarwinDatabase Code=1 "no such table: nope" UserInfo=...`), so `_sqlError` reported
+   `Table "nope"" does not exist`, `no such column "x""`, and a constraint detail with the whole `UserInfo` (the
+   failing column and more). The names now stop at a quote, and a quote right before the name is skipped (newer
+   SQLite writes `no such column: "x"`). Test: `test/provider/crud/platform_error_text_test.dart`.
+4. **The fault-injection and statement-counting helpers lost the plugin's error wrapping (test bug).**
+   `test/helpers/faults.dart` and `test/helpers/query_counter.dart` called the inner factory's `invokeMethod` past
+   its `wrapDatabaseException`, so on the sqflite plugin SQL errors reached the
+   library as raw `PlatformException`s (FFI throws `DatabaseException` itself). It now calls through the inner
+   factory's wrapping; the guarantee and N+1 tests run the same on a device.
+5. **MEDIUM, iOS: a failing `ROLLBACK TO` ended the whole transaction.** sqflite flags every statement whose first
+   word is `ROLLBACK` as leaving the transaction (`getSqlInTransactionArgument`). sqflite_darwin then forgets the
+   transaction id (even on success: calls from outside are no longer held back) and, when the statement fails, rolls
+   the whole transaction back (`leaveTransactionOnError`); the rest of the body ran in autocommit and the COMMIT
+   failed. Savepoint rollbacks (lazy savepoints, the probe after a failed batch, the schema trigger check) now go
+   through `FluentTransactionScope.rollbackToSql`: `/* savepoint */ ROLLBACK TO x` (sqflite reads only the first word).
+   Test: `test/engine/lazy_savepoints_mutation_test.dart` ("savepoint rollbacks never look like the end of the
+   transaction ..."); on the simulator `failures_guarantees_test.dart` G1 passes.
+6. **MEDIUM, iOS / Android: a misspelt column was no error.** The system SQLite is built with `DQS=3`: a
+   double-quoted name that is no column is a string literal, so a filter on it matched nothing, `updateWhere` changed
+   0 rows, `orderBy: '"a,b"'` sorted by a constant, and an index on it was created on a constant. Now
+   `_checkNames` (`parts/fluent_name_check.dart`) checks the quoted names a task compares or sorts by when it runs:
+   a name outside the model's columns is looked up in the database (found names are remembered), and one that no
+   table or view has fails with the "no such column" `FluentQueryException` before SQLite sees it. The tuner reads
+   `PRAGMA index_info` after creating an index and drops one on a constant; a rebuild compares the columns of the
+   app's own indexes before and after and drops one that lost a column. Tests: `test/provider/crud/unknown_names_test.dart`,
+   DQS-simulated tests in `fluent_tuner_test.dart` and `schema_sync_test.dart` (`test/helpers/dqs_factory.dart`).
+
 ## Secrets round (2026-12-08, in 2.0.0-dev.5)
 
 1. **HIGH, an app run that lost its claim kept sending.** The app checked its claim to sync only when a run started.

@@ -31,6 +31,7 @@ part 'parts/crud/fluent_watch.dart';
 part 'parts/crud/fluent_write.dart';
 part 'parts/fluent_crud_helper.dart';
 part 'parts/fluent_mapper.dart';
+part 'parts/fluent_name_check.dart';
 part 'parts/fluent_row_mapping.dart';
 part 'parts/fluent_schema.dart';
 part 'parts/fluent_value_lists.dart';
@@ -252,6 +253,9 @@ abstract class FluentProvider<T extends FluentStorable> {
 
   /// A lookup set for quick validation of existing table columns.
   Set<String>? _cachedTableColumns;
+
+  /// Quoted names outside the model's columns that a table or view of the database has (see `_checkNames`).
+  final Set<String> _namesFound = {};
 
   /// The primary identity column for this table (the first key column for composite keys).
   FluentDbColumn? _cachedPrimaryKey;
@@ -619,7 +623,9 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
       return await runZoned(() {
         final FluentTask resolved = (task.helper?.deferred?.isEmpty ?? true) ? task : _withDeferredResolved(task);
         lists.adoptFrom(task.helper?.sql);
-        // Without long lists the task starts right away (no extra asynchronous step).
+        // Without long lists or unknown names the task starts right away (no extra asynchronous step).
+        final Future<void>? names = _checkNames(resolved);
+        if (names != null) return names.then((_) => lists.hasPending ? _flushValueLists().then((_) => _route(resolved)) : _route(resolved));
         return lists.hasPending ? _flushValueLists().then((_) => _route(resolved)) : _route(resolved);
       }, zoneValues: {FluentLog.deferKey: true, _FluentValueLists._key: lists});
     } catch (e, s) {

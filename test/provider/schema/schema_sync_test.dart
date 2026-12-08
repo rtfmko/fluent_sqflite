@@ -3,6 +3,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/dqs_factory.dart';
 import '../../helpers/query_counter.dart';
 import '../../helpers/schema_models.dart';
 
@@ -279,6 +280,24 @@ void main() {
       await db.restart([v3]);
       expect(await indexes(v3.db, 't'), isNot(contains('my_own')));
       expect(db.warnings.map((i) => i.kind), contains(FluentIssueKind.viewOrTrigger));
+    });
+  });
+
+  group('Indexes on a DQS SQLite', () {
+    test("an app index on a column a rebuild removed is not recreated on a string (iOS / Android, DQS)", () async {
+      final v1 = DynamicProvider('t', cols(() => [FluentDbColumn.text('a'), FluentDbColumn.text('b')]));
+      await db.open([v1]);
+      await v1.db.execute('CREATE INDEX "my_own" ON "t" ("b")');
+      final DqsDatabaseFactory dqs = await DqsDatabaseFactory.install({'b'});
+      try {
+        final v3 = DynamicProvider('t', cols(() => [FluentDbColumn.text('a', isNotNull: true, defaultValue: 'z')]));
+        await db.restart([v3]);
+        expect(dqs.rewritten.where((s) => s.contains('my_own')), isNotEmpty, reason: 'the index was replayed on a string');
+        expect(await indexes(v3.db, 't'), isNot(contains('my_own')));
+        expect(db.warnings.map((i) => i.kind), contains(FluentIssueKind.viewOrTrigger));
+      } finally {
+        dqs.uninstall();
+      }
     });
   });
 

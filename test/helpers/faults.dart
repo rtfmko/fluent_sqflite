@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:sqflite_common/src/exception.dart' show SqfliteDatabaseException;
+import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -53,7 +54,7 @@ class SqlCall {
   /// Every statement of a batch (empty otherwise).
   final List<String> batchSql;
 
-  String get _head => (sql ?? '').trimLeft().toUpperCase();
+  String get _head => (sql ?? '').trimLeft().replaceFirst(RegExp(r'^(/\*.*?\*/\s*)+'), '').toUpperCase(); // skips a leading comment
 
   /// A read (SELECT, read-only PRAGMA, cursor).
   bool get isRead => method == 'query' || method == 'queryCursorNext';
@@ -153,7 +154,10 @@ class FaultyDatabaseFactory {
         if (method == 'openDatabase' && args['path'] is String) f._paths.add(args['path']! as String);
         f._check(call);
         await f.beforeEach?.call(call);
-        return (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+        // Through the inner factory's own error wrapping: the sqflite plugin turns a PlatformException into a
+        // DatabaseException there (FFI throws DatabaseException itself), and this factory's wrapping does nothing.
+        Future<Object?> call0() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+        return inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call0) : call0();
       },
     );
     await wrapped.setDatabasesPath(await inner.getDatabasesPath());

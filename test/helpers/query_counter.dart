@@ -1,4 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -28,6 +29,10 @@ class QueryCounter {
   final List<String> batchStatements = [];
   final List<String> opened = [];
 
+  /// The statements sqflite sends as ending the transaction (`inTransaction: false`: its first word is COMMIT or
+  /// ROLLBACK). The iOS plugin forgets the transaction after such a statement, and rolls it all back when it fails.
+  final List<String> leavingTransaction = [];
+
   /// Routes the global [databaseFactory] through a counter (call before opening the databases).
   static Future<QueryCounter> install() async {
     final DatabaseFactory inner = databaseFactory;
@@ -47,18 +52,23 @@ class QueryCounter {
           }
         }
         if (arguments is Map) {
+          if (arguments['inTransaction'] == false) counter.leavingTransaction.add('$sql');
           bound(sql, arguments['arguments']);
           final Object? operations = arguments['operations'];
           if (operations is List) {
             for (final Object? op in operations) {
               if (op is Map) {
                 bound(op['sql'], op['arguments']);
+                if (op['inTransaction'] == false) counter.leavingTransaction.add('${op['sql']}');
                 counter.batchStatements.add('${op['sql']}');
               }
             }
           }
         }
-        return (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+        // Through the inner factory's error wrapping: on a plugin factory (iOS / Android) errors arrive as
+        // PlatformException and become DatabaseException only there (buildDatabaseFactory's own wrapping does nothing).
+        Future<Object?> call0() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+        return inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call0) : call0();
       },
     );
     await counting.setDatabasesPath(await inner.getDatabasesPath());
@@ -75,6 +85,7 @@ class QueryCounter {
     statements.clear();
     batchStatements.clear();
     opened.clear();
+    leavingTransaction.clear();
   }
 
   /// Restores the previous factory.

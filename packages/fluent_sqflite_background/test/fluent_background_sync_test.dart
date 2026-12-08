@@ -100,6 +100,19 @@ void main() {
     await app.stop();
   });
 
+  test('iOS: a periodic run arrives under its unique name (BGTask identifier) and syncs', () async {
+    // workmanager_apple 0.9 hands a BGAppRefresh run to Dart under the BGTask identifier, which is the unique name
+    // `fluent_sqflite.sync.periodic`, not the task name.
+    await appWrites();
+    final List<String> other = [];
+    expect(await FluentBackgroundSync.runTask(FluentBackgroundSync.periodicName, null, syncSetup, platform: TargetPlatform.iOS, otherTasks: (t, _) async {
+      other.add(t);
+      return true;
+    }), isTrue);
+    expect(other, isEmpty, reason: 'the sync task of this package, not one of the app');
+    expect(sent, ['1:new', '2:paid']);
+  });
+
   test('a server error fails the task (Android retries it), nothing is lost', () async {
     await appWrites();
     failWith = FluentSyncException('server down', statusCode: 500);

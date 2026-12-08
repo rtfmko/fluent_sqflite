@@ -1,5 +1,11 @@
 ## 2.0.0-dev.5 (pre-release for testing)
 
+### Fixes (iOS checks on a Mac, 2026-12-08)
+
+* iOS: a periodic background sync (`schedule`) did nothing. workmanager_apple 0.9 hands a BGAppRefresh run to the
+  dispatcher under its BGTask identifier (`fluent_sqflite.sync.periodic`), which `handleTasks` passed to
+  `otherTasks` instead of syncing. Both names now sync.
+
 ### Secrets store
 
 An encrypted store for tokens and keys, shared by the app and its background tasks (same key, same file). Guide:

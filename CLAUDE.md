@@ -160,7 +160,10 @@ fvm dart analyze
 - Merging saves: every helper field that changes how a save writes (`saveStrategy`, `conflictOn`, `syncMode`,
   `syncWrite`) must be equal (`_adjacentSaves`). An action handled in `_executeInMain` must complete its caller on
   error too. Emptying a synced table also resets `__fluent_sync_state` / `__fluent_fetch_state`.
-- `orderBy` from callers is checked when the task runs (`_checkedOrderBy` in `_queryTask`): columns only, never raw SQL. Prefer one `ALTER TABLE` over a
+- `orderBy` from callers is checked when the task runs (`_checkedOrderBy` in `_queryTask`): columns only, never raw SQL.
+  Phones run SQLite with `DQS=3` (a double-quoted name that is no column is a string): `_checkNames`
+  (`parts/fluent_name_check.dart`) fails such names in filters / `orderBy` before SQLite sees them; indexes the library
+  creates are checked with `PRAGMA index_info`. Test that path with `test/helpers/dqs_factory.dart`. Prefer one `ALTER TABLE` over a
   rebuild (`_removeInPlace`); a rebuild recreates views, triggers (also of other tables) and the app's own indexes.
 - Filter values stay Dart values (`FluentFilterArgs` keeps the column of each argument); they are converted per column
   only when SQL is built: every `whereArgs` sent to sqflite goes through `_sqlArgs` (`_args`). Long user lists
@@ -188,7 +191,8 @@ fvm dart analyze
   adopts run in their caller's zone and are awaited before the commit.
 - Nested writes: `FluentTransactionScope.inTransaction` joins with a SAVEPOINT (sent lazily: `scope.txn` is a
   `_FluentLazyTxn` that prepends pending SAVEPOINT / RELEASE statements to the next statement or batch; a rollback is
-  always its own `execute`, never batched); a scope is `closed` after its body, and
+  always its own `execute`, never batched, and always `FluentTransactionScope.rollbackToSql`: sqflite takes any statement
+  starting with `ROLLBACK` for the end of the transaction, and iOS then drops it); a scope is `closed` after its body, and
   every task starts in a zone cleaned of the caller's task / read / transaction scope. `init` / `close` / `restart` /
   `deleteDatabases` are serialized. The `autoRelations` hint is published by `keepOneToOneSides` (after the stored
   one-to-one sides are read), not by the graph build.

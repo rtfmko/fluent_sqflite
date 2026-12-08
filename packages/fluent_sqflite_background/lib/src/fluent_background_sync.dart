@@ -45,7 +45,9 @@ abstract final class FluentBackgroundSync {
   /// The task name every scheduled run uses.
   static const String taskName = 'fluent_sqflite.sync';
 
-  /// The unique name of the periodic task ([schedule]).
+  /// The unique name of the periodic task ([schedule]). On iOS it is also the BGTaskScheduler identifier (list it in
+  /// `BGTaskSchedulerPermittedIdentifiers` and register it in `AppDelegate`), and a periodic run reaches the dispatcher
+  /// under this name, not [taskName].
   static const String periodicName = 'fluent_sqflite.sync.periodic';
 
   /// The unique name of the one-off task ([syncWhenOnline]).
@@ -127,7 +129,8 @@ abstract final class FluentBackgroundSync {
     await FluentSecrets.close(); // a run in the app isolate: the app's store is not the task's
     final void Function() restore = secretsInBackground(keyProvider: keyProvider, directory: secretsDirectory);
     try {
-      if (task != taskName && task != Workmanager.iOSBackgroundTask) return otherTasks == null ? true : await otherTasks(task, inputData);
+      // iOS: a periodic run arrives under its BGTask identifier (the unique name), a background fetch as iOSPerformFetch.
+      if (task != taskName && task != periodicName && task != Workmanager.iOSBackgroundTask) return otherTasks == null ? true : await otherTasks(task, inputData);
       final FluentSyncRunReport report = await FluentDb.runSync(setup, budget: budget.of(platform ?? defaultTargetPlatform));
       return report.errors.isEmpty;
     } finally {

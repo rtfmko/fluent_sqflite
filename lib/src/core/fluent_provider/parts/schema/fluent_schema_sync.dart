@@ -1347,6 +1347,15 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
       ))
         if (d['type'] != 'index' || !_libraryIndex(d['name']! as String, desired, managedIndexes)) d,
     ];
+    // The columns each app index has now: the SQLite of iOS / Android (DQS=3) recreates an index on a removed column as an
+    // index on a string (no error), which is caught below by a column that is gone.
+    Future<int> indexColumns(String index) async => [
+      for (final Map<String, Object?> k in await txn.rawQuery('PRAGMA index_info(${index.quotedIdentifier})')) if (((k['cid'] as int?) ?? -1) >= 0) k,
+    ].length;
+    final Map<String, int> columnsBefore = {
+      for (final Map<String, Object?> d in dependents)
+        if (d['type'] == 'index') d['name']! as String: await indexColumns(d['name']! as String),
+    };
     // Views and triggers of other tables that use this table would stop the rename below ("no such table").
     for (final Map<String, Object?> d in dependents) {
       final String name = (d['name']! as String).quotedIdentifier;
@@ -1399,6 +1408,14 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     for (final Map<String, Object?> d in ordered) {
       try {
         await txn.execute(d['sql']! as String);
+        final String name = d['name']! as String;
+        if (d['type'] == 'index' && await indexColumns(name) < (columnsBefore[name] ?? 0)) {
+          await txn.execute('DROP INDEX IF EXISTS ${name.quotedIdentifier}');
+          throw FluentSchemaException(
+            'no such column: a column of index "$name" is not in the rebuilt table',
+            hint: 'Recreate the index on columns the table still has.',
+          );
+        }
         // SQLite accepts a view on a missing column and fails only when it is read: try it, and drop it when it is broken
         // (a broken view would also stop every later ALTER TABLE of the database).
         if (d['type'] == 'view') {
@@ -1467,7 +1484,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     await txn.execute('SAVEPOINT $savepoint');
     try {
       for (final Map<String, Object?> t in mine) {
-        await txn.execute('ROLLBACK TO $savepoint');
+        await txn.execute(FluentTransactionScope.rollbackToSql(savepoint));
         for (final Map<String, Object?> other in triggers) {
           await txn.execute('DROP TRIGGER IF EXISTS ${(other['name']! as String).quotedIdentifier}');
         }
@@ -1478,7 +1495,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
         if (error != null) broken[t['name']! as String] = error;
       }
     } finally {
-      await txn.execute('ROLLBACK TO $savepoint');
+      await txn.execute(FluentTransactionScope.rollbackToSql(savepoint));
       await txn.execute('RELEASE $savepoint');
     }
     for (final MapEntry<String, String> b in broken.entries) {

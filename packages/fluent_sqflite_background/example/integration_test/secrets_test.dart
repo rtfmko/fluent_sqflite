@@ -18,18 +18,26 @@ import 'package:integration_test/integration_test.dart';
 
 const MethodChannel _native = MethodChannel('fluent_sqflite_background/secrets');
 
+/// Whether the platform holds a key: Android a Keystore alias (`hasKeys`), iOS the Keychain item (`readKey`; the iOS
+/// plugin has no `hasKeys`, the library asks it only on Android).
+Future<bool> _hasKeys() async =>
+    Platform.isAndroid ? await _native.invokeMethod<bool>('hasKeys') ?? false : await _native.invokeMethod<Uint8List>('readKey') != null;
+
+/// A run in a background isolate gets a limit: a platform call that never answers fails the test instead of hanging it.
+const Duration _isolateLimit = Duration(seconds: 30);
+
 /// A background isolate: the plugin over the root isolate's messenger, the store opened as a task's.
 Future<({String? token, FluentSecretsState state, bool madeKey})> _task(RootIsolateToken root) async {
   BackgroundIsolateBinaryMessenger.ensureInitialized(root);
   bool madeKey = false;
   // A task never makes a key: hasKeys before and after tells whether one was made.
-  final bool before = await _native.invokeMethod<bool>('hasKeys') ?? false;
+  final bool before = await _hasKeys();
   final bool ok = await FluentBackgroundSync.runTask('fluent_secrets_probe', null, () => FluentSyncSetup(groups: const [], routes: const []), otherTasks: (_, _) async {
     final String? token = await FluentSecrets.read('token');
     _result = (token: token, state: await FluentSecrets.state());
     return true;
   });
-  final bool after = await _native.invokeMethod<bool>('hasKeys') ?? false;
+  final bool after = await _hasKeys();
   madeKey = !before && after;
   if (!ok) throw StateError('the task failed');
   return (token: _result!.token, state: _result!.state, madeKey: madeKey);
@@ -68,10 +76,10 @@ void main() {
     await FluentSecrets.rotateKey();
     await FluentSecrets.close();
     expect(await FluentSecrets.read('token'), 'device', reason: 'the rotated key opens the store');
-    expect(await _native.invokeMethod<bool>('hasKeys'), Platform.isAndroid, reason: 'Android: one alias left; iOS keeps no alias');
+    expect(await _hasKeys(), isTrue, reason: 'one key left: Android one alias, iOS the one Keychain item');
     await FluentSecrets.deleteStore();
     expect(File(await _storePath()).existsSync(), isFalse);
-    if (Platform.isAndroid) expect(await _native.invokeMethod<bool>('hasKeys'), isFalse, reason: 'deleteStore forgets the platform key');
+    expect(await _hasKeys(), isFalse, reason: 'deleteStore forgets the platform key');
     expect(await FluentSecrets.read('token'), isNull);
   });
 
@@ -79,7 +87,7 @@ void main() {
     expect(await FluentSecrets.open(), FluentSecretsState.ready);
     await FluentSecrets.write('token', 'from the app');
     final RootIsolateToken root = RootIsolateToken.instance!;
-    final ({String? token, FluentSecretsState state, bool madeKey}) r = await Isolate.run(() => _task(root));
+    final ({String? token, FluentSecretsState state, bool madeKey}) r = await Isolate.run(() => _task(root)).timeout(_isolateLimit);
     expect(r.state, FluentSecretsState.ready);
     expect(r.token, 'from the app');
     expect(r.madeKey, isFalse);
@@ -89,7 +97,7 @@ void main() {
   testWidgets('a background isolate before the app ever opened the store reads null and makes no key', (WidgetTester tester) async {
     await FluentSecrets.close();
     final RootIsolateToken root = RootIsolateToken.instance!;
-    final ({String? token, FluentSecretsState state, bool madeKey}) r = await Isolate.run(() => _task(root));
+    final ({String? token, FluentSecretsState state, bool madeKey}) r = await Isolate.run(() => _task(root)).timeout(_isolateLimit);
     expect(r.token, isNull);
     expect(r.state, FluentSecretsState.noKey);
     expect(r.madeKey, isFalse);

@@ -10,6 +10,10 @@ None.
 
 ## Known limits (decided, not bugs)
 
+- iOS (sqflite_darwin): a string with an embedded NUL is cut at the NUL when it is written (`'a\u0000b'` is stored
+  as `'a'`); FFI and Android keep it. `input_guarantees_test.dart` G22 fails on iOS for this.
+- iOS: `planMigrations` on a `readOnly` WAL file leaves a `-wal` file next to it (the file's bytes and mtime stay
+  unchanged); `lifecycle_audit_fixes_test.dart` DB-10 fails on iOS for this.
 - Only triggers recreated by a rebuild are checked (`brokenTrigger`); a SQLite build that compiles triggers only when
   they fire reports nothing.
 - A row whose `_fs_metadata` is unreadable and no intact row of the table showed its tags reads a `DateTime` as

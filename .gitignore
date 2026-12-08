@@ -5,6 +5,11 @@
 # the pinned Flutter SDK version (FVM)
 !.fvmrc
 
+# SQLite side files: opening a WAL fixture (test/fixtures/upgrade/*.db), even read-only, leaves them next to it
+*.db-shm
+*.db-wal
+*.db-journal
+
 # Miscellaneous
 *.class
 *.log

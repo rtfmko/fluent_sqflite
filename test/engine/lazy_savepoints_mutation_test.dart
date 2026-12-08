@@ -32,7 +32,7 @@ void main() {
 
   List<String> control() => [
     for (final String s in [...counter.statements, ...counter.batchStatements])
-      if (RegExp(r'(^|: )(SAVEPOINT|RELEASE|ROLLBACK TO)').hasMatch(s)) s,
+      if (RegExp(r'(^|: )(/\* savepoint \*/ )?(SAVEPOINT|RELEASE|ROLLBACK TO)').hasMatch(s)) s,
   ];
 
   test('calls that write nothing open no savepoint at all', () async {
@@ -84,5 +84,22 @@ void main() {
       await items.save(items.row({'id': 3, 'code': 'c'}));
     }, dbKey: db.key);
     expect((await items.findAll(orderBy: 'id')).map((r) => r['code']), ['a', 'b', 'c']);
+  });
+
+  test('savepoint rollbacks never look like the end of the transaction to sqflite (iOS rolls it all back)', () async {
+    // sqflite flags a statement whose first word is ROLLBACK as leaving the transaction; sqflite_darwin then forgets
+    // the transaction, and when the statement fails it rolls the whole transaction back (KNOWN_BUGS: ROLLBACK TO).
+    await FluentDb.transaction(() async {
+      await items.save(items.row({'id': 1, 'code': 'a'}));
+      await expectLater(items.save(items.row({'id': 2, 'code': 'a'})), throwsA(isA<FluentConstraintException>()));
+      await expectLater(FluentDb.transaction(() async {
+        await items.save(items.row({'id': 4, 'code': 'd'}));
+        throw StateError('inner');
+      }, dbKey: db.key), throwsStateError);
+      await items.save(items.row({'id': 3, 'code': 'c'}));
+    }, dbKey: db.key);
+    expect(control().where((s) => s.contains('ROLLBACK TO')), isNotEmpty, reason: 'the savepoints were rolled back');
+    expect(counter.leavingTransaction, ['COMMIT'], reason: 'only the commit ends the transaction');
+    expect((await items.findAll(orderBy: 'id')).map((r) => r['code']), ['a', 'c']);
   });
 }

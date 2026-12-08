@@ -10,6 +10,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../helpers/dqs_factory.dart';
 import '../helpers/schema_models.dart';
 
 void main() {
@@ -193,6 +194,24 @@ void main() {
       }
       await until(() => issues(FluentIssueKind.tuned).length == 3);
       expect(await indexes(), containsAll(['fluent_auto_users_id', 'fluent_auto_users_status', 'fluent_auto_users_age']));
+    });
+
+    test('an index on a name that SQLite takes for a string (iOS / Android, DQS) is dropped and reported like a failure', () async {
+      final DqsDatabaseFactory dqs = await DqsDatabaseFactory.install({'nope'});
+      try {
+        await open(FluentTuning.full);
+        FluentTuner().proposeIndex(read('nope'), users, const ['nope']);
+        await until(() => issues(FluentIssueKind.tuningReverted).isNotEmpty);
+        expect(dqs.rewritten, isNotEmpty, reason: 'the index was created on a string');
+        final FluentIssue failed = issues(FluentIssueKind.tuningReverted).single;
+        expect(failed.title, contains('could not be created'));
+        expect(failed.subject, 'nope');
+        expect('${failed.error}', contains('no such column "nope"'));
+        expect(await indexes(), isNot(contains('fluent_auto_users_nope')));
+        expect(issues(FluentIssueKind.tuned), isEmpty);
+      } finally {
+        dqs.uninstall();
+      }
     });
 
     test('an index that cannot be dropped stays, with a hint to drop it by hand', () async {

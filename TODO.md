@@ -86,11 +86,17 @@ one key-store call per isolate and no timers in a task. Plan, each step starting
       example's probe task) reads the app's token with the Keystore key in its own isolate; the same with the app's
       process killed and the screen locked (the system starts a new process for the job): `ready`, no key made; an
       update install keeps the token; an uninstall + install starts a clean store with a new key, no issue, no crash.
-- [ ] iOS: simulator only (no iPhone): the build, the device tests and a simulated BGTask launch through the Mac
-      handoff. Not checkable without an iPhone, kept as known limits: a locked Keychain before the first unlock, file
-      protection classes, a real BGTaskScheduler schedule, a restore to another phone.
-- [ ] iOS build of the plugin (Swift Package only, no podspec) and the simulator checks on a Mac: see
-      `packages/fluent_sqflite_background/doc/ios_mac_handoff.md`.
+- [x] iOS: simulator (2026-12-08, iPhone 16e, iOS 27.2; report `packages/fluent_sqflite_background/doc/ios_mac_report.md`):
+      the device tests (8/8), backup exclusion of the store directory, the Keychain item attributes (XCTest in the
+      example's `RunnerTests`), uninstall + install (clean store, Keychain key kept, no crash), a background run in a
+      headless engine (background fetch) reads the app's token and makes no key. The simulator refuses BGTask requests,
+      so a BGTaskScheduler launch was not run. Not checkable without an iPhone, kept as known limits: a locked Keychain
+      before the first unlock, file protection classes, a real BGTaskScheduler schedule / `_simulateLaunch`, a restore
+      to another phone.
+- [x] iOS build of the plugin (2026-12-08): Swift Package only, no podspec, no CocoaPods in the example; no warnings
+      from `FluentSecretsPlugin.swift`; the privacy manifest is bundled.
+- [ ] iOS on an iPhone: `_simulateLaunchForTaskWithIdentifier:@"fluent_sqflite.sync.periodic"` from Xcode (the
+      example registers it), a run with the phone locked after the first unlock, a restore to another phone.
 - [x] Docs (2026-12-08): `packages/fluent_sqflite_background/doc/secrets.md` (guide + dio / http recipes), package
       README, `doc/sync.md`, `doc/security.md`, sync skill, issue kinds and error codes, CHANGELOGs.
 - [ ] workmanager_android still applies the Kotlin Gradle Plugin (Flutter warns it will stop building): follow its

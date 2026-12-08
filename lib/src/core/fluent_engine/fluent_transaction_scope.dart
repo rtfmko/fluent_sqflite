@@ -33,6 +33,12 @@ class FluentTransactionScope {
   /// Changes to the app's models that only hold once the writes are committed (see [whenCommitted]).
   final List<void Function()> _afterCommit = [];
 
+  /// `ROLLBACK TO` [savepoint], written so sqflite does not take it for the end of the transaction: sqflite flags every
+  /// statement whose first word is ROLLBACK as leaving it, and the iOS plugin then forgets the transaction (later calls
+  /// from outside are no longer held back) and, when the statement fails, rolls the whole transaction back. A comment
+  /// before the keyword is enough (sqflite reads only the first word; SQLite skips comments).
+  static String rollbackToSql(String savepoint) => '/* savepoint */ ROLLBACK TO $savepoint';
+
   /// Runs [change] once the open transaction of [dbName] commits (dropped when it or the savepoint it was registered
   /// in rolls back); at once when no transaction is open.
   static void whenCommitted(String dbName, void Function() change) {
@@ -492,7 +498,7 @@ class _FluentLazyTxn implements Transaction {
       return;
     }
     _pending.removeWhere((p) => p.number > number); // released inner savepoints: rolled back with this one
-    await _inner.execute('ROLLBACK TO $name');
+    await _inner.execute(FluentTransactionScope.rollbackToSql(name));
     await _inner.execute('RELEASE $name');
   }
 
@@ -528,7 +534,7 @@ class _FluentLazyTxn implements Transaction {
       int exists = -1;
       for (int i = opened.length - 1; i >= 0; i--) {
         try {
-          await _inner.execute('ROLLBACK TO ${opened[i].sql.substring('SAVEPOINT '.length)}');
+          await _inner.execute(FluentTransactionScope.rollbackToSql(opened[i].sql.substring('SAVEPOINT '.length)));
           exists = i;
           break;
         } catch (_) {

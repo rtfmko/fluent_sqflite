@@ -10,6 +10,15 @@
 * Fix: an app sync run frozen longer than `leaseFor` (a worker took the claim meanwhile) went on sending after it woke;
   it now checks its claim again between calls when the claim is older than `leaseRenewEvery` (found by the isolates
   fuzz test).
+* Fix (iOS / Android): a misspelt column was no error on the system SQLite of the phone (built with `DQS=3`: a
+  double-quoted name that is no column is read as a string). `FluentFilter.eq('no_such_column', 1)` matched nothing,
+  `updateWhere` changed 0 rows and `orderBy: '"nope"'` sorted by a constant. The provider now checks such names when
+  the task runs and fails with the same `FluentQueryException` ("no such column") as on desktop; an automatic index or
+  an app index replayed after a rebuild that came out on a string is dropped and reported.
+* Fix (iOS): a nested call whose savepoint rollback failed lost the whole outer transaction (sqflite takes any
+  statement starting with `ROLLBACK` for the end of the transaction). Savepoint rollbacks are now sent so they are
+  never read that way.
+* Fix (iOS): table and column names in SQL error messages no longer carry the quote of the iOS plugin's error text.
 
 ## 2.0.0-dev.4 (pre-release for testing)
 

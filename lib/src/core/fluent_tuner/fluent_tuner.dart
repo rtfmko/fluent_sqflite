@@ -242,6 +242,20 @@ class FluentTuner with WidgetsBindingObserver {
     try {
       // Through the queue: after the writes before it, never inside a transaction.
       await provider.execute(sql, policy: ExecutionPolicy.background);
+      // The SQLite of iOS / Android (DQS=3) takes a quoted name that is no column for a string: the index is then
+      // created on a constant, without an error. Such an index is dropped and fails like on any other SQLite.
+      final List<Map<String, dynamic>> keys = await provider.rawQuery('PRAGMA index_info(${index.name.quotedIdentifier})', policy: ExecutionPolicy.background);
+      final List<String> missing = [
+        for (final Map<String, dynamic> k in keys)
+          if (((k['cid'] as int?) ?? -1) < 0) index.columns[((k['seqno'] as int?) ?? 0).clamp(0, index.columns.length - 1)],
+      ];
+      if (missing.isNotEmpty) {
+        await provider.execute('DROP INDEX IF EXISTS ${index.name.quotedIdentifier}', policy: ExecutionPolicy.background);
+        throw FluentQueryException(
+          'CREATE INDEX on "${index.table}" failed: no such column "${missing.join('", "')}"',
+          hint: 'The read shape names a column the table does not have.',
+        );
+      }
       FluentTableStatsTracker().forgetKey(index.shapeKey); // measure again with the index
       FluentLog.issue(
         FluentIssueKind.tuned,
