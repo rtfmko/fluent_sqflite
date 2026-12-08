@@ -4,7 +4,7 @@
 
 // ignore_for_file: implementation_imports
 import 'package:sqflite_common/sqflite.dart' as sqflite;
-import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
+import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteDatabaseFactory, SqfliteInvokeHandler, buildDatabaseFactory;
 
 /// Counts the SQL statements that reach SQLite while it is installed (reads and writes).
 ///
@@ -34,7 +34,10 @@ class FluentStatementCounter {
               counter.count += (arguments['operations'] as List<dynamic>).length;
             }
           }
-          return handler.invokeMethod<Object?>(method, arguments);
+          // The plugin turns its platform errors into DatabaseException only on its own calls: wrap them the same way.
+          return inner is SqfliteDatabaseFactory
+              ? inner.wrapDatabaseException(() => handler.invokeMethod<Object?>(method, arguments))
+              : handler.invokeMethod<Object?>(method, arguments);
         },
       );
       await counting.setDatabasesPath(await inner.getDatabasesPath());

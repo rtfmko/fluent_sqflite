@@ -1,3 +1,19 @@
+## 2.0.0-dev.5.1 (pre-release for testing)
+
+Fixes from the first run of the library's suite on an Android phone (Samsung S22 Ultra, Android 16, SQLite 3.44.5).
+
+* Fix (found on an Android phone): `FluentDb.clear` emptied Android's own `android_metadata` table (the locale of the
+  file); it now leaves it alone.
+* Fix (Android): a damaged database file was deleted by Android's default error handler when sqflite opened it, and
+  the app started on an empty database. `init` and `planMigrations` now check the SQLite header before opening: such a
+  file fails with `databaseCorrupt` and is left untouched (`resetOnSchemaError: true` still recreates it).
+* New error code `rowTooBig`: a row does not fit into Android's 2 MB `CursorWindow` and cannot be read there (it was
+  `sqlError` with a misleading hint).
+* New issue kind `largeValue` (warning): a saved value is over 1 MB, which Android may not be able to read back.
+* Tests on a device: `python tool/device_suite.py` wraps the library's tests into `example/integration_test/core/`;
+  run them with `--dart-define=FLUENT_TEST_PLATFORM=true` (platform sqflite and SQLite, see `doc/testing.md`). Report of
+  the first run: `doc/device_report_android.md`.
+
 ## 2.0.0-dev.5 (pre-release for testing)
 
 * New error codes for the secrets store of `fluent_sqflite_background`: `secretsKeyLost` (the key is gone: sign in

@@ -72,6 +72,10 @@ enum FluentErrorCode {
   /// SQLite rejected the statement (syntax error, unknown column, ...).
   sqlError,
 
+  /// A row is too big to read on this platform: Android reads rows through a 2 MB `CursorWindow`, so a row holding a
+  /// value near that size is stored but cannot be read back there.
+  rowTooBig,
+
   /// A relation is declared or used incorrectly.
   invalidRelation,
 

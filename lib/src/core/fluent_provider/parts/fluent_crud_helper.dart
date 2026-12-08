@@ -1267,6 +1267,16 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
         stackTrace: stackTrace,
       );
     }
+    if (text.contains('Row too big to fit into CursorWindow') || text.contains('SQLiteBlobTooBigException')) {
+      return FluentQueryException(
+        '$operation on "$tableName" failed: a row is too big to read on Android (rows are read through a 2 MB CursorWindow)',
+        code: FluentErrorCode.rowTooBig,
+        hint: 'The row was saved, but Android cannot read it back. Keep large data (images, files, big JSON) in a file and store its path, '
+            'or split it over several rows; read the other columns with a query that leaves the large column out. The save reported it as largeValue.',
+        cause: e,
+        stackTrace: stackTrace,
+      );
+    }
     if (e.isReadOnlyError() || text.contains('readonly database')) {
       return FluentQueryException(
         '$operation on "$tableName" failed: the database is read-only',

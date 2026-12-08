@@ -15,7 +15,7 @@ Every error is a `FluentException` with:
 | `FluentSchemaException` | `schemaConflict`, `migrationFailed` |
 | `FluentArgumentException` | `invalidArgument`, `invalidKey`, `unsupportedValue` |
 | `FluentConstraintException` | `uniqueViolation`, `foreignKeyViolation`, `notNullViolation`, `checkViolation` |
-| `FluentQueryException` | `sqlError`, `noSuchTable`, `readOnly`, `databaseCorrupt` (a damaged file found after the start) |
+| `FluentQueryException` | `sqlError`, `noSuchTable`, `readOnly`, `databaseCorrupt` (a damaged file found after the start), `rowTooBig` (a row over Android's 2 MB `CursorWindow`) |
 | `FluentRelationException` | `invalidRelation` |
 | `FluentSyncException` | `syncFailed`, `apiError` (`statusCode`), `syncNotSupported` |
 | `FluentCancelledException` | `engineClosed`, `syncCancelled` |
@@ -25,7 +25,7 @@ Every error is a `FluentException` with:
 
 A call that names a database (`dbKey:`) that is not open fails with `databaseNotOpen`; the hint lists the open ones. `providerNotFound` is only for a model or table without a provider in an open database.
 
-SQLite reporting the file as damaged ("file is not a database", `SQLITE_NOTADB` / `SQLITE_CORRUPT`) fails `init` with `databaseCorrupt`; the library never deletes the file. Restore a backup, or start empty on purpose:
+SQLite reporting the file as damaged ("file is not a database", `SQLITE_NOTADB` / `SQLITE_CORRUPT`) fails `init` with `databaseCorrupt`; the library never deletes the file (`init` checks the SQLite header before opening it, so Android's own error handler, which deletes a damaged file, never gets it). Restore a backup, or start empty on purpose:
 
 ```dart
 try {
@@ -44,6 +44,10 @@ try {
   if (e.code == FluentErrorCode.uniqueViolation) showError('This e-mail is already taken');
 }
 ```
+
+On Android a row is read through a 2 MB `CursorWindow`: a row holding a larger value is saved but cannot be read back
+there (`rowTooBig`). A save of a value over 1 MB reports the `largeValue` warning; keep images, files and big JSON in
+files and store their path.
 
 Errors always arrive through the returned `Future` / `Stream` (never thrown synchronously). The full list of codes
 with fixes is in [doc/ai/error-codes.md](ai/error-codes.md).

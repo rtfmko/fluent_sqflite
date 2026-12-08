@@ -45,6 +45,19 @@ void main() {
 }
 ```
 
+## On a phone or emulator
+
+The same tests can run on a device with the platform's sqflite and SQLite (Android's SQLite differs from the desktop
+one: other version, no FTS5, double-quoted names that are not columns read as text, rows over ~2 MB not readable).
+Put them under `integration_test/` of an app and build with `FLUENT_TEST_PLATFORM`:
+
+```bash
+flutter test integration_test/my_db_test.dart -d <device> --dart-define=FLUENT_TEST_PLATFORM=true
+```
+
+`setUpFluentTests()` then keeps the plugin's database factory (no FFI) and puts the temporary databases under the
+app's databases path. The library's own suite runs this way through `tool/device_suite.py` (`example/integration_test/core`).
+
 ## FluentTestDb
 
 * `FluentTestDb({name, persistent, failOnWarnings})`; `open(providers, config:, fluentConfig:, ...)` takes the options

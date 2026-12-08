@@ -5,7 +5,7 @@
 // ignore_for_file: avoid_redundant_argument_values
 
 import 'dart:async';
-import 'dart:io' show Directory;
+import 'dart:io' show Directory, File, FileSystemException, RandomAccessFile;
 
 import 'package:path/path.dart' show join;
 import 'package:sqflite/sqflite.dart';

@@ -27,6 +27,7 @@ call. This table is the general meaning of each code. Errors always arrive throu
 | `readOnly` | `FluentQueryException` | a write on a read-only database | `FluentGroup(readOnly: true)`; a `PRAGMA x = y` through `rawQuery` | open a writable group; use `execute` for statements that change data |
 | `noSuchTable` | `FluentQueryException` | the table does not exist | a typo in raw SQL; a provider not registered | check the SQL; register the provider |
 | `sqlError` | `FluentQueryException` | SQLite rejected the statement | a syntax error or unknown column in a raw filter / `rawQuery` | fix the SQL (the SQLite message is the `cause`) |
+| `rowTooBig` | `FluentQueryException` | the row does not fit into Android's 2 MB `CursorWindow`, so it cannot be read there | a large text or blob (an image, a file, a big JSON) saved in a column | keep large data in files and store the path; split it over rows; `largeValue` warns at save time |
 | `invalidRelation` | `FluentRelationException` | a relation is declared or used incorrectly | wrong generic types; unknown relation name in `attach` | declare `FluentRelation<Owner, Target>`; use a declared name |
 | `syncNotSupported` | `FluentSyncException` | the provider does not sync | `syncWithServer` on a provider without `FluentSyncable` | add `with FluentSyncable<T>` |
 | `apiError` | `FluentSyncException` | the API answered with an error status (`statusCode`) | 401 / 500 from `fetch` of `watchRemote` | the `failed` event carries it; `clearCacheOn: {401}` also removes the cached rows |

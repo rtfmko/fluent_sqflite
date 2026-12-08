@@ -1575,9 +1575,11 @@ class FluentEngine {
   /// Empties every user table and the sync bookkeeping through [txn] (see [_clearDatabase]).
   Future<void> _emptyTables(DatabaseExecutor txn, String dbName) async {
       {
-        // `_` is a wildcard in LIKE: escape it, or user tables like "myfluent_items" would be skipped.
+        // `_` is a wildcard in LIKE: escape it, or user tables like "myfluent_items" would be skipped. Android's own
+        // table (the locale of the file) belongs to the platform, not to the app's data.
         final List<Map<String, dynamic>> tables = await txn.rawQuery(
-          r"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_\_fluent\_%' ESCAPE '\'",
+          r"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_\_fluent\_%' ESCAPE '\' "
+          "AND name <> 'android_metadata'",
         );
 
         // Tables are emptied in passes: a parent whose children still exist under an ON DELETE RESTRICT rule waits

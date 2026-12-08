@@ -319,7 +319,8 @@ void main() {
         } else {
           expect(norm(got), norm(want), reason: 'G22: ${e.key} must come back unchanged');
         }
-        expectCleanIssues();
+        // Over 1 MB: saved and read here, reported because Android cannot read a row that big (CursorWindow).
+        expectCleanIssues(allowed: {if (e.key.endsWith(' MB string') || e.key.endsWith(' MB blob')) FluentIssueKind.largeValue});
         await expectIntegrity(items.db);
       });
     }

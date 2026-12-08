@@ -1,6 +1,6 @@
 name: fluent_sqflite_background
 description: "Background sync and an encrypted secrets store for fluent_sqflite: FluentDb.runSync in WorkManager (Android) and BGTaskScheduler (iOS) tasks, tokens shared by the app and its tasks."
-version: 2.0.0-dev.5
+version: 2.0.0-dev.5.1
 homepage: https://github.com/rtfmko/fluent_sqflite
 # Until fluent_sqflite 2.0.0 is on pub.dev: then remove this line and depend on fluent_sqflite: 2.0.0.
 publish_to: none

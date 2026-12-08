@@ -208,7 +208,9 @@ void main() {
     await expectAllSame('after the commit');
 
     await expectIntegrity(p.db, reason: 'stress big table');
-    expect(db.warnings, isEmpty, reason: 'no warnings: ${db.warnings.map((i) => i.title).join('; ')}');
+    // Values over 1 MB are reported (Android cannot read rows that big); nothing else.
+    final List<FluentIssue> warnings = [for (final FluentIssue i in db.warnings) if (i.kind != FluentIssueKind.largeValue) i];
+    expect(warnings, isEmpty, reason: 'no warnings: ${warnings.map((i) => i.title).join('; ')}');
     await db.close();
     report.save();
   });

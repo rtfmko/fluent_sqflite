@@ -102,7 +102,7 @@ between pages and with a cursor kept as text. *Tested by:* the paging fuzz.
 
 **G17. Formats are deliberate.** Generated DDL, stored forms (`_fs_metadata`, dates, stamps, enums), cursor text and
 migration plans match golden files; a change is a reviewed golden update plus a CHANGELOG line. *Tested by:* golden
-files (`test/golden`). *Limit:* the FTS4 path is untested (the SQLite of the tests has no FTS4).
+files (`test/golden`). *Limit:* the FTS4 path runs only on a device (the desktop SQLite of the tests has no FTS4; checked on Android).
 
 **G30. Isolation.** A call on one table or database never changes another, except through declared relations and their
 cascades; the same table names in several databases never mix. *Tested by:* identical calls on two databases at once,
@@ -199,7 +199,7 @@ every issue of every scenario test.
 
 * `-0.0` is stored as `0.0` (SQLite normalizes it).
 * A soft-delete stamp is `max(now, last + 1)`: after the clock goes back, a stamp can be later than now.
-* The FTS4 path is untested (no FTS4 in the SQLite of the tests).
+* The FTS4 path is not in the desktop suite (no FTS4 in its SQLite); the device run covers it (Android has FTS4, no FTS5).
 * Rows a new constraint rejects live in a quarantine table; until the parent row is moved back its children are
   reported as `danglingReferences` (the exception to G19).
 * The limits of `KNOWN_BUGS.md` ("Known limits") apply: a new non-empty list in a rebuilt model (G3), unreadable

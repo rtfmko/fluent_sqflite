@@ -273,6 +273,10 @@ enum FluentIssueKind {
   /// go back, which reads back one hour earlier); the rest was saved.
   precisionLost(FluentIssueType.warning),
 
+  /// A saved value is over 1 MB (`FluentSqlSanitizer.largeValueBytes`): Android reads rows through a 2 MB
+  /// `CursorWindow`, so a row this big is stored but may not be readable on Android. Reported once per column.
+  largeValue(FluentIssueType.warning),
+
   /// A column of a full-text index was skipped, or the table cannot have one.
   fullTextSkipped(FluentIssueType.warning),
 

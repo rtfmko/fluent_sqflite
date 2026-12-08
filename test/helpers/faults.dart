@@ -79,10 +79,11 @@ class SqlCall {
 }
 
 class _Rule {
-  _Rule(this.where, this.kind, {this.skip = 0, this.times, this.random, this.probability = 1});
+  _Rule(this.where, this.kind, {this.skip = 0, this.times, this.random, this.probability = 1, this.message});
 
   final bool Function(SqlCall call) where;
   final FaultKind kind;
+  final String? message;
   int skip;
   int? times;
   final Random? random;
@@ -181,7 +182,7 @@ class FaultyDatabaseFactory {
     for (final _Rule r in _rules) {
       if (r.fires(call)) {
         injected.add(call);
-        throw SqfliteDatabaseException('SqliteException(${r.kind.code}): ${r.kind.text} (injected)', null, resultCode: r.kind.code);
+        throw SqfliteDatabaseException(r.message ?? 'SqliteException(${r.kind.code}): ${r.kind.text} (injected)', null, resultCode: r.kind.code);
       }
     }
   }
@@ -193,9 +194,13 @@ class FaultyDatabaseFactory {
   void failNth(int n, {bool Function(SqlCall call)? where, FaultKind kind = FaultKind.ioError, bool includeRecovery = false}) =>
       _rules.add(_Rule(_guard(where, includeRecovery), kind, skip: n, times: 1));
 
-  /// Fails the calls matching [where] ([times] of them, or all).
-  void failWhere(bool Function(SqlCall call) where, {int? times, FaultKind kind = FaultKind.ioError, bool includeRecovery = false}) =>
-      _rules.add(_Rule(_guard(where, includeRecovery), kind, times: times));
+  /// Fails the calls matching [where] ([times] of them, or all). [message] replaces the SQLite text (a platform's own
+  /// error, e.g. [androidRowTooBig]).
+  void failWhere(bool Function(SqlCall call) where, {int? times, FaultKind kind = FaultKind.ioError, bool includeRecovery = false, String? message}) =>
+      _rules.add(_Rule(_guard(where, includeRecovery), kind, times: times, message: message));
+
+  /// sqflite's message on Android when a row read does not fit into the 2 MB `CursorWindow` (`SQLiteBlobTooBigException`).
+  static const String androidRowTooBig = 'Row too big to fit into CursorWindow requiredPos=0, totalRows=1';
 
   /// Fails calls matching [where] (default: any) at random with [probability], seeded.
   void failRandomly(int seed, double probability, {bool Function(SqlCall call)? where, FaultKind kind = FaultKind.ioError, bool includeRecovery = false}) =>

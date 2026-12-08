@@ -1,0 +1,33 @@
+name: fluent_sqflite_example
+description: "fluent_sqflite demo: a REST → cache → list app with paging, and the on-device benchmark."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  fluent_sqflite:
+    path: ../
+  fluent_sqflite_benchmark:
+    path: ../packages/fluent_sqflite_benchmark
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # The library's own tests on a device (integration_test/core, tool/device_suite.py).
+  integration_test:
+    sdk: flutter
+  fluent_sqflite_test:
+    path: ../packages/fluent_sqflite_test
+  sqflite: ^2.4.6
+  sqflite_common: ^2.5.6
+  sqflite_common_ffi: ^2.4.7
+  path: ^1.9.0
+  collection: ^1.19.0
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

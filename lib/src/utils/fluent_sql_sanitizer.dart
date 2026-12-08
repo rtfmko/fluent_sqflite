@@ -47,7 +47,15 @@ mixin FluentSqlSanitizer {
   /// - text with a lone UTF-16 surrogate (UTF-8 would replace it with U+FFFD).
   /// Cheap: only text is looked at, the numeric rule only for numeric columns.
   static void checkStored(Object? stored, FluentDbDataType? type, {String? tableName, required String key}) {
+    if (stored is Uint8List) {
+      if (stored.length > largeValueBytes) _reportLarge(stored.length, tableName, key);
+      return;
+    }
     if (stored is! String) return;
+    if (stored.length * 3 > largeValueBytes) {
+      final int bytes = _utf8Length(stored);
+      if (bytes > largeValueBytes) _reportLarge(bytes, tableName, key);
+    }
     if (_hasLoneSurrogate(stored)) {
       throw _unsupported(key, stored, 'the text contains a lone UTF-16 surrogate, which UTF-8 storage would silently replace with U+FFFD${tableName == null ? '' : ' (table "$tableName")'}',
         'Remove or replace the broken character before saving or store the value as a Uint8List / with a FluentConverter that encodes it.',
@@ -59,6 +67,43 @@ mixin FluentSqlSanitizer {
     if (fits) return;
     throw _unsupported(key, stored, 'a text value cannot be stored in the ${type == FluentDbDataType.integer ? 'INTEGER' : 'REAL'} column without SQLite changing it (not a number, or an integer beyond 64 bits)${tableName == null ? '' : ' (table "$tableName")'}',
       'Save a number, or declare the column as TEXT (or a BigInt / FluentConverter column with a TEXT type) when it holds text or integers beyond 64 bits.',
+    );
+  }
+
+  /// The stored size (bytes) above which a saved value is reported ([FluentIssueKind.largeValue]): Android reads rows
+  /// through a 2 MB `CursorWindow`, and a row with a value this big comes close to it.
+  static const int largeValueBytes = 1024 * 1024;
+
+  /// The UTF-8 size of [text] without encoding it (only called for long text).
+  static int _utf8Length(String text) {
+    int bytes = 0;
+    final int n = text.length;
+    for (int i = 0; i < n; i++) {
+      final int c = text.codeUnitAt(i);
+      if (c < 0x80) {
+        bytes++;
+      } else if (c < 0x800) {
+        bytes += 2;
+      } else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && (text.codeUnitAt(i + 1) & 0xFC00) == 0xDC00) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  /// Reports once per column that a value of [bytes] was saved: readable here, maybe not on Android.
+  static void _reportLarge(int bytes, String? tableName, String key) {
+    FluentLog.issue(
+      FluentIssueKind.largeValue,
+      'A value of "$key"${tableName == null ? '' : ' in "$tableName"'} is ${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB: '
+      'Android reads rows through a 2 MB CursorWindow, so a row this big is saved but may not be readable on Android.',
+      table: tableName,
+      subject: key,
+      tag: 'FluentSqlSanitizer',
+      hint: 'Keep large data (images, files, big JSON) in a file and store its path in the column, or split it over several rows.',
     );
   }
 

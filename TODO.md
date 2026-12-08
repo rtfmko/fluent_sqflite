@@ -317,10 +317,15 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
 ## Device checks
 
 - [ ] Run `FluentBenchmark.run()` / `runScenarios` on a real Android and iOS device; tune the defaults
-      (`readConnections`, slicing and isolate thresholds).
+      (`readConnections`, slicing and isolate thresholds). Android done (2026-12-08, S22 Ultra, profile:
+      `example/integration_test/benchmark_test.dart`, results in `doc/device_report_android.md`); iOS left.
 - [ ] Measure on a real device whether the analyzer thresholds give false positives.
 - [ ] Measure the tuner levers on real devices (gain of auto indexes, memory restore, refresh-rate budget).
-- [ ] FTS4 path: the FFI SQLite of the tests has no FTS4 — check on an Android device.
+- [x] FTS4 path (2026-12-08): the library's suite on an Android phone (`tool/device_suite.py`); full-text works on
+      FTS4 (no FTS5 on Android).
+- [ ] The library's suite on a device: the Android findings are fixed (damaged files: header check before open; rows
+      over 2 MB: `rowTooBig` / `largeValue`; missing columns read as text: `_checkNames`, on the Mac); run it again on
+      Android and iOS.
 
 ## Features (later releases)
 

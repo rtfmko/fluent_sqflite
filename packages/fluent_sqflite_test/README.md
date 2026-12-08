@@ -37,5 +37,7 @@ void main() {
 * `db.clock` — `advance` / `set` the time the library sees (expiry, trash retention, timestamps, sync).
 * `db.settle()` — wait for `watch` streams instead of `Future.delayed`.
 * `db.issues`, `db.warnings`, `failOnWarnings: true` — check what the library reported.
+* On a phone or emulator (`integration_test`, the platform's SQLite instead of FFI): build with
+  `--dart-define=FLUENT_TEST_PLATFORM=true`.
 
 The guide: [Testing](../../doc/testing.md).

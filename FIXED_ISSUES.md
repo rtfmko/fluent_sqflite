@@ -4,6 +4,27 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## Device run (2026-12-08, Samsung S22 Ultra, Android 16, SQLite 3.44.5, in 2.0.0-dev.5.1)
+
+1. **`FluentDb.clear` emptied `android_metadata`.** The list of tables to empty skipped `sqlite_*` and `__fluent_*`
+   only, so Android's own table (the locale of the file) lost its row. Fixed: it is skipped too. Test:
+   `test/db/fluent_db_statics_test.dart` "the platform table android_metadata keeps its row".
+2. **The benchmark's `FluentStatementCounter` bypassed the plugin's error wrapping** (as the test helpers did, iOS
+   item 4 below): on a device a SQL error reached the library as a raw `PlatformException`. It now calls the inner
+   factory's `wrapDatabaseException`.
+3. **Android deleted a damaged database file before the library saw it.** sqflite opens read-write files with
+   Android's default `DatabaseErrorHandler`, which deletes a file SQLite reports corrupt: `init` started on a new empty
+   file, no `databaseCorrupt`, the user's data gone. `init` and `planMigrations` now check the SQLite header before the
+   file is opened (`_refuseDamagedFile`): a non-empty file that does not start with `SQLite format 3` fails with
+   `databaseCorrupt` and stays untouched; `resetOnSchemaError: true` still recreates it (`databaseRecreated`).
+   Corruption found later by a statement still goes to Android's handler (only sqflite can change that). Tests:
+   `test/db/fluent_db_lifecycle_edges_test.dart` "on a platform that deletes damaged files (Android)", through
+   `test/helpers/android_factory.dart` (deletes damaged files like Android).
+4. **A row over ~2 MB was saved but could not be read back on Android, with the hint "check the SQL".** Android
+   reads rows through a 2 MB `CursorWindow`. The read error is now `FluentErrorCode.rowTooBig` with a hint (keep large
+   data in files, store the path), and a save of a value over 1 MB reports `largeValue` (once per column) before the
+   data becomes unreadable. Test: `test/provider/crud/large_values_test.dart`.
+
 ## iOS checks on a Mac (2026-12-08, in 2.0.0-dev.5)
 
 1. **HIGH, iOS: the periodic background sync never synced.** workmanager_apple 0.9 hands a BGAppRefresh run to Dart

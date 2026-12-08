@@ -1,3 +1,9 @@
+## 2.0.0-dev.5.1
+
+* Example: `integration_test/sync_chain_test.dart` checks the whole sync chain on a device (a mirrored table, order
+  status events with Idempotency-Key, retries, a token change, a real WorkManager run) against
+  `tool/sync_server.dart`, a small local server (`adb reverse tcp:8787 tcp:8787`). 5/5 pass on an Android phone.
+
 ## 2.0.0-dev.5 (pre-release for testing)
 
 ### Fixes (iOS checks on a Mac, 2026-12-08)

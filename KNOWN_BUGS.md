@@ -6,14 +6,17 @@ When a bug here is fixed, add a regression test and move the item to
 
 ## Open
 
-None.
+(none)
 
 ## Known limits (decided, not bugs)
 
 - iOS (sqflite_darwin): a string with an embedded NUL is cut at the NUL when it is written (`'a\u0000b'` is stored
   as `'a'`); FFI and Android keep it. `input_guarantees_test.dart` G22 fails on iOS for this.
-- iOS: `planMigrations` on a `readOnly` WAL file leaves a `-wal` file next to it (the file's bytes and mtime stay
-  unchanged); `lifecycle_audit_fixes_test.dart` DB-10 fails on iOS for this.
+- Android: a row over ~2 MB cannot be read back (rows are read through a 2 MB `CursorWindow`); the read fails with
+  `rowTooBig`, the save reports `largeValue`. `input_guarantees_test.dart` G22 "a 10 MB string" / "a 5 MB blob"
+  fail on Android for this.
+- iOS / Android: `planMigrations` on a `readOnly` file leaves a `-wal` (iOS) or `-journal` (Android) file next to it
+  (the file's bytes and mtime stay unchanged); `lifecycle_audit_fixes_test.dart` DB-10 fails on devices for this.
 - Only triggers recreated by a rebuild are checked (`brokenTrigger`); a SQLite build that compiles triggers only when
   they fire reports nothing.
 - A row whose `_fs_metadata` is unreadable and no intact row of the table showed its tags reads a `DateTime` as
@@ -41,7 +44,8 @@ None.
 - `countRelated(item, 'unknown')` returns 0 with a warning (fall back and report).
 - Defensive branches left uncovered on purpose (engine pause double completion, the tuner's `_giveUp`, bookkeeping
   after a failed write): safety nets against hangs.
-- The FTS4 path is not tested: the FFI SQLite of the tests has no FTS4 (device check in `TODO.md`).
+- The FTS4 path is not in the desktop suite (its FFI SQLite has no FTS4); the device run (`tool/device_suite.py`)
+  covers it: on Android the full-text tests pass on FTS4, without ranking (documented).
 - Event routes see the rows the library writes and deletes; children removed by SQLite's own `ON DELETE CASCADE` are
   not entries (their owner's deletion is). Writes made before `FluentDb.autoSync` / `runSync` registered the routes
   are not captured: open the databases through `autoSync`.

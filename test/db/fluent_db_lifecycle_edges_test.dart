@@ -9,6 +9,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../helpers/android_factory.dart';
 import '../helpers/relation_models.dart';
 import '../helpers/schema_models.dart';
 import '_helpers.dart';
@@ -135,6 +136,67 @@ void main() {
       expect(TableHelper.isCorrupt('UNIQUE constraint failed: gadgets.name'), isFalse);
       expect(TableHelper.isCorrupt('disk I/O error (code 10)'), isFalse);
       expect(TableHelper.isCorrupt(null), isFalse);
+    });
+
+    group('on a platform that deletes damaged files (Android)', () {
+      late AndroidLikeDatabaseFactory android;
+      setUp(() async => android = await AndroidLikeDatabaseFactory.install());
+      tearDown(() => android.uninstall());
+
+      Future<(String, List<int>)> damaged(String name) async {
+        final String path = await fileOf(name);
+        final List<int> bytes = List<int>.generate(4096, (i) => (i * 7) % 251);
+        await File(path).writeAsBytes(bytes);
+        return (path, bytes);
+      }
+
+      test('init fails typed before the platform opens the file, and the file stays as it was', () async {
+        final (String path, List<int> bytes) = await damaged('android_damaged');
+        await expectLater(
+          FluentDb.init([FluentGroup(dbKey: FluentDbKey('android_damaged'), providerList: [GadgetProvider()])]),
+          throwsA(isA<FluentConfigException>().having((e) => e.code, 'code', FluentErrorCode.databaseCorrupt).having((e) => e.cause, 'cause', isNotNull)),
+        );
+        expect(android.deleted, isEmpty, reason: 'the platform never saw the file');
+        expect(await File(path).readAsBytes(), bytes);
+        expect(FluentDb.isOpen(), isFalse);
+      });
+
+      test('a file shorter than the header is damaged too; an empty file is a new database', () async {
+        final String short = await fileOf('android_short');
+        await File(short).writeAsBytes([1, 2, 3]);
+        await expectLater(
+          FluentDb.init([FluentGroup(dbKey: FluentDbKey('android_short'), providerList: [GadgetProvider()])]),
+          throwsA(isA<FluentConfigException>().having((e) => e.code, 'code', FluentErrorCode.databaseCorrupt)),
+        );
+        expect(await File(short).readAsBytes(), [1, 2, 3]);
+        final String empty = await fileOf('android_empty');
+        await File(empty).writeAsBytes(const []);
+        await FluentDb.init([FluentGroup(dbKey: FluentDbKey('android_empty'), providerList: [GadgetProvider()])]);
+        expect(FluentDb.isOpen(), isTrue);
+      });
+
+      test('resetOnSchemaError still recreates it, reported', () async {
+        await damaged('android_reset');
+        await FluentDb.init([FluentGroup(dbKey: FluentDbKey('android_reset'), providerList: [GadgetProvider()], resetOnSchemaError: true)]);
+        await Future<void>.delayed(Duration.zero);
+        expect(FluentDb.isOpen(), isTrue);
+        expect(ofKind(FluentIssueKind.databaseRecreated), hasLength(1));
+      });
+
+      test('planMigrations and a background worker leave the damaged file alone', () async {
+        final (String path, List<int> bytes) = await damaged('android_plan');
+        final List<FluentGroup> groups = [FluentGroup(dbKey: FluentDbKey('android_plan'), providerList: [GadgetProvider()], resetOnSchemaError: true)];
+        await expectLater(FluentDb.planMigrations(groups), throwsA(isA<FluentException>()));
+        expect(await File(path).readAsBytes(), bytes);
+        FluentLifecycleHooks.workerMode = true;
+        try {
+          await expectLater(FluentDb.init(groups), throwsA(isA<FluentConfigException>().having((e) => e.code, 'code', FluentErrorCode.databaseCorrupt)));
+        } finally {
+          FluentLifecycleHooks.workerMode = false;
+        }
+        expect(android.deleted, isEmpty);
+        expect(await File(path).readAsBytes(), bytes);
+      });
     });
 
     test('resetOnSchemaError recreates a damaged file and reports the automatic change', () async {

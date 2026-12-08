@@ -559,6 +559,23 @@ void main() {
       );
     });
 
+    test('the platform table android_metadata keeps its row (Android stores the locale there), also inside a transaction', () async {
+      final g = GadgetProvider();
+      await open([g]);
+      // What Android's SQLiteDatabase creates in every file it opens (found by the device run); on a phone it is there.
+      await g.db.execute('CREATE TABLE IF NOT EXISTS android_metadata (locale TEXT)');
+      if ((await g.db.query('android_metadata')).isEmpty) await g.db.insert('android_metadata', {'locale': 'en_US'});
+      final List<Map<String, Object?>> locale = await g.db.query('android_metadata');
+      await seed();
+      await FluentDb.clear();
+      expect(await g.db.query('android_metadata'), locale);
+      expect(await FluentDb.count<Gadget>(), 0);
+      await seed();
+      await FluentDb.transaction(() => FluentDb.clear());
+      expect(await g.db.query('android_metadata'), locale);
+      expect(await FluentDb.count<Gadget>(), 0);
+    });
+
     test('a database whose connection was closed behind the library is reported, not claimed cleared', () async {
       final g = GadgetProvider();
       await open([g]);
