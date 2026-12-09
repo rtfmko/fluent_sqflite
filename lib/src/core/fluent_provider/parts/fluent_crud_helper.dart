@@ -1358,10 +1358,13 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// The error of a statement naming [column], which the table does not have (from SQLite, or found by `_checkNames`
-  /// where SQLite would read the name as a string).
-  FluentQueryException _noSuchColumn(String operation, String column, {Object? cause, StackTrace? stackTrace}) => FluentQueryException(
+  /// where SQLite would read the name as a string). [stale]: the model declares the column, the table lost it.
+  FluentQueryException _noSuchColumn(String operation, String column, {Object? cause, StackTrace? stackTrace, bool stale = false}) => FluentQueryException(
     '$operation on "$tableName" failed: no such column "$column"',
-    hint: 'Use column names of the table (see the model\'s buildJson); a FluentFilter on a typo\'d field fails the same way.',
+    hint: stale
+        ? 'The model declares "$column", but the table no longer has it (dropped outside the library, or an older database file). '
+              'Restart the database (FluentDb.restart) so the schema sync adds it back, or remove the field from the model.'
+        : 'Use column names of the table (see the model\'s buildJson); a FluentFilter on a typo\'d field fails the same way.',
     cause: cause,
     stackTrace: stackTrace,
   );

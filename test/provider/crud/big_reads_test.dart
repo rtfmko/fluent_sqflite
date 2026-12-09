@@ -10,6 +10,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/android_factory.dart';
+import '../../helpers/platform.dart';
 
 class Doc extends FluentStorable {
   Doc({this.id, this.body = '', this.kind = 'a'});
@@ -152,6 +153,7 @@ void main() {
   test('an empty table is sampled once, not before every read', () async {
     android.reads.clear();
     expect(await docs.findAll(), isEmpty);
+    expect(await docs.find(where: FluentFilter.eq('kind', 'a')), isEmpty); // the first filter reads the table's columns once
     final int first = android.reads.length;
     android.reads.clear();
     expect(await docs.findAll(), isEmpty);
@@ -195,11 +197,19 @@ void main() {
     expect(android.reads, hasLength(1));
   });
 
-  test('on the desktop (no platform channel) reads are not paged', () async {
+  test('on the desktop (no platform channel) reads are not paged', skip: desktopOnly('phones page reads by default'), () async {
     FluentProviderInternals.pagedReads = null;
     await fill(20, 100);
     android.cursorPages.clear();
     expect(await docs.findAll(), hasLength(20));
     expect(android.cursorPages, isEmpty);
+  });
+
+  test('on a phone reads are paged by default', skip: phoneOnly('the desktop does not page reads'), () async {
+    FluentProviderInternals.pagedReads = null;
+    await fill(20, 100);
+    android.cursorPages.clear();
+    expect(await docs.findAll(), hasLength(20));
+    expect(android.cursorPages, isNotEmpty);
   });
 }

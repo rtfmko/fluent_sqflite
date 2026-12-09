@@ -458,9 +458,12 @@ void main() {
       final v1 = DynamicProvider('t', cols(base));
       await db.open([v1]);
 
-      await db.restart([DynamicProvider.spec('t', TableSpec(columns: cols(base), migrations: [FluentDbMigration(id: 's1', rawSql: const ['SELECT 1'], onMigrate: (_) async => log.add('first'))]))]);
-      await db.restart([DynamicProvider.spec('t', TableSpec(columns: cols(base), migrations: [FluentDbMigration(id: 's1', rawSql: const ['SELECT 2'], onMigrate: (_) async => log.add('edited'))]))]);
+      // Statements that write: Android's execSQL refuses a SELECT ("Queries can be performed using ... rawQuery").
+      await db.restart([DynamicProvider.spec('t', TableSpec(columns: cols(base), migrations: [FluentDbMigration(id: 's1', rawSql: const ['CREATE TABLE "s1_first" (x)'], onMigrate: (_) async => log.add('first'))]))]);
+      final DynamicProvider edited = DynamicProvider.spec('t', TableSpec(columns: cols(base), migrations: [FluentDbMigration(id: 's1', rawSql: const ['CREATE TABLE "s1_edited" (x)'], onMigrate: (_) async => log.add('edited'))]));
+      await db.restart([edited]);
       expect(log, ['first']);
+      expect((await edited.db.rawQuery("SELECT name FROM sqlite_master WHERE name LIKE 's1_%' ORDER BY name")).map((r) => r['name']), ['s1_first']);
     });
   });
 

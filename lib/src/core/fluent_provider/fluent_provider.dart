@@ -259,14 +259,14 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// A lookup set for quick validation of existing table columns.
   Set<String>? _cachedTableColumns;
 
-  /// Quoted names (lower case) outside the model's columns that a table or view of the database has (see `_checkNames`).
+  /// Quoted names (lower case) outside the table's columns that a table or view of the database has (see `_checkNames`).
   final Set<String> _namesFound = {};
 
-  /// The model's columns in lower case, and the column set they were made from (see `_checkNames`).
-  Set<String>? _lowerColumns;
-  Set<String>? _lowerColumnsOf;
+  /// The columns the table really has, in lower case (read by `_checkNames`; `null` until read, forgotten by
+  /// [refreshSchema]). Never the model's columns: the table may have lost one the model still declares.
+  Set<String>? _tableColumnsLower;
 
-  /// `where` / `orderBy` texts whose names all passed `_checkNames` (bounded; emptied when the columns change).
+  /// `where` / `orderBy` texts whose names all passed `_checkNames` (bounded; emptied by [refreshSchema]).
   final Set<String> _clausesChecked = {};
 
   /// The primary identity column for this table (the first key column for composite keys).
@@ -451,6 +451,10 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
   /// Whether reads that may return many rows are fetched through a cursor in pages (`_FluentPagedReads`); `null`
   /// (default): on Android and iOS, where sqflite sends a query result as one platform-channel message. Tests set it.
   static bool? pagedReads;
+
+  /// Forgets the last soft-delete stamp of the process (tests: a test that moved the clock far ahead would otherwise
+  /// stamp the deletes of later tests in that future, see `_softDeleteStamp`).
+  static void forgetSoftDeleteStamp() => _lastSoftDeleteStamp = 0;
 
   /// Whether reads are paged now (see [pagedReads]).
   static bool get pagedReadsOn => pagedReads ?? (Platform.isAndroid || Platform.isIOS);

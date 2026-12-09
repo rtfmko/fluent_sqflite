@@ -4,6 +4,55 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## iOS simulator run, library bugs (2026-12-09)
+
+From `doc/ios_simulator_report.md` (iOS 27.2, SQLite 3.54.0 with `DQS=3`). Each fix has a test that fails without it.
+
+1. **A column the table lost while the model still declares it was read as a string on `DQS=3` (iOS, Android).**
+   `count(where: isNull('qty'))` returned 0 and `find(where: eq('qty', 2))` returned `[]`, no error, after the column
+   was dropped outside the library. `_checkNames` skipped every name of the model's columns. It now decides by the
+   table's real columns (`PRAGMA table_info`, read once per provider and again after `refreshSchema`); a model
+   column the table lacks is refused even when another table has that name, with a hint that names the cause, and a
+   column that comes back is accepted again. Cost: one `PRAGMA table_info` at the first quoted clause of a provider.
+   Tests: `test/provider/crud/unknown_names_dropped_test.dart` (6 tests: count, find, orderBy / updateWhere /
+   deleteWhere, another table with the name, inside a transaction, the column coming back) and the cost test of
+   `unknown_names_test.dart`.
+2. **An empty `EXPLAIN QUERY PLAN` result gave no index hint and no log on iOS.** iOS answers an `EXPLAIN` with too
+   few arguments with no rows instead of an error. An empty plan is now "plan not available": the debug line and the
+   fallback hint (the unindexed filtered columns), as on an error. Test: `test/analyzer/analyzer_detectors_test.dart`
+   "an empty plan counts as no plan".
+3. **`-wal` / `-shm` after `FluentDb.close()` on iOS**: investigated, no connection stays open (a leaked read
+   connection fails the new DB-10 test on the desktop); moved to "Known limits" in `KNOWN_BUGS.md`.
+
+Test suite on the device (not library bugs). Order-dependent tests, reproduced on the desktop by running all files of
+an area in one process as the device suite does:
+
+- G9 (`crud_guarantees_test.dart`) and the trash-retention scope test (`settings_test.dart`): the soft-delete stamp
+  is `max(now, last + 1)` per process; a test file that moved the clock far ahead left `last` in the future, so later
+  deletes were stamped there and nothing was old enough to purge. `FluentDbInternals.reset()` (every test database
+  open) now forgets the stamp.
+- `engine_stats_mutation_test.dart` "report no wait": the engine counters belong to the process;
+  `FluentEngine().resetCounters()` (test only) sets them back first.
+- `reactivity_test.dart` query costs: slower shapes of other files pushed the shape out of the five slowest; the
+  test drops the costs of other databases first.
+
+Test suite on Android (Samsung SM-S908B, Android 16; SQLite without FTS5), not library bugs:
+
+- `error_detection_dev34_audit_fixes_test.dart` "a real damaged file": a read-write open on Android goes through its
+  default error handler, which deletes the damaged file; the test opens read-only (sqflite keeps the file then) and
+  checks the file is still there.
+- Same file, "a real lock held by another connection": the second connection was opened before the table existed;
+  on Android such a connection answers "no such table" while the other holds the lock (now in Known limits). It opens
+  after the table and reads it first.
+- `failures_guarantees_test.dart` G20 (and the other raw connections of that file) opened through FFI: a second SQLite
+  library in the process does not see the locks of the first (POSIX locks are per process). They use the platform's
+  factory now.
+- Full-text tests that expected FTS5 in `auto` mode expect the module the device has (`hasFts5()` /
+  `autoFullTextModule()` in `test/helpers/platform.dart`); the ranking test checks the order only with FTS5. SCH5
+  emptied the index with FTS5's `'delete-all'`; it uses `DELETE`, which works on FTS4 too.
+- `schema_sync_test.dart` "an applied step that was edited afterwards": its `rawSql` was a `SELECT`, which Android's
+  `execSQL` refuses (now in Known limits); the steps create tables, and the test checks the edited one never ran.
+
 ## Audit of dev.3 / dev.4 (2026-12-09)
 
 The 25 items of the read-only audit of the dev.3 / dev.4 code, all fixed, each with a test that fails without it.

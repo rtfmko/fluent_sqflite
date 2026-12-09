@@ -37,7 +37,7 @@ enum FaultKind {
 
 /// One call that reached SQLite.
 class SqlCall {
-  SqlCall(this.index, this.method, this.sql, this.inTransaction, this.batchSql);
+  SqlCall(this.index, this.method, this.sql, this.inTransaction, this.batchSql, {this.opensCursor = false});
 
   /// Position among all calls since [FaultyDatabaseFactory.install] (0-based).
   final int index;
@@ -45,7 +45,8 @@ class SqlCall {
   /// sqflite method: execute, insert, update, query, batch, openDatabase, closeDatabase, queryCursorNext, ...
   final String method;
 
-  /// The SQL (`null` for open / close / cursor calls; for a batch the first statement).
+  /// The SQL (`null` for open / close calls; for a batch the first statement; for a cursor page, `queryCursorNext`,
+  /// the SQL of the query that opened the cursor).
   final String? sql;
 
   /// Whether sqflite marked it as part of a transaction.
@@ -58,6 +59,12 @@ class SqlCall {
 
   /// A read (SELECT, read-only PRAGMA, cursor).
   bool get isRead => method == 'query' || method == 'queryCursorNext';
+
+  /// A query that opens a cursor (paged reads, `rawQueryCursor`): its first page comes with it.
+  final bool opensCursor;
+
+  /// A later page of a cursor (or its cancel), with the SQL of the query that opened it.
+  bool get isCursorPage => method == 'queryCursorNext';
 
   /// A write (INSERT / UPDATE / DELETE / DDL / batch), not transaction control.
   bool get isWrite => (method == 'insert' || method == 'update' || method == 'batch' || method == 'execute') && !isControl;
@@ -123,6 +130,9 @@ class FaultyDatabaseFactory {
   bool _dead = false;
   int _next = 0;
 
+  /// The SQL of each open cursor, by its id (so its pages match the query's SQL).
+  final Map<Object?, String?> _cursorSql = {};
+
   /// Every call since install (also the failed ones), oldest first.
   final List<SqlCall> calls = [];
 
@@ -150,7 +160,9 @@ class FaultyDatabaseFactory {
           if (method == 'batch')
             for (final Object? op in (args['operations'] as List<Object?>? ?? const [])) if (op is Map && op['sql'] is String) op['sql']! as String,
         ];
-        final SqlCall call = SqlCall(f._next++, method, (args['sql'] as String?) ?? batch.firstOrNull, args['inTransaction'] == true, batch);
+        final bool opensCursor = method == 'query' && args['cursorPageSize'] != null;
+        final String? sql = method == 'queryCursorNext' ? f._cursorSql[args['cursorId']] : (args['sql'] as String?) ?? batch.firstOrNull;
+        final SqlCall call = SqlCall(f._next++, method, sql, args['inTransaction'] == true, batch, opensCursor: opensCursor);
         f.calls.add(call);
         if (method == 'openDatabase' && args['path'] is String) f._paths.add(args['path']! as String);
         f._check(call);
@@ -158,7 +170,11 @@ class FaultyDatabaseFactory {
         // Through the inner factory's own error wrapping: the sqflite plugin turns a PlatformException into a
         // DatabaseException there (FFI throws DatabaseException itself), and this factory's wrapping does nothing.
         Future<Object?> call0() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
-        return inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call0) : call0();
+        final Object? result = await (inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call0) : call0());
+        // A cursor with more pages keeps its id; its last page or a cancel ends it.
+        if (opensCursor && result is Map && result['cursorId'] != null) f._cursorSql[result['cursorId']] = sql;
+        if (method == 'queryCursorNext' && (args['cancel'] == true || result is! Map || result['cursorId'] == null)) f._cursorSql.remove(args['cursorId']);
+        return result;
       },
     );
     await wrapped.setDatabasesPath(await inner.getDatabasesPath());

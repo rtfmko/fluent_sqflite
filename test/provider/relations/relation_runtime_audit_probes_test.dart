@@ -4,6 +4,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/platform.dart';
 import '../../helpers/relation_models.dart';
 
 // Own models: a post with three relations over the same notes table (reference column post_id) that differ in
@@ -105,8 +106,9 @@ void main() {
       expect(post.recent?.map((n) => n.text), ['a'], reason: 'limit 1 without orderBy');
     });
 
-    // Cause of RR-B, checked on SQLite alone: rowid is not visible through a subquery.
-    test('RR-B cause: rowid is not visible in the outer SELECT of a subquery', () async {
+    // Cause of RR-B, checked on SQLite alone: rowid is not visible through a subquery. The SQLite of Android (3.44)
+    // still shows it there, so the probe is the desktop's; RR-B itself passes on both.
+    test('RR-B cause: rowid is not visible in the outer SELECT of a subquery', skip: desktopOnly('the SQLite of Android shows rowid through a subquery'), () async {
       await posts.save(Post(title: 'P'));
       await expectLater(posts.db.rawQuery('SELECT * FROM (SELECT *, 1 AS x FROM "posts") ORDER BY rowid'), throwsA(isA<DatabaseException>()));
     });

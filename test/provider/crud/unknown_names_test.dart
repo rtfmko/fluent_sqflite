@@ -63,9 +63,18 @@ void main() {
     expect(totals.map((r) => r['name']), ['a', 'b']);
   });
 
-  test('a known name costs no extra statement; an outside name is looked up once', () async {
+  test('a known name costs no extra statement once the table is read; an outside name is looked up once', () async {
     await items.find(where: FluentFilter.eq('name', 'a'), orderBy: '"qty"');
-    expect(counter.statements.where((s) => s.contains('sqlite_master') || s.contains('table_info')), isEmpty);
+    expect(counter.statements.where((s) => s.contains('table_info')), hasLength(1), reason: "the table's own columns are read once");
+    expect(counter.statements.where((s) => s.contains('sqlite_master')), isEmpty);
+    counter.reset();
+    await items.find(where: FluentFilter.eq('qty', 2), orderBy: '"name"');
+    await items.count(where: FluentFilter.isNotNull('id'));
+    expect(counter.statements.where((s) => s.contains('sqlite_master') || s.contains('table_info')), isEmpty, reason: 'other clauses on its columns cost nothing');
+    items.refreshSchema();
+    await items.find(where: FluentFilter.eq('name', 'a'));
+    expect(counter.statements.where((s) => s.contains('table_info')), hasLength(1), reason: 'refreshSchema reads the columns again');
+    counter.reset();
     await items.find(where: const FluentFilter('"id" IN (SELECT "item_id" FROM "un_tags" WHERE "label" = ?)', ['x']));
     expect(counter.statements.where((s) => s.contains('sqlite_master')), hasLength(1), reason: 'label is no column of un_items: looked up');
     counter.reset();
@@ -88,7 +97,9 @@ void main() {
     counter.reset();
     await tags.find(where: const FluentFilter('"item_id" IN (SELECT "id" FROM "un_items" WHERE "qty" > ?)', [0]));
     await items.find(where: const FluentFilter('"id" IN (SELECT "item_id" FROM "un_tags" WHERE "label" = ? OR "item_id" = ?)', ['x', 9]));
-    expect(counter.statements.where((s) => s.contains('sqlite_master') || s.contains('table_info')), isEmpty, reason: 'the names of the database are known');
+    expect(counter.statements.where((s) => s.contains('sqlite_master')), isEmpty, reason: 'the names of the database are known');
+    expect(counter.statements.where((s) => s.contains('table_info')), ['query: PRAGMA table_info("un_tags")'], reason: 'only the own columns of un_tags, once');
+    counter.reset();
     await expectLater(items.find(where: FluentFilter.eq('nope', 1)), noSuchColumn('nope'));
     await expectLater(items.find(where: FluentFilter.eq('nope', 1)), noSuchColumn('nope'));
     expect(counter.statements.where((s) => s.contains('table_info')), isEmpty, reason: 'an unknown name with an unchanged schema reads no table again');
@@ -112,6 +123,9 @@ void main() {
     expect(await items.count(where: FluentFilter.isNull('qty')), 0);
     await items.db.execute('ALTER TABLE "un_items" DROP COLUMN "qty"');
     items.refreshSchema();
-    await expectLater(items.count(where: FluentFilter.isNull('qty')), noSuchColumn('qty'));
+    await expectLater(
+      items.count(where: FluentFilter.isNull('qty')),
+      throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', contains('no such column "qty"')).having((e) => e.hint, 'hint', contains('no longer has it'))),
+    );
   });
 }

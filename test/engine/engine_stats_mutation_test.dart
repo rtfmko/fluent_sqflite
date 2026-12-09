@@ -11,10 +11,12 @@ import '../helpers/schema_models.dart';
 void main() {
   setUpFluentTests();
 
-  // Keep this test first: the counters belong to the engine of the process and nothing may have started yet.
+  // The counters belong to the engine of the process: other test files of the same process (a device run) leave calls
+  // in them, so they are set back to zero first.
   test('statistics of an engine that started nothing report no wait (not NaN)', () {
+    FluentEngine().resetCounters();
     final FluentEngineStats stats = FluentDb.engineStats();
-    expect(stats.completed, 0, reason: 'this test must run before any other call of the file');
+    expect(stats.completed, 0);
     expect(stats.averageWaitMs, 0);
     expect(stats.maxWaitMs, 0);
   });

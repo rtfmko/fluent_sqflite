@@ -409,6 +409,11 @@ class FluentAnalyzer {
       FluentLog.debug('Query plan not available: $e', tag: '${task.table}:analyzer');
       return _hintIndex(task, provider, wanted.unindexed(provider), measured, null);
     }
+    // A plan always has a row; iOS answers some statements it cannot run (too few arguments) with none and no error.
+    if (plan.isEmpty) {
+      FluentLog.debug('Query plan not available: EXPLAIN returned no rows', tag: '${task.table}:analyzer');
+      return _hintIndex(task, provider, wanted.unindexed(provider), measured, null);
+    }
     _hintIndex(task, provider, wanted.fromPlan(plan, task.table), measured, plan);
   }
 

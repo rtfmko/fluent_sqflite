@@ -312,7 +312,8 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
       `fluent_sqflite: 2.0.0` (test package: the exact version, it uses internals) and publish after the library.
 - [ ] Release: versions `2.0.0-dev.N` → `2.0.0` (library + both packages), the CHANGELOG heading "2.0.0-dev.N" (merged) →
       "2.0.0" with a short summary on top.
-- [ ] `example/` app to exercise the library on devices (decided: later).
+- [x] `example/` app to exercise the library on devices (in the repository since 2.0.0-dev.5; device suite via
+      `tool/device_suite.py`).
 
 ## Device checks
 

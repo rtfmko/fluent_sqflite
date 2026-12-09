@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../helpers/fuzz.dart';
 import '../../helpers/golden.dart';
 import '../../helpers/guarantees.dart';
+import '../../helpers/platform.dart';
 
 enum Tone { calm, loud, weird }
 
@@ -408,7 +409,7 @@ void main() {
     }
   }
 
-  group('G17: stored forms', () {
+  group('G17: stored forms', skip: desktopOnly('the goldens are files of the repository'), () {
     // The stored value, its SQLite type and the type metadata of every value of the matrix (timezone independent
     // values only: UTC dates, no local DateTime).
     bool deterministic(Object v) => !(v is DateTime && !v.isUtc);

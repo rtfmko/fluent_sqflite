@@ -287,7 +287,9 @@ void main() {
       await db.open([a]);
       await a.saveAll([a.row({'code': 'a', 'title': 'apple'}), a.row({'code': 'b', 'title': 'banana'})]);
       // Index content and its revision no longer fit the table (as after a rebuild by an older version).
-      await a.db.execute('INSERT INTO "__fluent_fts_docs"("__fluent_fts_docs") VALUES (\'delete-all\')');
+      // DELETE (not FTS5's 'delete-all') empties the external-content index on FTS5 and FTS4 alike.
+      await a.db.execute('DELETE FROM "__fluent_fts_docs"');
+      expect(await found(a, 'banana'), isEmpty, reason: 'the index is empty now');
       await a.db.execute('UPDATE "__fluent_fts" SET revision = revision + 7');
 
       final b = DynamicProvider.spec('docs', spec(v2));

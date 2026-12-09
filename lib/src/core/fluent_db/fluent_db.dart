@@ -1396,10 +1396,11 @@ extension FluentDbInternals on FluentDb {
   /// else by [T] (the active-record calls on a model use it, so every call of one model reaches the same table).
   static FluentProvider<T> providerForItem<T extends FluentStorable>(T item, {FluentDbKey? dbKey}) => FluentDb._forItem<T>(item, dbKey);
 
-  /// Forgets the registered providers and the last groups without closing anything (tests).
+  /// Forgets the registered providers, the last groups and the last soft-delete stamp without closing anything (tests).
   static void reset() {
     FluentDb._instance._reset();
     FluentDb._lastFluentConfig = const FluentConfig();
+    FluentProviderInternals.forgetSoftDeleteStamp();
   }
 
   /// Which maintenance timers run now (the trash purge and `PRAGMA optimize` of `FluentConfig`; tests).

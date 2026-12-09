@@ -1,3 +1,20 @@
+## Unreleased
+
+* Fix (iOS, Android): a column the table lost while the model still declares it (dropped outside the library, an
+  older file) was read as a string by the `DQS=3` SQLite of phones, so filters on it matched nothing without an error.
+  The column-name check now uses the table's real columns and fails such a call with `no such column` and a hint.
+* Fix (iOS): an empty `EXPLAIN QUERY PLAN` result is treated as "plan not available", so the missing-index hint falls
+  back to the unindexed filtered columns, as on an error.
+* iOS keeps `-wal` / `-shm` after `FluentDb.close()`: investigated, every connection is closed; this is the platform's
+  SQLite and is listed under "Known limits".
+* Tests: the device suite no longer fails on desktop-only tests: tests of the desktop read path and of repository
+  files (`lib/`, `doc/ai/`, goldens, fixtures) are skipped on phones; FTS4 and the iOS NUL limit have per-platform
+  expectations; four tests that depended on state left by other files in the same process reset it; relation query
+  counts measure the first read's one-time statements separately; the fault helper follows cursor pages; the
+  background worker test detects the iOS simulator by its paths. On Android: the damaged-file, busy and G20 lock tests
+  use the platform's sqflite as the app does, full-text tests expect FTS4 where the device has no FTS5, and a
+  migration test no longer runs a `SELECT` through `rawSql` (Android refuses it; listed under "Known limits").
+
 ## 2.0.0-dev.5.2 (pre-release for testing)
 
 * Fix: `FluentSyncProgress.inFlight` could show more calls than the route's `concurrency` on a slow device (a call

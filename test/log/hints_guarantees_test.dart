@@ -9,6 +9,8 @@ import 'dart:io';
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../helpers/platform.dart';
+
 /// Every Dart file under lib/ as (repo-relative path with `/`, text).
 List<(String, String)> _libSources() {
   final List<(String, String)> files = [];
@@ -65,7 +67,7 @@ List<(String, String)> _callsOf(RegExp pattern) {
 List<String> _cells(String row) => row.split('|').map((c) => c.trim()).toList()..removeAt(0)..removeLast();
 
 void main() {
-  test('G25: the library throws no raw Dart error (ArgumentError, StateError, DatabaseException, ...) outside reviewed internal sites', () {
+  test('G25: the library throws no raw Dart error (ArgumentError, StateError, DatabaseException, ...) outside reviewed internal sites', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     // Raw errors that never reach the caller: each is converted to a typed exception by its caller (see the reason).
     const Map<String, (int, String)> reviewed = {
       // Enum decoding: caught in FluentRowMapping._decodeConverted and rethrown as FluentSchemaException with a hint.
@@ -91,7 +93,7 @@ void main() {
     }
   });
 
-  test('G26: every FluentLog.issue( call gives a non-empty hint', () {
+  test('G26: every FluentLog.issue( call gives a non-empty hint', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     final List<String> missing = [];
     for (final (String site, String args) in _callsOf(RegExp(r'FluentLog\.issue\('))) {
       final RegExpMatch? hint = RegExp(r'hint:\s*(\S[^,\n]*)').firstMatch(args);
@@ -100,7 +102,7 @@ void main() {
     expect(missing, isEmpty, reason: 'issues without a hint: $missing');
   });
 
-  test('G26: every FluentLog.publish( call with a FluentIssue( literal gives a fix', () {
+  test('G26: every FluentLog.publish( call with a FluentIssue( literal gives a fix', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     final List<String> missing = [];
     for (final (String site, String args) in _callsOf(RegExp(r'FluentLog\.publish\(FluentIssue\('))) {
       if (!args.contains('fix:')) missing.add(site);
@@ -108,7 +110,7 @@ void main() {
     expect(missing, isEmpty, reason: 'issues published without a fix: $missing');
   });
 
-  test('G26: every FluentIssue( construction in lib/ gives a fix (also when not passed straight to publish)', () {
+  test('G26: every FluentIssue( construction in lib/ gives a fix (also when not passed straight to publish)', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     final List<String> missing = [];
     for (final (String site, String args) in _callsOf(RegExp(r'(?<![\w.])FluentIssue\('))) {
       if (args.trimLeft().startsWith('{')) continue; // the constructor itself
@@ -117,7 +119,7 @@ void main() {
     expect(missing, isEmpty, reason: 'FluentIssue constructions without a fix: $missing');
   });
 
-  test('G26: every typed exception built in lib/ gives a hint (inside throw or FluentLog.raise)', () {
+  test('G26: every typed exception built in lib/ gives a hint (inside throw or FluentLog.raise)', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     // The constructors are declared in fluent_exceptions.dart; every use elsewhere names its hint.
     final RegExp build = RegExp(r'(?<![\w.])(Fluent(Config|Schema|Argument|Constraint|Query|Relation|Sync|Cancelled|Engine)?Exception)\(');
     final List<String> missing = [];
@@ -133,7 +135,7 @@ void main() {
     expect(missing, isEmpty, reason: 'typed exceptions without a hint: $missing');
   });
 
-  test('G26: every error code is documented with a non-empty fix in doc/ai/error-codes.md', () {
+  test('G26: every error code is documented with a non-empty fix in doc/ai/error-codes.md', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     final List<String> rows = File('doc/ai/error-codes.md').readAsLinesSync().where((l) => l.startsWith('| `')).toList();
     for (final FluentErrorCode code in FluentErrorCode.values) {
       final String? row = rows.where((r) => r.startsWith('| `${code.name}` |')).firstOrNull;
@@ -145,7 +147,7 @@ void main() {
     }
   });
 
-  test('G26: every issue kind is documented with a non-empty description in doc/ai/issues.md', () {
+  test('G26: every issue kind is documented with a non-empty description in doc/ai/issues.md', skip: desktopOnly('reads lib/ and doc/ of the repository'), () {
     // issues.md has no fix column (the fix is written per occurrence in the hint): the "When" column is checked.
     final List<String> rows = File('doc/ai/issues.md').readAsLinesSync().where((l) => l.startsWith('| `')).toList();
     for (final FluentIssueKind kind in FluentIssueKind.values) {

@@ -33,6 +33,10 @@ class QueryCounter {
   /// ROLLBACK). The iOS plugin forgets the transaction after such a statement, and rolls it all back when it fails.
   final List<String> leavingTransaction = [];
 
+  /// Answers a call in place of SQLite when it returns non-null (e.g. an empty `query` result, as the iOS plugin gives
+  /// for some statements the desktop SQLite refuses); the call is still counted.
+  Object? Function(String method, Object? arguments)? answer;
+
   /// Routes the global [databaseFactory] through a counter (call before opening the databases).
   static Future<QueryCounter> install() async {
     final DatabaseFactory inner = databaseFactory;
@@ -67,6 +71,8 @@ class QueryCounter {
         }
         // Through the inner factory's error wrapping: on a plugin factory (iOS / Android) errors arrive as
         // PlatformException and become DatabaseException only there (buildDatabaseFactory's own wrapping does nothing).
+        final Object? answered = counter.answer?.call(method, arguments);
+        if (answered != null) return Future<Object?>.value(answered);
         Future<Object?> call0() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
         return inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call0) : call0();
       },

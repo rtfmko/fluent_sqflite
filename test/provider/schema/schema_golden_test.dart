@@ -11,6 +11,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../fixtures/upgrade_models.dart';
 import '../../helpers/golden.dart';
 import '../../helpers/guarantees.dart';
+import '../../helpers/platform.dart';
 import '../../helpers/schema_guard.dart';
 import '../../helpers/schema_models.dart';
 
@@ -38,7 +39,7 @@ void main() {
     }
   }
 
-  test('G17: the DDL generated for representative models', () async {
+  test('G17: the DDL generated for representative models', skip: desktopOnly('the goldens are files of the repository'), () async {
     final List<FluentProvider<FluentStorable>> providers = [
       ...fxProviders(),
       DynamicProvider.spec(
@@ -84,7 +85,7 @@ void main() {
     return '$p\nlosesData: ${p.losesData}\nrebuilds: ${p.rebuilds}\nisEmpty: ${p.isEmpty}';
   }
 
-  test('G17: planMigrations output for representative version changes', () async {
+  test('G17: planMigrations output for representative version changes', skip: desktopOnly('the goldens are files of the repository'), () async {
     final StringBuffer out = StringBuffer();
     final Map<String, Future<String> Function()> cases = {
       'unchanged': () => plan(() => [DynamicProvider('t', cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('nick'), FluentDbColumn.text('age'), FluentDbColumn.text('code')])), DynamicProvider('u', cols(() => [FluentDbColumn.text('x')]))]),

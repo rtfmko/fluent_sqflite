@@ -7,6 +7,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../helpers/platform.dart';
 import '../helpers/schema_models.dart';
 
 void main() {
@@ -189,7 +190,7 @@ void main() {
   });
 
   group('Source rules', () {
-    test('every exception the library creates says how to fix it', () {
+    test('every exception the library creates says how to fix it', skip: desktopOnly('reads lib/ of the repository'), () {
       final RegExp create = RegExp(r'(?<!class )\bFluent\w+Exception\(');
       final List<String> missing = [];
       for (final FileSystemEntity f in Directory('lib/src').listSync(recursive: true)) {

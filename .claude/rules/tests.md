@@ -22,3 +22,9 @@ in memory; `persistent: true` for files (`restart(...)` with a newer schema, rea
 The benchmark lives in `packages/fluent_sqflite_benchmark`. `test/helpers/schema_models.dart` has
 `DynamicProvider` for declaring table shapes inline in schema/migration tests. `test/helpers/query_counter.dart`
 counts SQL statements (N+1 guards); `FluentGroup(inMemory: true)` opens a database without a file.
+Device runs (`tool/device_suite.py`) put all files of an area into one process: a test must not depend on
+process-wide state other files leave behind (engine counters, query costs, the soft-delete stamp; reset it).
+There a file's `@Timeout` does not apply (30 s per test): a long test sets `timeout:` on the test itself.
+`test/helpers/platform.dart` (`desktopOnly` / `phoneOnly`) skips tests whose subject exists on one side only (the
+desktop read path, files of the repository); never to hide a failure. Statement counts measure from the second read
+when the first may pay one-time costs (paged-read size probe, the name check's column read).

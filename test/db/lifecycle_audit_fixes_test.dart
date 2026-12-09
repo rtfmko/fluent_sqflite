@@ -269,6 +269,8 @@ void main() {
       final String path = await prebuilt('db10_ro', 'ro_items');
       final List<int> before = File(path).readAsBytesSync();
       final DateTime mtime = File(path).lastModifiedSync();
+      // The journal files as the close left them: none on the desktop, -wal / -shm on iOS (see the next test).
+      final Map<String, List<int>?> journals = {for (final String suffix in ['-journal', '-wal', '-shm']) suffix: File('$path$suffix').existsSync() ? File('$path$suffix').readAsBytesSync() : null};
       final DynamicProvider p = DynamicProvider('ro_items', () => [FluentDbColumn.primary(), FluentDbColumn.text('t'), FluentDbColumn.text('extra')]);
 
       final List<FluentMigrationPlan> plans = await FluentDb.planMigrations([FluentGroup(dbKey: FluentDbKey('db10_ro'), providerList: [p], readOnly: true)]);
@@ -278,9 +280,31 @@ void main() {
       expect(plans.single.changes, isEmpty);
       expect(File(path).readAsBytesSync(), before);
       expect(File(path).lastModifiedSync(), mtime);
-      for (final String suffix in ['-journal', '-wal', '-shm']) {
-        expect(File('$path$suffix').existsSync(), isFalse, reason: suffix);
+      for (final MapEntry<String, List<int>?> j in journals.entries) {
+        final File f = File('$path${j.key}');
+        expect(f.existsSync() ? f.readAsBytesSync() : null, j.value, reason: '${j.key} is created or changed by the plan');
       }
+    });
+
+    test('close leaves no journal file that a plain sqflite connection does not leave too (iOS keeps -wal / -shm)', () async {
+      // FluentDb.close closes the read pool first, then the main connection, so SQLite checkpoints the WAL at the last
+      // close. A file a plain connection also keeps is the platform's (iOS keeps -wal / -shm), not an open connection.
+      final String plain = await fileOf('db10_plain');
+      final Database raw = await databaseFactory.openDatabase(plain);
+      await raw.rawQuery('PRAGMA journal_mode = WAL');
+      await raw.execute('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+      await raw.insert('t', {'v': 'x'});
+      await raw.close();
+      final String path = await prebuilt('db10_close', 'close_items');
+      for (final String suffix in ['-journal', '-wal', '-shm']) {
+        expect(File('$path$suffix').existsSync(), File('$plain$suffix').existsSync(), reason: suffix);
+      }
+      // Every row is in the main file: a copy of the .db alone has them all.
+      final String copy = await fileOf('db10_copy');
+      File(path).copySync(copy);
+      final Database read = await databaseFactory.openDatabase(copy, options: OpenDatabaseOptions(readOnly: true));
+      expect(await read.rawQuery('SELECT t FROM close_items'), [{'t': 'old'}]);
+      await read.close();
     });
 
     test('a missing read-only file is not created by the plan', () async {

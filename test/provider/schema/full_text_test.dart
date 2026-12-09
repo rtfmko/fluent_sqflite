@@ -3,6 +3,8 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/platform.dart';
+
 /// The full-text columns of [Doc] (changed by the schema tests).
 List<String> docText = ['title', 'body'];
 
@@ -137,7 +139,13 @@ void main() {
       Doc(title: 'one mention', body: 'a long text about many other things and dart once'),
       Doc(title: 'dart dart', body: 'dart everywhere: dart'),
     ]);
-    expect((await FluentDb.search<Doc>('dart')).first.title, 'dart dart');
+    final List<String> titles = [for (final Doc d in await FluentDb.search<Doc>('dart')) d.title];
+    if (!await hasFts5()) {
+      // FTS4 (the SQLite of many Android devices) has no rank: both are found, in no promised order.
+      expect(titles, unorderedEquals(['one mention', 'dart dart']));
+      return;
+    }
+    expect(titles.first, 'dart dart');
   });
 
   test('off: searches still work and a hint says they read every row', () async {

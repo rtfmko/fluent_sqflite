@@ -245,7 +245,12 @@ void main() {
 
   // The iOS Simulator refuses BGTask requests (BGTaskSchedulerErrorDomain code 1): no WorkManager run can start there.
   // The worker path on iOS is checked by hand with a background fetch (doc/ios_mac_report.md, step 5).
-  final bool iosSimulator = Platform.isIOS && Platform.environment.containsKey('SIMULATOR_DEVICE_NAME');
+  // A simulator app does not always get SIMULATOR_DEVICE_NAME (flutter test did not pass it in the 2026-12 run); its
+  // binary and home always lie under CoreSimulator, and the other SIMULATOR_* variables are set too.
+  final bool iosSimulator = Platform.isIOS &&
+      (Platform.environment.keys.any((String k) => k.startsWith('SIMULATOR_')) ||
+          Platform.resolvedExecutable.contains('/CoreSimulator/') ||
+          (Platform.environment['HOME'] ?? '').contains('/CoreSimulator/'));
   test('worker: a WorkManager task sends what the app left, with the token from FluentSecrets', skip: iosSimulator ? 'the iOS Simulator runs no BGTask' : false, () async {
     holdInApp = true;
     await FluentDb.save<Note>(Note(id: 'd', title: 'written before the app went away'));

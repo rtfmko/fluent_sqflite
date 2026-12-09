@@ -13,6 +13,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../fixtures/upgrade_models.dart';
 import '../../helpers/guarantees.dart';
+import '../../helpers/platform.dart';
 import '../../helpers/schema_guard.dart';
 
 // The 1.x app's models, read by the current library.
@@ -170,11 +171,11 @@ void main() {
     await raw.close();
   }
 
-  test('G5: a database written by 2.0.0-dev.1 opens without loss (rows, values, relations, trash, iso8601, sync state, expiry)', () => expectDevFixture('dev1'));
+  test('G5: a database written by 2.0.0-dev.1 opens without loss (rows, values, relations, trash, iso8601, sync state, expiry)', skip: desktopOnly('the fixtures are files of the repository'), () => expectDevFixture('dev1'));
 
-  test('G5: a database written by 2.0.0-dev.2 opens without loss (rows, values, relations, trash, iso8601, sync state, expiry)', () => expectDevFixture('dev2'));
+  test('G5: a database written by 2.0.0-dev.2 opens without loss (rows, values, relations, trash, iso8601, sync state, expiry)', skip: desktopOnly('the fixtures are files of the repository'), () => expectDevFixture('dev2'));
 
-  test('G5 / G21: opening a dev fixture keeps every stored row of every table (the file only gains)', () async {
+  test('G5 / G21: opening a dev fixture keeps every stored row of every table (the file only gains)', skip: desktopOnly('the fixtures are files of the repository'), () async {
     for (final String f in ['dev1', 'dev2']) {
       await install(f);
       final Map<String, Object?> original = await dumpFile(db.name);
@@ -203,7 +204,7 @@ void main() {
     }
   });
 
-  group('a database written by the real 1.x code', () {
+  group('a database written by the real 1.x code', skip: desktopOnly('the fixtures are files of the repository'), () {
     List<FluentProvider<FluentStorable>> providers() => [V1AuthorProvider(), V1BookProvider()];
 
     test('G5: tables named by the 1.x rule are adopted, every row and value survives, the trash state and the format conversions are kept', () async {

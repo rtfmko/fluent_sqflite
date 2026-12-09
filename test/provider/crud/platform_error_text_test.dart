@@ -76,14 +76,36 @@ void main() {
     );
   });
 
-  test('a missing column is named without the closing quote', () async {
-    failNext('"code"', darwinText(1, 'no such column: codee'));
-    await expectLater(items.find(where: FluentFilter.eq('code', 'x')), throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', endsWith('no such column "codee"'))));
-  });
+  // Phones read through a cursor (paged reads) and measure the rows first with a statement that also names "code"
+  // (its failure is harmless and swallowed): the read itself is matched by its condition, on both paths.
+  for (final bool paged in [false, true]) {
+    group(paged ? 'paged read (cursor)' : 'one-message read', () {
+      setUp(() => FluentProviderInternals.pagedReads = paged);
+      tearDown(() => FluentProviderInternals.pagedReads = null);
 
-  test('a missing column with a space in its name is named whole', () async {
-    failNext('"code"', darwinText(1, 'no such column: "first name"'));
-    await expectLater(items.find(where: FluentFilter.eq('code', 'x')), throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', endsWith('no such column "first name"'))));
+      test('a missing column is named without the closing quote', () async {
+        failNext('"code" = ?', darwinText(1, 'no such column: codee'));
+        await expectLater(items.find(where: FluentFilter.eq('code', 'x')), throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', endsWith('no such column "codee"'))));
+        expect(faults.calls.where((c) => c.sql != null && c.sql!.contains('"code" = ?')).single.opensCursor, paged);
+      });
+
+      test('a missing column with a space in its name is named whole', () async {
+        failNext('"code" = ?', darwinText(1, 'no such column: "first name"'));
+        await expectLater(items.find(where: FluentFilter.eq('code', 'x')), throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', endsWith('no such column "first name"'))));
+      });
+    });
+  }
+
+  test('a failure on a later page of a paged read reaches the caller as a typed error; the next read works', () async {
+    FluentProviderInternals.pagedReads = true;
+    addTearDown(() => FluentProviderInternals.pagedReads = null);
+    // Rows of 1 MB: 4 rows per page, so 6 rows take two pages.
+    await items.saveAll([for (int i = 1; i <= 6; i++) Item(id: i, code: '$i${'x' * (1 << 20)}')]);
+    faults.failWhere((c) => c.isCursorPage && c.matches('FROM "items"'), times: 1);
+    await expectLater(items.find(where: FluentFilter.isNotNull('code')), throwsA(isA<FluentException>()));
+    expect(faults.injected.single.isCursorPage, isTrue, reason: 'the second page failed');
+    expect(faults.injected.single.sql, contains('"code" IS NOT NULL'), reason: 'a page carries the SQL of its query');
+    expect(await items.find(where: FluentFilter.isNotNull('code')), hasLength(6));
   });
 
   test('a constraint names only the column, not the rest of the platform text', () async {

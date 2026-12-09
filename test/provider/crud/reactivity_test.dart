@@ -101,6 +101,11 @@ void main() {
   });
 
   test('query costs are measured per shape and written to the own stats table of the database on close', () async {
+    // The costs belong to the process: slower shapes of other test files (one process on a device) would push this
+    // one out of the five slowest.
+    for (final FluentQueryCost c in FluentTableStatsTracker().costs()) {
+      if (c.database != comments.dbName) FluentTableStatsTracker().discard(c.database);
+    }
     for (int i = 0; i < 4; i++) {
       await comments.find(where: FluentFilter.eq('likes', i));
     }

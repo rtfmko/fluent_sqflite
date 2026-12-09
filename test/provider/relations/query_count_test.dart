@@ -57,7 +57,11 @@ void main() {
 
   test('two levels deep stays constant too', () async {
     await seed(3);
+    // The first read of a table may cost one-time statements (on phones the row-size probe of paged reads, the column
+    // read of the name check): measure from the second read, and keep the first within one extra per table.
+    final int first = await readsOf(() => articles.findAll(maxDepth: 2));
     final int few = await readsOf(() => articles.findAll(maxDepth: 2));
+    expect(first - few, lessThanOrEqualTo(6), reason: 'one-time statements, at most one per table:\n${counter.statements.join('\n')}');
     await seed(20, from: 3);
     final int many = await readsOf(() => articles.findAll(maxDepth: 2));
     expect(many, few, reason: 'statements:\n${counter.statements.join('\n')}');

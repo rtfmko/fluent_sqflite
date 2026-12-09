@@ -9,6 +9,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/platform.dart';
 import '../../helpers/schema_models.dart';
 
 List<FluentDbColumn> Function() cols(List<FluentDbColumn> Function() extra) => () => [FluentDbColumn.primary(), ...extra()];
@@ -211,7 +212,9 @@ void main() {
 
   group('modules', () {
     test('a device without the module of the mode keeps working: no index, a fullTextFallback issue naming the missing module, LIKE searches', () async {
-      // The SQLite of the tests has FTS5 only (no FTS4): fts4 mode finds no module.
+      // The desktop SQLite of the tests has FTS5 only (no FTS4): fts4 mode finds no module by the real probe. The SQLite
+      // of iOS and Android has FTS4: there the missing module is simulated.
+      if (onPlatform) FluentFullTextSchema.moduleAvailableOverride = (String module) => module != 'fts4';
       final a = DynamicProvider.spec('docs', spec());
       await db.open([a], config: const FluentDbConfig(fullText: FluentFullText.fts4));
       expect(await definitionOf(a.db, 'docs'), isNull);
@@ -223,10 +226,19 @@ void main() {
       expect(await titles(a, 'bet'), ['alpha beta']);
     });
 
+    test('fts4 mode on a phone builds its index with FTS4 (iOS and Android have the module)', skip: phoneOnly('the desktop SQLite has no FTS4'), () async {
+      final a = DynamicProvider.spec('docs', spec());
+      await db.open([a], config: const FluentDbConfig(fullText: FluentFullText.fts4));
+      expect(await definitionOf(a.db, 'docs'), 'fts4:title');
+      expect(db.issues.where((i) => i.kind == FluentIssueKind.fullTextFallback), isEmpty);
+      await a.save(a.row({'title': 'alpha beta'}));
+      expect(await titles(a, 'beta'), ['alpha beta']);
+    });
+
     test('a device that lost FTS drops the index of an earlier run (its triggers would fail every write), auto mode names both modules', () async {
       final a = DynamicProvider.spec('docs', spec());
       await db.open([a]);
-      expect(await definitionOf(a.db, 'docs'), startsWith('fts5:'));
+      expect(await definitionOf(a.db, 'docs'), startsWith('${await autoFullTextModule()}:'), reason: 'auto: FTS5, or FTS4 where the SQLite has no FTS5');
 
       FluentFullTextSchema.moduleAvailableOverride = (String module) => false;
       final b = DynamicProvider.spec('docs', spec(extra: true));

@@ -8,6 +8,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/platform.dart';
 import '../../helpers/schema_models.dart';
 
 List<FluentDbColumn> Function() cols(List<FluentDbColumn> Function() extra) => () => [FluentDbColumn.primary(), ...extra()];
@@ -55,6 +56,6 @@ void main() {
     expect(skipped.every((i) => i.fix!.endsWith('title, body.')), isTrue, reason: 'only text columns, no "n", no internal _fs_metadata');
     expect(skipped.firstWhere((i) => i.subject == 'n').title, contains('not a text column'));
     expect(skipped.firstWhere((i) => i.subject == 'ghost').title, contains('no such column'));
-    expect(await definitionOf(p.db, 'docs'), 'fts5:title');
+    expect(await definitionOf(p.db, 'docs'), '${await autoFullTextModule()}:title');
   });
 }

@@ -105,12 +105,30 @@ void main() {
     });
 
     test('when the plan cannot be read the unindexed columns are suggested and the reason is logged at debug level', () async {
-      await FluentAnalyzer().explain(task('"status" = ?', args: const []), users, '~500 ms'); // too few arguments: EXPLAIN fails
+      // Too few arguments make EXPLAIN fail on the desktop, but Android binds the missing one as NULL and iOS returns no
+      // rows: the failure is injected, so every platform takes the error path.
+      counter.answer = (method, arguments) => method == 'query' && arguments is Map && '${arguments['sql']}'.startsWith('EXPLAIN') ? throw StateError('EXPLAIN failed (injected)') : null;
+      await FluentAnalyzer().explain(task('"status" = ?'), users, '~500 ms');
       final FluentIssue hint = hintsOf(FluentIssueKind.missingIndex).single;
       expect(hint.key, endsWith(':users:status'));
       expect(hint.details, isNot(contains('Query plan')));
       expect(records.where((r) => r.level == FluentLogLevel.debug && r.message.startsWith('Query plan not available')), hasLength(1));
       expect(await users.count(), 0, reason: 'the database still works');
+    });
+
+    test('an empty plan counts as no plan: the unindexed columns are suggested and the reason is logged (iOS)', () async {
+      // The iOS plugin answers an EXPLAIN with too few arguments with no rows instead of an error.
+      counter.answer = (method, arguments) => method == 'query' && arguments is Map && '${arguments['sql']}'.startsWith('EXPLAIN') ? const <Map<String, Object?>>[] : null;
+      await FluentAnalyzer().explain(task('"status" = ?', args: const []), users, '~500 ms');
+      expect(counter.statements.where((s) => s.contains('EXPLAIN')), hasLength(1));
+      final FluentIssue hint = hintsOf(FluentIssueKind.missingIndex).single;
+      expect(hint.key, endsWith(':users:status'));
+      expect(hint.details, isNot(contains('Query plan')));
+      expect(records.where((r) => r.level == FluentLogLevel.debug && r.message.startsWith('Query plan not available')), hasLength(1));
+      // Indexed columns are still left out of the fallback hint.
+      counter.answer = (method, arguments) => method == 'query' && arguments is Map && '${arguments['sql']}'.startsWith('EXPLAIN') ? const <Map<String, Object?>>[] : null;
+      await FluentAnalyzer().explain(task('"email" = ?'), users, '~500 ms');
+      expect(hintsOf(FluentIssueKind.missingIndex).where((h) => h.subject == 'email'), isEmpty, reason: 'email is unique: SQLite has an index on it');
     });
 
     test('in release the plan is never read (no EXPLAIN statement)', () async {

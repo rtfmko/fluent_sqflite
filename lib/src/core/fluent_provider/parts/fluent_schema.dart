@@ -346,10 +346,12 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Forgets the cached column list: [getFullSchema] builds it again on the next access (after the relation graph
-  /// or the settings changed, e.g. at init and in schema planning).
+  /// or the settings changed, e.g. at init and in schema planning), and forgets the table's columns and the names the
+  /// name check (`_checkNames`) found, so they are read from the table again.
   void refreshSchema() {
     FluentLog.debug('Invalidating schema cache', tag: '$tableName:schema', context: {'tableName': tableName});
     _cachedFullSchema = null;
     _isSchemaInitialized = false;
+    _forgetCheckedNames();
   }
 }

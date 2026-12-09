@@ -6,35 +6,29 @@ When a bug here is fixed, add a regression test and move the item to
 
 ## Open
 
-- **A dropped column that the model still has is not refused on DQS=3 (iOS, Android).** Repro:
-  `test/provider/crud/unknown_names_dropped_test.dart` (2 tests, skipped with `_openBug`; remove the skip to see them
-  fail). With the `DQS=3` emulation of `test/helpers/dqs_factory.dart` on the host, `count(where: isNull('qty'))`
-  returns 0 and `find(where: eq('qty', 2))` returns `[]`, no error. The iOS simulator shows the same
-  (`SELECT "codee" FROM items` gives 0 rows, while the unquoted `SELECT codee` gives `no such column: codee`).
-  Cause: `_checkNames` (`parts/fluent_name_check.dart`) skips every name in `tableColumns`
-  (`fluent_provider.dart`), and `tableColumns` is the declared schema of the model, not the table; `refreshSchema`
-  does not read the table's columns. The desktop SQLite refuses the name by itself, which is why the desktop suite
-  passes. Fix direction: decide whether a name is a column from the table itself (`PRAGMA table_info` / the lookup
-  `_lookUpNames` already does), not from the declared columns.
-- **`EXPLAIN` with too few arguments gives an empty plan on iOS, no error.** Probe on the simulator (iOS 27.2, SQLite
-  3.54.0): `EXPLAIN QUERY PLAN SELECT * FROM users WHERE status = ?` without arguments returns `[]`; the FFI host
-  raises `Expected 1 parameters, got 0`. The analyzer therefore sees no plan: no missing-index hint, and no
-  "Query plan not available" debug line. Repro: `test/analyzer/analyzer_detectors_test.dart`, "when the plan cannot be
-  read ..." (`args: const []`): fails on the simulator, passes on the host. Fix direction: an EXPLAIN that returns no
-  rows is "plan not available" (fall back and log, as on an error); optionally check the argument count first.
-- **`-wal` and `-shm` stay after `FluentDb.close()` on iOS.** Probe on the simulator: after `FluentDb.init`, a save
-  and `FluentDb.close()` the files `-wal,-shm` are still there, and `planMigrations` on a read-only group changes
-  nothing. So `planMigrations` is not the cause (the earlier note in "Known limits" was wrong). Repro:
-  `db/lifecycle_audit_fixes_test.dart` DB-10 (fails on the simulator). Cause not known: a connection may stay open
-  after close (the read pool, or the iOS plugin). To check: list the open connections at close.
+No open bugs.
 
 ## Known limits (decided, not bugs)
+
+- iOS keeps the `-wal` and `-shm` files after `FluentDb.close()`; the desktop and Android remove them. The library
+  closes every connection (the read pool first, then the main connection, which checkpoints the WAL into the file),
+  and a plain sqflite connection on iOS leaves the same files: they are the platform's (its SQLite keeps the WAL file
+  in place), not an open connection. The data is in the `.db` file after the close. Tests:
+  `db/lifecycle_audit_fixes_test.dart` DB-10 compares the files left by `FluentDb.close()` with those of a plain
+  sqflite connection, and checks that `planMigrations` creates or changes no journal file. To be confirmed by the
+  next run on the iOS simulator.
 
 - iOS (sqflite_darwin): a string with an embedded NUL is cut at the NUL when it is written (`'a\u0000b'` is stored
   as `'a'`); FFI and Android keep it. `input_guarantees_test.dart` G22 fails on iOS for this.
 - Android: a row over ~2 MB cannot be read back (rows are read through a 2 MB `CursorWindow`); the read fails with
   `rowTooBig`, the save reports `largeValue`. `input_guarantees_test.dart` G22 "a 10 MB string" / "a 5 MB blob"
   fail on Android for this.
+- Android: a migration step's `rawSql` must write; a `SELECT` fails the step (`migrationFailed`, Android's `execSQL`
+  refuses queries). Put reads into `onMigrate`.
+- Android: a connection opened before a table existed answers "no such table" for it (not "busy") while another
+  connection holds a write transaction: it cannot reload its schema then. The library opens its read pool after the
+  schema sync, so its own tables are not affected; a table created later outside the library (raw SQL from another
+  connection) can be. Found by `db/error_detection_dev34_audit_fixes_test.dart` "a real lock …".
 - Only triggers recreated by a rebuild are checked (`brokenTrigger`); a SQLite build that compiles triggers only when
   they fire reports nothing.
 - A row whose `_fs_metadata` is unreadable and no intact row of the table showed its tags reads a `DateTime` as

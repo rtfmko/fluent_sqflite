@@ -7,7 +7,10 @@ import 'dart:io';
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// The platform's factory (FFI on the host, the device's sqflite on a phone): a second SQLite library in the process
+// would not see the locks of the library's own connections (POSIX locks are per process).
+import 'package:sqflite_common/sqflite.dart' show databaseFactory, getDatabasesPath;
+import 'package:sqflite_common/sqlite_api.dart';
 
 import '../helpers/faults.dart';
 import '../helpers/guarantees.dart';
@@ -364,7 +367,7 @@ void main() {
         await p.saveAll([p.row({'id': 1, 'text': 'a', 'old_name': 'x'}), p.row({'id': 2, 'text': 'b', 'old_name': 'y'})]);
         await d.close(keepFile: true);
         final String path = '${await getDatabasesPath()}/${d.name}.db';
-        final Database raw = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+        final Database raw = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
         final Snapshot before = await snapshotOf(raw);
         await raw.close();
         return (d, before, path);
@@ -378,7 +381,7 @@ void main() {
       final int from = faults.calls.length;
       await dryDb.open([v2()]);
       final int total = faults.calls.skip(from).where(counted).length;
-      final Database migrated = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database migrated = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       final Snapshot after = await snapshotOf(migrated);
       await migrated.close();
       expect(after['notes'], contains('new_name'), reason: 'the dry run migrated');
@@ -401,7 +404,7 @@ void main() {
         expect(injected, isTrue, reason: label);
         if (error != null) {
           expectTypedError(error, reason: label);
-          final Database raw = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+          final Database raw = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
           final Snapshot now = await snapshotOf(raw);
           expect(now.toString() == before.toString() || now.toString() == after.toString(), isTrue, reason: 'G1: $label: the failed start left the file as it was or fully migrated, never in between: $now');
           await expectIntegrity(raw, reason: label);
@@ -430,7 +433,7 @@ void main() {
     test('G20: another connection holds the write lock (BEGIN EXCLUSIVE): the write reports typed, the data is intact, the library recovers when the lock is gone', () async {
       final (GadgetProvider g, String path) = await persistentDb();
       await g.save(Gadget(name: 'before'));
-      final Database other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database other = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await other.execute('PRAGMA busy_timeout = 0');
       await other.execute('BEGIN EXCLUSIVE');
       Object? error;
@@ -454,7 +457,7 @@ void main() {
     test('G20: a read while another connection holds a write lock either answers or reports typed, then recovers', () async {
       final (GadgetProvider g, String path) = await persistentDb();
       await g.save(Gadget(name: 'one'));
-      final Database other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database other = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await other.execute('BEGIN IMMEDIATE');
       await other.insert('gadgets', {'name': 'uncommitted', 'qty': 1});
       Object? error;
@@ -553,7 +556,7 @@ void main() {
     test('G20: DDL by another connection between calls (an extra column and an extra table): the library keeps working and the data is intact', () async {
       final (GadgetProvider g, String path) = await persistentDb();
       await g.save(Gadget(name: 'a', qty: 1));
-      final Database other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database other = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await other.execute('ALTER TABLE gadgets ADD COLUMN foreign_col TEXT');
       await other.execute('CREATE TABLE outsider (id INTEGER PRIMARY KEY, v TEXT)');
       await other.insert('outsider', {'id': 1, 'v': 'mine'});
@@ -568,7 +571,7 @@ void main() {
       if (error != null) expectTypedError(error);
       await db.restart([GadgetProvider()]);
       final GadgetProvider g2 = db.isOpen ? GadgetProvider() : g;
-      final Database raw = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database raw = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       expect((await raw.rawQuery('SELECT v FROM outsider')).single['v'], 'mine', reason: 'G21: the foreign table is not dropped by the library');
       expect((await raw.rawQuery('SELECT name FROM gadgets ORDER BY name')).map((r) => r['name']).toList(), isNotEmpty);
       await expectIntegrity(raw);
@@ -579,7 +582,7 @@ void main() {
     test('G20: writes by another connection between calls are seen by later reads', () async {
       final (GadgetProvider g, String path) = await persistentDb();
       await g.save(Gadget(name: 'a'));
-      final Database other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database other = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await other.insert('gadgets', {'name': 'from outside', 'qty': 3});
       await other.close();
       expect((await g.find(orderBy: 'name')).map((e) => e.name), ['a', 'from outside']);

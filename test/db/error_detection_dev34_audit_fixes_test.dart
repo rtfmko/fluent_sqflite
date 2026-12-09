@@ -66,7 +66,9 @@ void main() {
       File(path).writeAsBytesSync(List<int>.generate(8192, (i) => (i * 7) & 0xff));
       Object? error;
       try {
-        final Database db = await databaseFactory.openDatabase(path);
+        // Read-only: Android's default error handler (used for read-write opens) deletes a damaged file instead of
+        // reporting it; a read-only open keeps the file, so SQLite's own error reaches the app on every platform.
+        final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(readOnly: true));
         await db.rawQuery('SELECT * FROM sqlite_master');
         await db.close();
       } catch (e) {
@@ -75,6 +77,7 @@ void main() {
       expect(error, isA<DatabaseException>());
       expect(TableHelper.isCorrupt(error), isTrue);
       expect(fluentIsBusy(error), isFalse);
+      expect(File(path).existsSync(), isTrue, reason: 'the damaged file is kept');
     });
   });
 
@@ -100,8 +103,11 @@ void main() {
     test('a real lock held by another connection is busy; the typed error says so', () async {
       final String path = p.join(dir.path, 'busy.db');
       final Database a = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
-      final Database b = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await a.execute('CREATE TABLE t (x)');
+      // b opens after the table exists: on Android a connection whose schema is older than the file's answers
+      // "no such table" (not "busy") while another connection holds the lock, since it cannot reload the schema.
+      final Database b = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      expect(await b.rawQuery('SELECT count(*) AS n FROM t'), [{'n': 0}]);
       await b.rawQuery('PRAGMA busy_timeout = 0');
       await a.execute('BEGIN IMMEDIATE');
       Object? error;

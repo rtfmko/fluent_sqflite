@@ -267,6 +267,14 @@ class FluentEngine {
   int _totalWaitMs = 0;
   int _maxWaitMs = 0;
 
+  /// Sets the scheduler counters of [stats] back to zero (tests: the counters belong to the process, and test files
+  /// that share one process, as on a device, would otherwise see each other's calls).
+  @visibleForTesting
+  void resetCounters() {
+    _startedTasks = _completedTasks = _collapsedReads = _mergedSaves = _batchedLookups = _splitBatches = _adoptedReads = 0;
+    _totalWaitMs = _maxWaitMs = 0;
+  }
+
   /// Number of relations per table, per database: adds to the weight of reads that load relations.
   final Map<String, Map<String, int>> _dbRelationsCount = {};
 

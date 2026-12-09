@@ -573,7 +573,9 @@ void main() {
       DynamicProvider('w', cols(() => [FluentDbColumn.text('x'), FluentDbColumn.integer('y')])),
     ];
 
-    test('G1: a failure at every statement of the start fails typed (or the start completes), the file is then unchanged, and the next start without the fault works', () async {
+    test('G1: a failure at every statement of the start fails typed (or the start completes), the file is then unchanged, and the next start without the fault works',
+        // Its own limit: the device suite ignores the file's @Timeout (30 s there), and a phone needs over 30 s for this.
+        timeout: const Timeout(Duration(minutes: 3)), () async {
       final DateTime fixed = DateTime.utc(2026, 5, 5, 12);
       Future<void> prepare() async {
         await db.close(); // deletes the file

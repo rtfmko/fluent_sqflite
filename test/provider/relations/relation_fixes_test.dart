@@ -238,7 +238,11 @@ void main() {
 
     test('a moderate list loads in one query per relation (no N+1)', () async {
       await seed(5);
+      // The first read of a table may cost one-time statements (on phones the row-size probe of paged reads, the
+      // column read of the name check): measure from the second read, and keep the first within one extra per table.
+      final int first = await readsOf(() => articles.findAll());
       final int few = await readsOf(() => articles.findAll());
+      expect(first - few, lessThanOrEqualTo(5), reason: 'one-time statements, at most one per table:\n${counter.statements.join('\n')}');
       await articles.db.execute('DELETE FROM articles_tags');
       await articles.db.execute('DELETE FROM comments');
       await articles.db.execute('DELETE FROM articles');
@@ -251,6 +255,7 @@ void main() {
 
     test('above the chunk size the number of queries grows per chunk, not per row', () async {
       await seed(2000);
+      await articles.findAll(); // one-time statements of the first read (see the test above)
       final int reads = await readsOf(() => articles.findAll());
       // articles + author / editor / comments / tags in 3 chunks each (editor has no keys: no query).
       expect(reads, lessThanOrEqualTo(1 + 3 * 3 + 3), reason: 'statements:\n${counter.statements.join('\n')}');
