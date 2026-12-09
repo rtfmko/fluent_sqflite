@@ -7,19 +7,21 @@ library;
 import 'dart:io';
 
 import 'package:fluent_sqflite/src/internal.dart';
+import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite_common/sqflite.dart' show databaseFactory, getDatabasesPath;
+import 'package:sqflite_common/sqlite_api.dart';
 import 'package:sqflite_common/src/exception.dart' show SqfliteDatabaseException;
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 SqfliteDatabaseException sqlite(String message, {String? sql, List<Object?>? args, int? code}) =>
     SqfliteDatabaseException(message, sql == null ? null : {'sql': sql, 'arguments': args ?? const []}, resultCode: code);
 
 void main() {
-  sqfliteFfiInit();
+  setUpFluentTests(); // FFI on the host, the platform's sqflite on a device (FLUENT_TEST_PLATFORM)
   late Directory dir;
 
-  setUp(() async => dir = await Directory.systemTemp.createTemp('fluent_errors_'));
+  setUp(() async => dir = await Directory(await getDatabasesPath()).createTemp('fluent_errors_'));
   tearDown(() async {
     try {
       await dir.delete(recursive: true);
@@ -64,7 +66,7 @@ void main() {
       File(path).writeAsBytesSync(List<int>.generate(8192, (i) => (i * 7) & 0xff));
       Object? error;
       try {
-        final Database db = await databaseFactoryFfi.openDatabase(path);
+        final Database db = await databaseFactory.openDatabase(path);
         await db.rawQuery('SELECT * FROM sqlite_master');
         await db.close();
       } catch (e) {
@@ -97,8 +99,8 @@ void main() {
 
     test('a real lock held by another connection is busy; the typed error says so', () async {
       final String path = p.join(dir.path, 'busy.db');
-      final Database a = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
-      final Database b = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database a = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database b = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await a.execute('CREATE TABLE t (x)');
       await b.rawQuery('PRAGMA busy_timeout = 0');
       await a.execute('BEGIN IMMEDIATE');

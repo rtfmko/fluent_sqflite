@@ -4,27 +4,29 @@
 import 'package:integration_test/integration_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../../test/provider/mapping/input_guarantees_test.dart' as t0;
-import '../../../test/provider/mapping/mapping_audit2_test.dart' as t1;
-import '../../../test/provider/mapping/mapping_audit_fixes_test.dart' as t2;
-import '../../../test/provider/mapping/mapping_audit_probes_test.dart' as t3;
-import '../../../test/provider/mapping/mapping_edges_test.dart' as t4;
-import '../../../test/provider/mapping/mapping_round3_test.dart' as t5;
-import '../../../test/provider/mapping/row_decoding_mutation_test.dart' as t6;
-import '../../../test/provider/mapping/row_writing_mutation_test.dart' as t7;
-import '../../../test/provider/mapping/serialization_test.dart' as t8;
-import '../../../test/provider/mapping/values_guarantees_test.dart' as t9;
+import '../../../test/provider/mapping/converter_null_test.dart' as t0;
+import '../../../test/provider/mapping/input_guarantees_test.dart' as t1;
+import '../../../test/provider/mapping/mapping_audit2_test.dart' as t2;
+import '../../../test/provider/mapping/mapping_audit_fixes_test.dart' as t3;
+import '../../../test/provider/mapping/mapping_audit_probes_test.dart' as t4;
+import '../../../test/provider/mapping/mapping_edges_test.dart' as t5;
+import '../../../test/provider/mapping/mapping_round3_test.dart' as t6;
+import '../../../test/provider/mapping/row_decoding_mutation_test.dart' as t7;
+import '../../../test/provider/mapping/row_writing_mutation_test.dart' as t8;
+import '../../../test/provider/mapping/serialization_test.dart' as t9;
+import '../../../test/provider/mapping/values_guarantees_test.dart' as t10;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  group('provider/mapping/input_guarantees_test.dart', t0.main);
-  group('provider/mapping/mapping_audit2_test.dart', t1.main);
-  group('provider/mapping/mapping_audit_fixes_test.dart', t2.main);
-  group('provider/mapping/mapping_audit_probes_test.dart', t3.main);
-  group('provider/mapping/mapping_edges_test.dart', t4.main);
-  group('provider/mapping/mapping_round3_test.dart', t5.main);
-  group('provider/mapping/row_decoding_mutation_test.dart', t6.main);
-  group('provider/mapping/row_writing_mutation_test.dart', t7.main);
-  group('provider/mapping/serialization_test.dart', t8.main);
-  group('provider/mapping/values_guarantees_test.dart', t9.main);
+  group('provider/mapping/converter_null_test.dart', t0.main);
+  group('provider/mapping/input_guarantees_test.dart', t1.main);
+  group('provider/mapping/mapping_audit2_test.dart', t2.main);
+  group('provider/mapping/mapping_audit_fixes_test.dart', t3.main);
+  group('provider/mapping/mapping_audit_probes_test.dart', t4.main);
+  group('provider/mapping/mapping_edges_test.dart', t5.main);
+  group('provider/mapping/mapping_round3_test.dart', t6.main);
+  group('provider/mapping/row_decoding_mutation_test.dart', t7.main);
+  group('provider/mapping/row_writing_mutation_test.dart', t8.main);
+  group('provider/mapping/serialization_test.dart', t9.main);
+  group('provider/mapping/values_guarantees_test.dart', t10.main);
 }

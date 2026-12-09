@@ -5,16 +5,18 @@ import 'package:integration_test/integration_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../test/analyzer/analyzer_detectors_test.dart' as t0;
-import '../../../test/analyzer/analyzer_mutation_test.dart' as t1;
-import '../../../test/analyzer/analyzer_queue_mutation_test.dart' as t2;
-import '../../../test/analyzer/analyzer_test.dart' as t3;
-import '../../../test/analyzer/raw_sql_values_test.dart' as t4;
+import '../../../test/analyzer/analyzer_dev34_audit_fixes_test.dart' as t1;
+import '../../../test/analyzer/analyzer_mutation_test.dart' as t2;
+import '../../../test/analyzer/analyzer_queue_mutation_test.dart' as t3;
+import '../../../test/analyzer/analyzer_test.dart' as t4;
+import '../../../test/analyzer/raw_sql_values_test.dart' as t5;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   group('analyzer/analyzer_detectors_test.dart', t0.main);
-  group('analyzer/analyzer_mutation_test.dart', t1.main);
-  group('analyzer/analyzer_queue_mutation_test.dart', t2.main);
-  group('analyzer/analyzer_test.dart', t3.main);
-  group('analyzer/raw_sql_values_test.dart', t4.main);
+  group('analyzer/analyzer_dev34_audit_fixes_test.dart', t1.main);
+  group('analyzer/analyzer_mutation_test.dart', t2.main);
+  group('analyzer/analyzer_queue_mutation_test.dart', t3.main);
+  group('analyzer/analyzer_test.dart', t4.main);
+  group('analyzer/raw_sql_values_test.dart', t5.main);
 }

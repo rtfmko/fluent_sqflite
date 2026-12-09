@@ -11,7 +11,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart' show OpenDatabaseOptions, databaseFactoryFfi;
+import 'package:sqflite_common/sqflite.dart' show OpenDatabaseOptions, databaseFactory; // the platform's on a device
 
 import '../../helpers/query_counter.dart';
 import '../../helpers/schema_models.dart';
@@ -389,7 +389,7 @@ void main() {
               db.clock.advance(const Duration(minutes: 3));
               await quiet();
             }
-            final other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+            final other = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
             final int until = (await other.rawQuery('SELECT alive_until FROM __fluent_sync_owner')).single['alive_until']! as int;
             await other.close();
             margins.add(until - db.clock.now.millisecondsSinceEpoch);

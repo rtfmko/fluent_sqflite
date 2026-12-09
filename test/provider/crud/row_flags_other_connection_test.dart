@@ -8,7 +8,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart' show Database, OpenDatabaseOptions, databaseFactoryFfi;
+import 'package:sqflite_common/sqflite.dart' show Database, OpenDatabaseOptions, databaseFactory; // the platform's on a device
 
 import '../../helpers/relation_models.dart';
 
@@ -35,7 +35,7 @@ void main() {
 
   /// Runs [sql] on a second connection to the same file (as a worker isolate would).
   Future<void> other(String sql, [List<Object?> args = const []]) async {
-    final Database o = await databaseFactoryFfi.openDatabase(comments.db.path, options: OpenDatabaseOptions(singleInstance: false));
+    final Database o = await databaseFactory.openDatabase(comments.db.path, options: OpenDatabaseOptions(singleInstance: false));
     try {
       await o.rawUpdate(sql, args);
     } finally {
