@@ -299,10 +299,14 @@ void main() {
       for (final String suffix in ['-journal', '-wal', '-shm']) {
         expect(File('$path$suffix').existsSync(), File('$plain$suffix').existsSync(), reason: suffix);
       }
-      // Every row is in the main file: a copy of the .db alone has them all.
+      // Every row is in the main file: a copy of the .db alone (no -wal beside it) has them all. Opened read-write: the
+      // header still says WAL, and a read-only WAL open without its -shm fails on iOS ("unable to open database file").
       final String copy = await fileOf('db10_copy');
+      for (final String suffix in ['-journal', '-wal', '-shm']) {
+        if (File('$copy$suffix').existsSync()) File('$copy$suffix').deleteSync();
+      }
       File(path).copySync(copy);
-      final Database read = await databaseFactory.openDatabase(copy, options: OpenDatabaseOptions(readOnly: true));
+      final Database read = await databaseFactory.openDatabase(copy, options: OpenDatabaseOptions(singleInstance: false));
       expect(await read.rawQuery('SELECT t FROM close_items'), [{'t': 'old'}]);
       await read.close();
     });
