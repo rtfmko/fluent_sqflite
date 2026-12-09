@@ -1,7 +1,7 @@
 // Stress: one big table of wide rows (G1, G6, G7, G12, G16, G19 on a big world).
 //
 // scaled(5000) rows of nine columns of every built-in kind (int, double, bool, UTC DateTime, text, blob, JSON list),
-// with ties in the paging column, a share of wide rows (256 KB text + 64 KB blob) and three huge ones (4 MB + 4 MB).
+// with ties in the paging column, a share of wide rows (256 KB text + 64 KB blob) and three huge ones (4 MB + 4 MB; 768 KB + 768 KB on Android, whose CursorWindow holds 2 MB).
 // Steps: bulk insert, count, a keyset walk over every page, a full read compared with the reference, a burst of
 // unawaited writes and reads (every read sees the writes called before it), a rolled-back and a committed big
 // transaction, the full comparison again and the file's integrity.
@@ -9,6 +9,7 @@
 // FLUENT_STRESS=20 bash tool/mirror_test.sh stress test/stress/big_db_stress_test.dart
 library;
 
+import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -86,6 +87,8 @@ void main() {
     String text(int length) => String.fromCharCodes([for (int i = 0; i < length; i++) 32 + r.nextInt(0x24F - 32)]);
     Uint8List bytes(int length) => Uint8List.fromList([for (int i = 0; i < length; i++) r.nextInt(256)]);
     int wideRows = 0;
+    // Android reads a row through a 2 MB CursorWindow (rowTooBig): the huge rows stay below it there.
+    final int hugeSize = Platform.isAndroid ? 768 << 10 : 4 << 20;
     Wide make(int id) {
       final bool huge = id <= 3;
       final bool wide = !huge && id % 50 == 0 && wideRows++ < 200;
@@ -96,8 +99,8 @@ void main() {
         price: (r.nextDouble() - 0.5) * 1e6,
         flag: r.nextBool(),
         at: DateTime.fromMillisecondsSinceEpoch(r.nextInt(1 << 31) * 1000 + r.nextInt(1000), isUtc: true),
-        blob: bytes(huge ? 4 << 20 : wide ? 64 << 10 : r.nextInt(256)),
-        body: huge ? 'x' * (4 << 20) : wide ? text(256 << 10) : text(r.nextInt(200)),
+        blob: bytes(huge ? hugeSize : wide ? 64 << 10 : r.nextInt(256)),
+        body: huge ? 'x' * hugeSize : wide ? text(256 << 10) : text(r.nextInt(200)),
         tags: [for (int i = r.nextInt(6); i > 0; i--) text(8)],
       );
     }

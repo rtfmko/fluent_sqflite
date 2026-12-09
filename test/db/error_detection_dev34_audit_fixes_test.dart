@@ -1,0 +1,123 @@
+// Fixes from the audit of dev.3 / dev.4 (KNOWN_BUGS 19, 20): a damaged file and a busy database are recognized by
+// SQLite's result code or its own message, never by the statement, its arguments or an app's error text; a table lock
+// of the same connection (SQLITE_LOCKED) is not "another connection holds the lock" and is not retried.
+@Timeout(Duration(seconds: 20))
+library;
+
+import 'dart:io';
+
+import 'package:fluent_sqflite/src/internal.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common/src/exception.dart' show SqfliteDatabaseException;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+SqfliteDatabaseException sqlite(String message, {String? sql, List<Object?>? args, int? code}) =>
+    SqfliteDatabaseException(message, sql == null ? null : {'sql': sql, 'arguments': args ?? const []}, resultCode: code);
+
+void main() {
+  sqfliteFfiInit();
+  late Directory dir;
+
+  setUp(() async => dir = await Directory.systemTemp.createTemp('fluent_errors_'));
+  tearDown(() async {
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+  });
+
+  group('damaged file (19)', () {
+    test('SQLite saying so, by message or by code (also the extended codes)', () {
+      expect(TableHelper.isCorrupt(sqlite('file is not a database (code 26 SQLITE_NOTADB)')), isTrue);
+      expect(TableHelper.isCorrupt(sqlite('database disk image is malformed (code 11)')), isTrue);
+      expect(TableHelper.isCorrupt(sqlite('whatever', code: 11)), isTrue);
+      expect(TableHelper.isCorrupt(sqlite('whatever', code: 26)), isTrue);
+      expect(TableHelper.isCorrupt(sqlite('whatever', code: 11 | (1 << 8))), isTrue, reason: 'SQLITE_CORRUPT_VTAB (extended)');
+    });
+
+    test('a known code that is not corruption wins over words in the text', () {
+      expect(TableHelper.isCorrupt(sqlite('file is not a database', code: 19)), isFalse);
+      expect(TableHelper.isCorrupt(sqlite('x', code: 1)), isFalse);
+    });
+
+    test('the statement or its arguments never count', () {
+      final SqfliteDatabaseException e = sqlite(
+        'UNIQUE constraint failed: notes.text (code 2067)',
+        sql: "INSERT INTO notes (text) VALUES ('database disk image is malformed (code 11)')",
+        args: ['file is not a database (code 26)'],
+      );
+      expect(TableHelper.isCorrupt(e), isFalse);
+      expect(TableHelper.isCorrupt(e.toString()), isFalse, reason: 'the text form too: only what comes before sql / args');
+      expect(TableHelper.isCorrupt("DatabaseException(no such table: x) sql 'SELECT ''(code 11)''' args []"), isFalse);
+    });
+
+    test("an app's own error never counts, also inside a library error", () {
+      expect(TableHelper.isCorrupt(StateError('migration 3 failed (code 11)')), isFalse);
+      expect(TableHelper.isCorrupt(FluentSchemaException('Migration of "notes" failed: (code 11) in my step', cause: StateError('(code 26)'))), isFalse);
+      expect(TableHelper.isCorrupt(FluentSchemaException('Migration failed', cause: sqlite('database disk image is malformed'))), isTrue, reason: 'the cause is SQLite');
+      expect(TableHelper.isCorrupt(FluentQueryException('x', code: FluentErrorCode.databaseCorrupt)), isTrue);
+      expect(TableHelper.isCorrupt(null), isFalse);
+    });
+
+    test('a real damaged file', () async {
+      final String path = p.join(dir.path, 'bad.db');
+      File(path).writeAsBytesSync(List<int>.generate(8192, (i) => (i * 7) & 0xff));
+      Object? error;
+      try {
+        final Database db = await databaseFactoryFfi.openDatabase(path);
+        await db.rawQuery('SELECT * FROM sqlite_master');
+        await db.close();
+      } catch (e) {
+        error = e;
+      }
+      expect(error, isA<DatabaseException>());
+      expect(TableHelper.isCorrupt(error), isTrue);
+      expect(fluentIsBusy(error), isFalse);
+    });
+  });
+
+  group('busy database (20)', () {
+    test('SQLITE_BUSY counts; SQLITE_LOCKED (same connection) does not', () {
+      expect(fluentIsBusy(sqlite('database is locked (code 5 SQLITE_BUSY)')), isTrue);
+      expect(fluentIsBusy(sqlite('x', code: 5)), isTrue);
+      expect(fluentIsBusy(sqlite('x', code: 5 | (2 << 8))), isTrue, reason: 'SQLITE_BUSY_SNAPSHOT (extended)');
+      expect(fluentIsBusy(sqlite('database table is locked (code 6 SQLITE_LOCKED)')), isFalse);
+      expect(fluentIsBusy(sqlite('x', code: 6)), isFalse);
+      expect(fluentIsBusy('database table is locked: notes'), isFalse);
+      expect(fluentIsBusy('SQLITE_LOCKED'), isFalse);
+    });
+
+    test('the statement, its arguments and app errors never count', () {
+      expect(fluentIsBusy(sqlite('constraint failed (code 19)', sql: "SELECT 'database is locked'", args: ['SQLITE_BUSY'])), isFalse);
+      expect(fluentIsBusy(StateError('database is locked')), isFalse);
+      expect(fluentIsBusy(FluentSyncException('server: database is locked', statusCode: 503)), isFalse);
+      expect(fluentIsBusy(FluentQueryException('busy', cause: sqlite('database is locked'))), isTrue, reason: 'the cause is SQLite');
+      expect(fluentIsBusy(null), isFalse);
+    });
+
+    test('a real lock held by another connection is busy; the typed error says so', () async {
+      final String path = p.join(dir.path, 'busy.db');
+      final Database a = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final Database b = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      await a.execute('CREATE TABLE t (x)');
+      await b.rawQuery('PRAGMA busy_timeout = 0');
+      await a.execute('BEGIN IMMEDIATE');
+      Object? error;
+      try {
+        await b.execute('INSERT INTO t VALUES (1)');
+      } catch (e) {
+        error = e;
+      }
+      await a.execute('ROLLBACK');
+      await a.close();
+      await b.close();
+      expect(fluentIsBusy(error), isTrue);
+      expect(TableHelper.isCorrupt(error), isFalse);
+      expect(FluentTransactionScope.sqlError('busy', error! as DatabaseException, StackTrace.current).code, FluentErrorCode.databaseBusy);
+    });
+
+    test('a locked table is a plain SQL error, not databaseBusy', () {
+      expect(FluentTransactionScope.sqlError('busy', sqlite('database table is locked (code 6)'), StackTrace.current).code, FluentErrorCode.sqlError);
+    });
+  });
+}

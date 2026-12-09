@@ -132,9 +132,10 @@ class FluentConfig {
 
   /// This config with every interval that cannot work (zero or negative: a timer that never waits, a watchdog that
   /// fires at once) replaced by its default, and maintenance intervals below [minMaintenanceInterval] raised to it;
-  /// [onFixed] hears each replacement (`name`, the bad value, the value used).
+  /// [onFixed] hears each replacement of an interval (`name`, the bad value, the value used), [onReaders] a
+  /// `readConnections` outside 0 to 4 (the bad value, the value used).
   @internal
-  FluentConfig withSafeIntervals(void Function(String name, Duration bad, Duration fallback) onFixed) {
+  FluentConfig withSafeIntervals(void Function(String name, Duration bad, Duration fallback) onFixed, {void Function(int bad, int used)? onReaders}) {
     const FluentConfig defaults = FluentConfig();
     Duration? check(String name, Duration? value, Duration? fallback, {Duration? min}) {
       if (value == null) return value;
@@ -157,7 +158,7 @@ class FluentConfig {
     final int? readers = readConnections;
     final int? safeReaders = readers?.clamp(0, 4);
     if (readers != null && safeReaders != readers) {
-      onFixed('readConnections', Duration(milliseconds: readers), Duration(milliseconds: safeReaders!));
+      onReaders?.call(readers, safeReaders!);
     }
     if (safeReaders == readConnections && identical(tx, transactionWatchdog) && identical(committed, committedReadTimeout) && identical(pause, pauseWatchdog) && identical(purge, trashPurgeInterval) && identical(optimize, optimizeInterval)) return this;
     return FluentConfig(

@@ -111,8 +111,9 @@ lost keys (a reinstall), a locked phone, damaged files: see the guide.
   `close`), `FluentSecretStore` (read / write / update / watch / refresh / session / importOnce / signOut / remove),
   `FluentSecretSession`, `FluentSecretsConfig`, `FluentKeyProvider` (`platform()`, `fromKey()`, `memory()`) — see
   [doc/secrets.md](doc/secrets.md).
-* `FluentBackgroundSync.runTask(...)` — one task (tests). Returns `false` only for errors a later try may fix (Android
-  then retries); a skipped run is a success.
+* `FluentBackgroundSync.runTask(...)` — one task (tests). Returns `false` only for errors a later try may fix
+  (`FluentSyncRunReport.retryLater`: no answer, 5xx / 408 / 429, a thrown callback; Android then retries); 401 / 403
+  and refused data are a success (a retry would fail the same way; the app shows them), as is a skipped run.
 
 ## Platform setup
 

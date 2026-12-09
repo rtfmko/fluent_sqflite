@@ -130,8 +130,23 @@ class FluentLog {
   /// unless `showSqlArguments` is on; a [FluentException] redacts its own texts.
   static Object? _redactedError(Object? error) {
     if (error == null || _showSqlArguments || error is FluentException || error is FluentRedactedError) return error;
-    return FluentRedactedError(type: '${error.runtimeType}', message: redact('$error'));
+    return FluentRedactedError(type: '${error.runtimeType}', message: redact(textOf(error)));
   }
+
+  /// The text of [error] (`toString`), never throwing: an app's error whose `toString` throws becomes its type name.
+  /// Long texts are cut at [max] characters (they are stored and logged).
+  static String textOf(Object? error, {int max = 2000}) {
+    String text;
+    try {
+      text = '$error';
+    } catch (_) {
+      text = 'Instance of ${error.runtimeType} (its toString() threw)';
+    }
+    return text.length <= max ? text : '${text.substring(0, max)}… (${text.length - max} more characters)';
+  }
+
+  /// [textOf] with SQL arguments and paths hidden ([redact]).
+  static String redactError(Object? error) => redact(textOf(error));
 
   static FluentIssue _redactedIssue(FluentIssue i) {
     final Object? error = _redactedError(i.error);
@@ -270,6 +285,11 @@ class FluentLog {
   @internal
   static const Object deferKey = #fluentDeferReport;
 
+  /// Zone marker of a call that runs in a write group: its error is logged by the engine once the group committed (a
+  /// group whose transaction fails runs its calls again, one by one, and they log then).
+  @internal
+  static const Object groupKey = #fluentGroupPart;
+
   /// Logs [exception] once (as a warning: the caller receives it) and returns it, for `throw FluentLog.raise(e)`.
   ///
   /// Inside a provider call the logging is left to the end of the call.
@@ -285,7 +305,7 @@ class FluentLog {
       error.reported = true;
       _log(FluentLogLevel.warning, error.message, tag: tag, hint: error.hint, context: context, error: error, stackTrace: error.stackTrace);
     } else {
-      _log(FluentLogLevel.warning, 'Unexpected error: $error', tag: tag, context: context, error: error, stackTrace: stackTrace);
+      _log(FluentLogLevel.warning, 'Unexpected error: ${textOf(error)}', tag: tag, context: context, error: error, stackTrace: stackTrace);
     }
   }
 

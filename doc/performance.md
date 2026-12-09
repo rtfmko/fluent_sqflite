@@ -54,6 +54,11 @@ If the isolate itself fails (an unsendable factory, a resource problem), the nex
 on the UI isolate, then the isolate is tried again; each repeated failure doubles the pause (up to 64 batches). Both
 steps are reported as `isolateFallback`.
 
+**Big results on phones:** sqflite on Android and iOS sends a query result to Dart as one platform message (on
+Android built in the Java heap, which a result of about 100 MB overflows). There a read that may return many rows is
+fetched through a cursor in pages of about 4 MB, sized from the table's own rows; a read that fits one page is still
+one message. Nothing to set up; reading huge tables in pages (`findPage`) is still faster.
+
 ## Diagnostics and the tuner
 
 The library measures its own calls, suggests fixes and — if you allow it — improves things by itself. One setting

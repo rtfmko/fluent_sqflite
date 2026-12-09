@@ -255,6 +255,16 @@ void main() {
     server = Server(stressScale() + 100, failPercent: 0); // the chaos here is the app taking over (network failures: scenario 1)
     concurrency = 8;
     dbName = 'chaos_both';
+    if (stressOnDevice) {
+      // The worker isolate opens the file through FFI SQLite; two SQLite libraries in one process do not see each
+      // other's locks (the file would be damaged), so on a device the app side uses FFI too.
+      final String dir = await getDatabasesPath();
+      final DatabaseFactory platform = databaseFactory;
+      sqfliteFfiInit();
+      databaseFactoryOrNull = databaseFactoryFfi;
+      await databaseFactory.setDatabasesPath(dir);
+      addTearDown(() => databaseFactoryOrNull = platform);
+    }
     final int orders = 1700 * stressScale().clamp(1, 10);
     final int more = 1000;
     final List<String> expected = [];

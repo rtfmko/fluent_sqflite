@@ -7,10 +7,39 @@ part of '../../core/fluent_sqlite_internal.dart';
 /// The options of one [FluentTask]: condition, order, paging, projection, raw SQL and write settings. The action
 /// (`FluentDbAction`) says what to do, the helper with what.
 class TableHelper {
-  /// Whether the text of a SQLite error says the file is damaged or not a database (`SQLITE_NOTADB` / `SQLITE_CORRUPT`).
+  /// Whether a SQLite error says the file is damaged or not a database (`SQLITE_NOTADB` / `SQLITE_CORRUPT`).
+  ///
+  /// Its result code when it has one, else SQLite's message only: never the statement or the arguments the error text
+  /// also carries, nor an app's own error (a migration that mentions `(code 11)`). Follows the causes of library errors.
   static bool isCorrupt(Object? error) {
-    if (error == null) return false;
-    return RegExp(r'file is not a database|database disk image is malformed|SQLITE_NOTADB|SQLITE_CORRUPT|\(code (26|11)', caseSensitive: false).hasMatch('$error');
+    Object? e = error;
+    for (int i = 0; i < 8 && e != null; i++) {
+      if (e is FluentException) {
+        if (e.code == FluentErrorCode.databaseCorrupt) return true;
+        e = e.cause;
+        continue;
+      }
+      if (e is DatabaseException) {
+        final int? code = e.getResultCode();
+        if (code != null && code != 0) return (code & 0xff) == 26 || (code & 0xff) == 11;
+      } else if (e is! String) {
+        return false; // an app's error: whatever its text says
+      }
+      return _corrupt.hasMatch(_sqliteMessage(e is String ? e : FluentLog.textOf(e)));
+    }
+    return false;
+  }
+
+  static final RegExp _corrupt = RegExp(r'file is not a database|database disk image is malformed|SQLITE_NOTADB|SQLITE_CORRUPT|\(code (?:26|11)\b', caseSensitive: false);
+
+  /// The SQLite part of an error text: what comes before the statement (` sql '...'`) and its arguments.
+  static String _sqliteMessage(String text) {
+    int end = text.length;
+    for (final String marker in const [" sql '", ', sql ', ' args [', '; sql ']) {
+      final int at = text.indexOf(marker);
+      if (at >= 0 && at < end) end = at;
+    }
+    return text.substring(0, end);
   }
 
   /// The most rows a read returns (`LIMIT`).

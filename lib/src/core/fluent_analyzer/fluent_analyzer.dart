@@ -86,9 +86,19 @@ class FluentAnalyzer {
   /// them as arguments; free text (spaces, `@`, quotes, ...) needs only two.
   static const int sqlValuesDistinct = 8;
 
-  /// The most raw SQL shapes remembered for `sqlValues`; new shapes are not looked at beyond it.
-  static const int _maxSqlShapes = 500;
+  /// The most raw SQL shapes remembered for `sqlValues`; beyond it the shape unused the longest is forgotten.
+  @visibleForTesting
+  static const int maxSqlShapes = 500;
+  static const int _maxSqlShapes = maxSqlShapes;
   final Map<String, _SqlShapeValues> _sqlShapes = {};
+
+  /// How many raw SQL shapes are remembered now (tests).
+  @visibleForTesting
+  int get sqlShapeCount => _sqlShapes.length;
+
+  /// Whether the call-pattern counter [key] is kept (tests).
+  @visibleForTesting
+  bool keepsBurst(String key) => _bursts.containsKey(key);
 
   /// Treats the build as a release build (tests).
   @visibleForTesting
@@ -132,7 +142,9 @@ class FluentAnalyzer {
 
   int _bump(String key, {int span = 0}) {
     final int now = _now;
-    final _Burst b = _bursts[key] ??= _Burst(now);
+    // Moved to the end on every use: the map's order is the order of last use, so pruning drops the idle counters.
+    final _Burst b = _bursts.remove(key) ?? _Burst(now);
+    _bursts[key] = b;
     if (now - b.start > (span == 0 ? window.inMilliseconds : span)) {
       b
         ..start = now
@@ -144,7 +156,7 @@ class FluentAnalyzer {
     if (_bursts.length > _maxBursts && now - _prunedAt >= 1000) {
       _prunedAt = now;
       _bursts.removeWhere((_, v) => now - v.last > pollingSpan);
-      // Still full (many distinct reads within the polling span): drop the oldest half (insertion order).
+      // Still full (many distinct reads within the polling span): drop the half used the longest ago.
       if (_bursts.length > _maxBursts) _bursts.keys.take(_bursts.length - _maxBursts ~/ 2).toList().forEach(_bursts.remove);
     }
     return b.count;

@@ -56,8 +56,14 @@ class FluentSecretsPlugin : FlutterPlugin, MethodCallHandler {
     override fun onMethodCall(call: MethodCall, result: Result) {
         try {
             (worker ?: throw java.util.concurrent.RejectedExecutionException()).execute {
-                val answer = SecretsAnswer.of(call.method, { name -> call.argument<Any>(name) }, { context.noBackupFilesDir.absolutePath }, keys)
-                if (call.method == "wrap") call.argument<ByteArray>("key")?.fill(0) // the channel's copy of the store key
+                // Every call gets an answer, also when something here throws: a Dart call never waits forever.
+                val answer = try {
+                    SecretsAnswer.of(call.method, { name -> call.argument<Any>(name) }, { context.noBackupFilesDir.absolutePath }, keys)
+                } catch (e: Throwable) {
+                    SecretsAnswer.Error("unavailable", e.javaClass.simpleName)
+                } finally {
+                    if (call.method == "wrap") (call.argument<Any>("key") as? ByteArray)?.fill(0) // the channel's copy of the store key
+                }
                 main.post {
                     when (answer) {
                         is SecretsAnswer.Value -> {
@@ -77,7 +83,10 @@ class FluentSecretsPlugin : FlutterPlugin, MethodCallHandler {
 
 /** The keys of the Android Keystore (AES-256-GCM, randomized encryption, never exported). */
 class AndroidKeySource : KeySource {
-    private fun store(): KeyStore = KeyStore.getInstance(STORE).apply { load(null) }
+    // Loaded once per plugin (one worker thread uses it); a failed load is tried again on the next call.
+    private var loaded: KeyStore? = null
+
+    private fun store(): KeyStore = loaded ?: KeyStore.getInstance(STORE).apply { load(null) }.also { loaded = it }
 
     override fun newKey(): Pair<String, SecretKey> {
         val bytes = ByteArray(12).also { SecureRandom().nextBytes(it) }

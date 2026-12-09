@@ -52,7 +52,9 @@ mixin FluentSqlSanitizer {
       return;
     }
     if (stored is! String) return;
-    if (stored.length * 3 > largeValueBytes) {
+    if (stored.length > largeValueBytes) {
+      _reportLarge(stored.length, tableName, key); // UTF-8 has at least one byte per UTF-16 unit: no need to count
+    } else if (stored.length * 3 > largeValueBytes) {
       final int bytes = _utf8Length(stored);
       if (bytes > largeValueBytes) _reportLarge(bytes, tableName, key);
     }

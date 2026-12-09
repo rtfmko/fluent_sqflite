@@ -72,6 +72,16 @@ void main() {
     expect([for (final FluentIssue i in large()) i.subject], ['data', 'body']);
   });
 
+  test('the threshold edges: ASCII up to 1 MB stays quiet, one byte more is reported; multi-byte text by its UTF-8 size', () async {
+    await docs.save(Doc(body: 'a' * FluentSqlSanitizer.largeValueBytes));
+    await docs.save(Doc(body: 'a' * 600000));
+    expect(large(), isEmpty, reason: '1 MB exactly is not over it');
+    await docs.save(Doc(body: 'é' * 524288)); // two bytes each: exactly 1 MB
+    expect(large(), isEmpty);
+    await docs.save(Doc(body: 'é' * 524289));
+    expect([for (final FluentIssue i in large()) i.subject], ['body']);
+  });
+
   test('text counts its UTF-8 bytes: 400k three-byte characters are over 1 MB', () async {
     await docs.save(Doc(body: '€' * 400000));
     expect([for (final FluentIssue i in large()) i.subject], ['body']);

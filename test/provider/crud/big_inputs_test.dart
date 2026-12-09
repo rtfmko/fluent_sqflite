@@ -163,6 +163,28 @@ void main() {
       expect(await p.count(), 1500);
     });
 
+    // KNOWN_BUGS 8: a long list of composite keys is a temporary table with an index, so the lookup does not compare
+    // every row with every list entry; a list of simple keys needs none (its column is the key of the table).
+    test('a long composite-key list gets an index on its temporary table; a simple-key list does not', () async {
+      final FluentDbColumn a = FluentDbColumn.text('a').copyWith(isPrimaryKey: true);
+      final FluentDbColumn b = FluentDbColumn.integer('b').copyWith(isPrimaryKey: true);
+      final DynamicProvider p = DynamicProvider.spec('pairs2', TableSpec(columns: () => [a, b, FluentDbColumn.text('name')], keys: () => [a, b]));
+      final DynamicProvider q = DynamicProvider('singles', () => [FluentDbColumn.integer('id'), FluentDbColumn.text('name')]);
+      await db.open([p, q]);
+      await p.saveAll([for (int i = 0; i < 1200; i++) p.row({'a': 'k${i % 5}', 'b': i, 'name': 'n$i'})]);
+      await q.saveAll([for (int i = 0; i < 1200; i++) q.row({'id': i, 'name': 'n$i'})]);
+      List<String> indexes() => [for (final String s in counter.statements) if (s.contains('CREATE INDEX IF NOT EXISTS temp.')) s];
+      counter.statements.clear();
+      final List<FluentKey> keys = [for (int i = 0; i < 1200; i += 2) FluentKey({'a': 'k${i % 5}', 'b': i})];
+      expect((await p.find(where: FluentFilter.ids(keys))).length, 600);
+      expect(indexes(), hasLength(1));
+      expect(await p.count(where: FluentFilter.ids([...keys, FluentKey({'a': 'k9', 'b': 0})])), 600, reason: 'a missing key matches nothing');
+      expect(indexes(), hasLength(2), reason: 'one per temporary table');
+      counter.statements.clear();
+      expect((await q.find(where: FluentFilter.ids([for (int i = 0; i < 1000; i++) i]))).length, 1000);
+      expect(indexes(), isEmpty);
+    });
+
     test('a file with a read pool: big lists on read-only connections, in a transaction and after its rollback', () async {
       await db.close();
       final FluentTestDb file = FluentTestDb(name: 'big_inputs_file_${DateTime.now().microsecondsSinceEpoch}', persistent: true);

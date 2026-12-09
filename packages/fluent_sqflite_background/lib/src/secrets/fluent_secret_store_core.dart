@@ -129,9 +129,26 @@ final class SecretStoreCore {
   final Map<String, int> _epochs = {};
   final Map<String, Map<String, SecretRecord?>> _values = {};
 
-  /// A rotation whose new wrap is not stored yet (the provider's old key is already forgotten): wrapped again on the
-  /// next call of this connection, under the key lease.
+  /// The derived keys of account keys by key id: kept across other connections' changes (an account key never
+  /// changes under its id), dropped with the store key.
+  final Map<String, SecretAccountKeys> _accountKeys = {};
+
+  /// Values (and names known to have none) kept per account at most; the account's cache is emptied when full.
+  static const int maxCachedValues = 256;
+
+  /// A rotation whose new wrap is not stored yet (the provider's old key is already forgotten): wrapped again by the
+  /// next call of this connection, then at most every [rewrapRetryEvery], under the key lease.
   FluentKeyProvider? _pendingRewrap;
+
+  /// How often a pending rotation is tried again.
+  static const Duration rewrapRetryEvery = Duration(seconds: 30);
+  int _rewrapTriedAt = 0;
+
+  /// The running [_unlock] and [_finishRewrap] (one at a time per connection: two calls never make two keys).
+  Future<void>? _unlocking, _finishing;
+
+  /// The end of the last key operation ([rewrap], [_finishRewrap]): they run one after another.
+  Future<void> _keyOps = Future<void>.value();
 
   /// Opens the core on [db]: the schema, then the store key (made by the app on a new store, under a lease so two
   /// connections never make two keys).
@@ -148,6 +165,8 @@ final class SecretStoreCore {
     await c._prepare();
     await c._unlock();
     if (app && keepLostFor != null && c.state == FluentSecretsState.ready) await c._purgeLost(keepLostFor);
+    // What the first call compares against: the slot was just read, so it does not read it again.
+    c._dataVersion = await c._readDataVersion();
     return c;
   }
 
@@ -156,6 +175,8 @@ final class SecretStoreCore {
   Future<void> _prepare() async {
     await db.rawQuery('PRAGMA busy_timeout = 100');
     await db.rawQuery('PRAGMA journal_mode = WAL');
+    // WAL with NORMAL: a commit is not synced to disk on its own (a power loss may lose the last commits, never the file).
+    await db.execute('PRAGMA synchronous = NORMAL');
     if ((Sqflite.firstIntValue(await db.rawQuery('PRAGMA user_version')) ?? 0) >= schemaVersion) return;
     await _createSchema();
   }
@@ -218,12 +239,18 @@ final class SecretStoreCore {
   /// Gets the store key: unwraps the current slot; on a new store the app makes one; on a lost key the app marks the
   /// slot lost and makes a new one. Making a key runs under the key lease, so two connections never make two keys and
   /// none marks a key lost while another one rotates it.
-  Future<void> _unlock() async {
+  ///
+  /// One at a time per connection: a call that comes while another unlocks waits for it.
+  Future<void> _unlock() => _unlocking ??= _unlockOnce().whenComplete(() => _unlocking = null);
+
+  Future<void> _unlockOnce() async {
     final Stopwatch waited = Stopwatch()..start();
+    Map<String, Object?>? lostSlot; // a slot found lost: not unwrapped again while it stays the same
     for (int attempt = 0; ; attempt++) {
       final Map<String, Object?>? slot = await _currentSlot();
       if (slot != null) {
-        final FluentSecretsState s = await _unwrap(slot);
+        final FluentSecretsState s = _sameSlot(slot, lostSlot) ? FluentSecretsState.keyLost : await _unwrap(slot);
+        if (s == FluentSecretsState.keyLost) lostSlot = slot;
         if (s != FluentSecretsState.keyLost) return _setState(s);
         if (!app) {
           // A key missing while another connection holds the key lease is being rotated or replaced: wait for it.
@@ -344,6 +371,12 @@ final class SecretStoreCore {
     _storeKeys = null;
     _storeKey = null;
     _storeKeyId = null;
+    _accountKeys.clear();
+    _forgetReads();
+  }
+
+  /// Forgets the accounts, epochs and values read (another connection may have changed them).
+  void _forgetReads() {
     _accounts.clear();
     _epochs.clear();
     _values.clear();
@@ -382,7 +415,7 @@ final class SecretStoreCore {
         _issue(
           FluentIssueKind.secretsUnavailable,
           'The key provider of the secrets store could not be reached for now.',
-          hint: 'Nothing was lost; the next call tries again. On iOS a task before the first unlock after a restart cannot read the Keychain.',
+          hint: 'Nothing was lost; the next call tries again. On iOS a task before the first unlock after a restart cannot read the Keychain. If it never passes on a device (a broken key store), FluentSecrets.reset() starts over with a new key and an empty store.',
           error: error,
         );
       case FluentSecretsState.keyLost:
@@ -403,10 +436,17 @@ final class SecretStoreCore {
 
   /// Whether the key can be used now: when it could not, tries again (a task that found a lost key only when the
   /// slot changed, so the provider is not asked again for nothing); when it could, checks other connections' changes.
+  ///
+  /// Inside one public call ([inCall]) other connections' changes are looked for once: a call that runs several steps
+  /// sends one `PRAGMA data_version`, not one per step ([recheck] asks again, e.g. while a refresh waits).
   Future<bool> _ready() async {
     if (state == FluentSecretsState.ready) {
       if (_pendingRewrap != null) await _finishRewrap();
-      await _checkChanges();
+      final _CallMark? call = Zone.current[_callKey] as _CallMark?;
+      if (call == null || !call.checked) {
+        call?.checked = true;
+        await _checkChanges();
+      }
       if (state == FluentSecretsState.ready) return true;
     }
     if (state == FluentSecretsState.keyLost && !app) {
@@ -441,24 +481,36 @@ final class SecretStoreCore {
     );
   }
 
+  /// Uses the store key [storeKey]: its keys are derived and the raw key is not kept (a rotation unwraps it again;
+  /// only a rotation still to be stored, [_pendingRewrap], keeps it). The buffer is the provider's: never cleared here.
   void _useStoreKey(Uint8List id, Uint8List storeKey) {
     _dropKey();
     _storeKeyId = id;
-    _storeKey = storeKey;
     _storeKeys = SecretStoreKeys(storeKey);
   }
+
+  /// Runs [f] as one public call: other connections' changes are looked for once in it (see [_ready]).
+  Future<R> inCall<R>(Future<R> Function() f) => runZoned(f, zoneValues: {_callKey: _CallMark()});
+
+  /// Looks for other connections' changes again at the next step of the current call (a call that waits for one).
+  void recheck() {
+    final _CallMark? call = Zone.current[_callKey] as _CallMark?;
+    call?.checked = false;
+  }
+
+  static final Object _callKey = Object();
+
+  Future<int?> _readDataVersion() async => Sqflite.firstIntValue(await _locked(() => db.rawQuery('PRAGMA data_version')));
 
   // ------------------------------------------------------------------------------------------------- accounts --
 
   /// Forgets what this connection remembers when another connection changed the file; when that connection replaced
   /// the store key or its wrap, gets it again (so nothing is written under a key that was marked lost).
   Future<bool> _checkChanges() async {
-    final int? v = Sqflite.firstIntValue(await _locked(() => db.rawQuery('PRAGMA data_version')));
+    final int? v = await _readDataVersion();
     if (v == _dataVersion) return false;
     _dataVersion = v;
-    _accounts.clear();
-    _epochs.clear();
-    _values.clear();
+    _forgetReads();
     final Map<String, Object?>? slot = await _currentSlot();
     if (!_same(_storeKeyId, slot?['key_id']) || slot?['provider'] != provider.id) await _unlock();
     return true;
@@ -474,7 +526,7 @@ final class SecretStoreCore {
   /// While the store is not ready it tries the key again only when the file changed, or every 30 s.
   Future<bool> changedElsewhere() async {
     if (state != FluentSecretsState.ready) {
-      final int? v = Sqflite.firstIntValue(await _locked(() => db.rawQuery('PRAGMA data_version')));
+      final int? v = await _readDataVersion();
       final int now = FluentClock.millis;
       if (v == _dataVersion && now - _lastTry < 30000) return false;
       _dataVersion = v;
@@ -526,12 +578,17 @@ final class SecretStoreCore {
 
   _Account? _accountOf(Map<String, Object?> row, Uint8List hash, {bool report = true}) {
     final Uint8List keyId = row['key_id']! as Uint8List;
+    final String keyName = base64Url.encode(keyId);
+    final SecretAccountKeys? known = _accountKeys[keyName];
+    if (known != null) return _Account(hash, keyId, known, row['epoch']! as int);
     final Uint8List? dek = _keys.unwrapAccountKey(row['wrapped_key']! as Uint8List, keyId: keyId);
     if (dek == null) {
       if (report) _skipped('the key of an account');
       return null;
     }
-    return _Account(hash, keyId, SecretAccountKeys(dek), row['epoch']! as int);
+    final SecretAccountKeys keys = _accountKeys[keyName] = SecretAccountKeys(dek);
+    dek.fillRange(0, dek.length, 0);
+    return _Account(hash, keyId, keys, row['epoch']! as int);
   }
 
   /// Reports a stored row that does not open (changed on disk, a broken write): it is skipped and kept.
@@ -581,7 +638,9 @@ final class SecretStoreCore {
       'VALUES (?, ?, ?, ?, ?, 0, 0, ?)',
       [hash, _storeKeyId, keyId, _keys.wrapAccountKey(dek, keyId: keyId), _keys.seal(Uint8List.fromList(utf8.encode(id)), 'account id'), FluentClock.millis],
     );
-    return _Account(hash, keyId, SecretAccountKeys(dek), epoch);
+    final SecretAccountKeys keys = _accountKeys[base64Url.encode(keyId)] = SecretAccountKeys(dek);
+    dek.fillRange(0, dek.length, 0);
+    return _Account(hash, keyId, keys, epoch);
   }
 
   /// The ids of the accounts that have a store (rows whose sealed id does not belong to them are skipped).
@@ -613,8 +672,24 @@ final class SecretStoreCore {
     if (!await _ready()) return null;
     final _Account? a = await _account(id);
     if (a == null) return (epoch: _epochs[id]!, values: const <String, SecretRecord>{});
-    return (epoch: a.epoch, values: await _rowsOf(db, a));
+    return (epoch: a.epoch, values: _remember(id, await _rowsOf(db, a)));
   }
+
+  /// Keeps [values] read at once as the cached values of [id] (a later read of one of them sends no query).
+  Map<String, SecretRecord> _remember(String id, Map<String, SecretRecord> values) {
+    if (values.length <= maxCachedValues) _cacheOf(id).addAll(values);
+    return values;
+  }
+
+  /// The cached values of [id]; emptied when full.
+  Map<String, SecretRecord?> _cacheOf(String id) {
+    final Map<String, SecretRecord?> cached = _values.putIfAbsent(id, () => {});
+    if (cached.length >= maxCachedValues) cached.clear();
+    return cached;
+  }
+
+  /// Values cached for [id] now (tests).
+  int cachedValues(String id) => _values[id]?.length ?? 0;
 
   // --------------------------------------------------------------------------------------------------- values --
 
@@ -623,12 +698,13 @@ final class SecretStoreCore {
   /// The value [name] of the account [id]; null when there is none, it expired, or the store is not ready.
   Future<SecretRecord?> read(String id, String name) async {
     if (!await _ready()) return null;
-    final Map<String, SecretRecord?> cached = _values.putIfAbsent(id, () => {});
+    final Map<String, SecretRecord?>? known = _values[id];
     final SecretRecord? r;
-    if (cached.containsKey(name)) {
-      r = cached[name];
+    if (known != null && known.containsKey(name)) {
+      r = known[name];
     } else {
-      r = cached[name] = await _load(id, name);
+      final SecretRecord? loaded = await _load(id, name);
+      r = _cacheOf(id)[name] = loaded;
     }
     if (r == null) return null;
     final DateTime? until = r.expiresAt;
@@ -643,18 +719,17 @@ final class SecretStoreCore {
       () => db.rawQuery('SELECT "value", "updated_at", "expires_at" FROM "secret_values" WHERE "account" = ? AND "name" = ?', [a.hash, nameHash]),
     );
     if (rows.isEmpty) return null;
-    final Map<String, Object?> row = rows.single;
+    final SecretRecord? r = _recordOf(a, rows.single, nameHash);
+    if (r == null) _skipped('a value');
+    return r;
+  }
+
+  /// The value of [row] (its `value`, `updated_at`, `expires_at`); null when it does not open.
+  static SecretRecord? _recordOf(_Account a, Map<String, Object?> row, Uint8List nameHash) {
     final SecretPlain? plain = SecretValueCodec.open(a.keys, row['value']! as Uint8List, account: a.hash, name: nameHash);
-    if (plain == null) {
-      _skipped('a value');
-      return null;
-    }
+    if (plain == null) return null;
     final int? exp = row['expires_at'] as int?;
-    return SecretRecord(
-      plain,
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(row['updated_at']! as int),
-      expiresAt: exp == null ? null : DateTime.fromMillisecondsSinceEpoch(exp),
-    );
+    return SecretRecord(plain, updatedAt: DateTime.fromMillisecondsSinceEpoch(row['updated_at']! as int), expiresAt: exp == null ? null : DateTime.fromMillisecondsSinceEpoch(exp));
   }
 
   /// The name of a row: null when its sealed name does not open or belongs to another row (moved on disk).
@@ -690,7 +765,7 @@ final class SecretStoreCore {
     if (!await _ready()) return const {};
     final _Account? a = await _account(id);
     if (a == null) return const {};
-    return _rowsOf(db, a);
+    return _remember(id, await _rowsOf(db, a));
   }
 
   Future<Map<String, SecretRecord>> _rowsOf(DatabaseExecutor ex, _Account a) async {
@@ -703,13 +778,13 @@ final class SecretStoreCore {
       final int? exp = row['expires_at'] as int?;
       if (exp != null && exp <= now) continue;
       final String? name = _nameOf(a, row);
-      final SecretPlain? plain = name == null ? null : SecretValueCodec.open(a.keys, row['value']! as Uint8List, account: a.hash, name: row['name']! as Uint8List);
-      if (name == null || plain == null) {
+      final SecretRecord? r = name == null ? null : _recordOf(a, row, row['name']! as Uint8List);
+      if (name == null || r == null) {
         _skipped('a value');
         continue;
       }
       if (name.startsWith(reservedPrefix)) continue;
-      out[name] = SecretRecord(plain, updatedAt: DateTime.fromMillisecondsSinceEpoch(row['updated_at']! as int), expiresAt: exp == null ? null : DateTime.fromMillisecondsSinceEpoch(exp));
+      out[name] = r;
     }
     return out;
   }
@@ -762,7 +837,7 @@ final class SecretStoreCore {
       _epochs[id] = a.epoch;
       return true;
     });
-    if (done) _values.putIfAbsent(id, () => {}).addAll(written);
+    if (done) _cacheOf(id).addAll(written);
     return done;
   }
 
@@ -804,7 +879,7 @@ final class SecretStoreCore {
       _epochs[id] = a.epoch;
       return {...now, for (final MapEntry<String, SecretRecord?> e in written.entries) e.key: ?e.value}..removeWhere((String k, _) => written.containsKey(k) && written[k] == null);
     });
-    _values.putIfAbsent(id, () => {}).addAll(written);
+    _cacheOf(id).addAll(written);
     return after;
   }
 
@@ -826,11 +901,23 @@ final class SecretStoreCore {
   /// first). When the new wrap cannot be made after the old key was forgotten, the store key stays in this connection
   /// and is wrapped again on its next call ([_finishRewrap]); the error reaches the caller. The store key, the
   /// accounts and the values stay.
-  Future<void> rewrap(FluentKeyProvider to, {required bool forgetOld}) async {
+  ///
+  /// Rotations of one connection run one after another (two at once would forget each other's new key).
+  Future<void> rewrap(FluentKeyProvider to, {required bool forgetOld}) => _keyOp(() => _rewrapNow(to, forgetOld: forgetOld));
+
+  Future<R> _keyOp<R>(Future<R> Function() f) {
+    final Future<R> run = _keyOps.then((_) => f());
+    _keyOps = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  Future<void> _rewrapNow(FluentKeyProvider to, {required bool forgetOld}) async {
     await _requireReady();
     await _keyLease();
     try {
-      final Uint8List key = _storeKey!, id = _storeKeyId!;
+      final Uint8List id = _storeKeyId!;
+      // The raw store key is not kept: read it again from the slot (a pending rotation still holds it).
+      final Uint8List key = _storeKey ?? await _rawStoreKey();
       final Uint8List wrapped;
       if (forgetOld) {
         bool forgotten = false;
@@ -841,14 +928,14 @@ final class SecretStoreCore {
             return to.replaceKey(key);
           });
         } on FluentKeyException {
-          _pendingRewrap = to;
+          _pend(to, key);
           rethrow;
         }
       } else {
         wrapped = await _withRetries('make', () => to.wrap(key, create: true));
       }
       // The old key may be forgotten already: a wrap that cannot be stored is stored by the next call.
-      if (forgetOld) _pendingRewrap = to;
+      if (forgetOld) _pend(to, key);
       await _storeWrap(id, wrapped, to);
       if (forgetOld) await _forgetOthers(to, wrapped);
     } finally {
@@ -856,20 +943,55 @@ final class SecretStoreCore {
     }
   }
 
+  /// The raw store key, unwrapped again from the current slot (a rotation; the key is not kept between calls).
+  Future<Uint8List> _rawStoreKey() async {
+    final Map<String, Object?>? slot = await _currentSlot();
+    if (slot == null || !_same(_storeKeyId, slot['key_id'])) {
+      throw FluentKeyException('The key of the secrets store changed during the rotation.', hint: 'Try again; nothing was changed.');
+    }
+    final Uint8List key = await _withRetries('unwrap', () => provider.unwrap(slot['wrapped']! as Uint8List));
+    if (key.length != SecretCrypto.keyLength) throw FluentKeyException('The key provider returned a store key of ${key.length} bytes.', hint: 'A custom FluentKeyProvider must unwrap exactly what it wrapped.');
+    return key;
+  }
+
+  /// Keeps [key] for a rotation to [to] that is not stored yet.
+  void _pend(FluentKeyProvider to, Uint8List key) {
+    _pendingRewrap = to;
+    _storeKey = key;
+    _rewrapTriedAt = 0; // the next call tries once at once; after that every rewrapRetryEvery
+  }
+
   Future<void> _storeWrap(Uint8List id, Uint8List wrapped, FluentKeyProvider to) async {
     await _locked(() => db.rawUpdate('UPDATE "keys" SET "wrapped" = ?, "provider" = ? WHERE "key_id" = ?', [wrapped, to.id, id]));
     provider = to;
     _pendingRewrap = null;
+    _storeKey = null;
   }
 
   /// A rotation that failed after the old key was forgotten: the store key is wrapped again (the key lease is still
-  /// this connection's, renewed here).
-  Future<void> _finishRewrap() async {
-    final FluentKeyProvider to = _pendingRewrap!;
-    if (!await tryLease(keyLease, keyLeaseTime)) return; // another connection took over after the lease ran out
+  /// this connection's, renewed here), at most every [rewrapRetryEvery]; one try at a time. When another connection
+  /// took the key lease meanwhile (this one's ran out), the rotation is given up: that connection found the key lost
+  /// and replaced it, and the next check reads the new slot.
+  Future<void> _finishRewrap() {
+    if (FluentClock.millis - _rewrapTriedAt < rewrapRetryEvery.inMilliseconds) return Future<void>.value();
+    return _finishing ??= _keyOp(_finishRewrapNow).whenComplete(() => _finishing = null);
+  }
+
+  Future<void> _finishRewrapNow() async {
+    final FluentKeyProvider? to = _pendingRewrap;
+    final Uint8List? key = _storeKey;
+    if (to == null || key == null) return;
+    _rewrapTriedAt = FluentClock.millis;
+    if (!await tryLease(keyLease, keyLeaseTime)) {
+      _pendingRewrap = null;
+      _storeKey = null;
+      _dataVersion = null; // the next check reads the slot the other connection left
+      return;
+    }
     try {
-      final Uint8List wrapped = await _withRetries('make', () => to.wrap(_storeKey!, create: true));
+      final Uint8List wrapped = await _withRetries('make', () => to.wrap(key, create: true), retry: false);
       await _storeWrap(_storeKeyId!, wrapped, to);
+      await _forgetOthers(to, wrapped); // tries before this one may have left keys at the provider
     } on FluentKeyException catch (e) {
       FluentLog.debug('The rotated store key could not be wrapped yet: $e', tag: 'FluentSecrets');
     } finally {
@@ -888,8 +1010,8 @@ final class SecretStoreCore {
         }
       }, exclusive: true),
     );
-    _dropKey();
     _pendingRewrap = null;
+    _dropKey();
     Object? failed;
     StackTrace? failedAt;
     try {
@@ -911,33 +1033,24 @@ final class SecretStoreCore {
   );
 
   /// Signs the account [id] out: its values are deleted and its epoch raised in one transaction.
-  Future<void> signOut(String id) async {
-    await _requireReady();
-    final Uint8List hash = _keys.accountHash(id);
-    await _locked(
-      () => db.transaction((Transaction t) async {
-        await t.rawDelete('DELETE FROM "secret_values" WHERE "account" = ?', [hash]);
-        await _bumpEpoch(t, hash);
-      }, exclusive: true),
-    );
-    _accounts.remove(id);
-    _epochs.remove(id);
-    _values.remove(id);
-  }
+  Future<void> signOut(String id) => _endAccount(id, remove: false);
 
   /// Removes the account [id]: its values and its key (what is left in the file can never be opened again); its epoch
   /// is raised and kept.
-  Future<void> removeAccount(String id) async {
+  Future<void> removeAccount(String id) => _endAccount(id, remove: true);
+
+  Future<void> _endAccount(String id, {required bool remove}) async {
     await _requireReady();
     final Uint8List hash = _keys.accountHash(id);
     await _locked(
       () => db.transaction((Transaction t) async {
         await t.rawDelete('DELETE FROM "secret_values" WHERE "account" = ?', [hash]);
-        await t.rawDelete('DELETE FROM "accounts" WHERE "account" = ?', [hash]);
+        if (remove) await t.rawDelete('DELETE FROM "accounts" WHERE "account" = ?', [hash]);
         await _bumpEpoch(t, hash);
       }, exclusive: true),
     );
-    _accounts.remove(id);
+    final _Account? a = _accounts.remove(id);
+    if (remove && a != null) _accountKeys.remove(base64Url.encode(a.keyId));
     _epochs.remove(id);
     _values.remove(id);
   }
@@ -965,14 +1078,17 @@ final class SecretStoreCore {
     return await _locked(() => db.rawInsert('INSERT OR IGNORE INTO "leases" ("name", "owner", "until") VALUES (?, ?, ?)', [name, owner, until])) > 0;
   }
 
-  /// Whether another connection holds a live lease [name].
+  /// Whether another connection holds a live lease [name] (one read, no write: a waiter asks this before [tryLease]).
+  Future<bool> leaseHeldElsewhere(String name) => _leaseHeldElsewhere(name);
+
   Future<bool> _leaseHeldElsewhere(String name) async {
     final List<Map<String, Object?>> r = await _locked(() => db.rawQuery('SELECT 1 FROM "leases" WHERE "name" = ? AND "owner" <> ? AND "until" > ?', [name, owner, FluentClock.millis]));
     return r.isNotEmpty;
   }
 
-  /// Gives the lease [name] back (only when this connection holds it).
-  Future<void> endLease(String name) => _locked(() => db.rawDelete('DELETE FROM "leases" WHERE "name" = ? AND "owner" = ?', [name, owner]));
+  /// Gives the lease [name] back (only when this connection holds it). The row stays, expired: the next [tryLease]
+  /// takes it with one statement.
+  Future<void> endLease(String name) => _locked(() => db.rawUpdate('UPDATE "leases" SET "until" = 0 WHERE "name" = ? AND "owner" = ?', [name, owner]));
 
   // ----------------------------------------------------------------------------------------------------- busy --
 
@@ -1007,4 +1123,9 @@ final class SecretStoreCore {
   }
 
   static Future<void> _pause(int attempt) => Future<void>.delayed(Duration(milliseconds: min(10 << min(attempt, 6), 500)));
+}
+
+/// One public call ([SecretStoreCore.inCall]): whether it looked for other connections' changes already.
+final class _CallMark {
+  bool checked = false;
 }

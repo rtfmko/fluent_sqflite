@@ -7,6 +7,7 @@
 //   adb reverse tcp:8787 tcp:8787
 //   timeout 900 fvm flutter test integration_test/sync_chain_test.dart -d <device>
 // Logs: `chain_sync:` lines (app and worker) in logcat.
+// iOS Simulator: it shares the Mac's localhost (no port forwarding); the worker test is skipped there.
 @Timeout(Duration(minutes: 8))
 library;
 
@@ -242,7 +243,10 @@ void main() {
     await until(() async => historyOf(await serverState(), o.id!).contains('done'), within: const Duration(seconds: 30), what: 'sent with the new token');
   });
 
-  test('worker: a WorkManager task sends what the app left, with the token from FluentSecrets', () async {
+  // The iOS Simulator refuses BGTask requests (BGTaskSchedulerErrorDomain code 1): no WorkManager run can start there.
+  // The worker path on iOS is checked by hand with a background fetch (doc/ios_mac_report.md, step 5).
+  final bool iosSimulator = Platform.isIOS && Platform.environment.containsKey('SIMULATOR_DEVICE_NAME');
+  test('worker: a WorkManager task sends what the app left, with the token from FluentSecrets', skip: iosSimulator ? 'the iOS Simulator runs no BGTask' : false, () async {
     holdInApp = true;
     await FluentDb.save<Note>(Note(id: 'd', title: 'written before the app went away'));
     final Order o = (await FluentDb.findAll<Order>()).first;

@@ -46,8 +46,8 @@ When a bug here is fixed, add a regression test and move the item to
   after a failed write): safety nets against hangs.
 - The FTS4 path is not in the desktop suite (its FFI SQLite has no FTS4); the device run (`tool/device_suite.py`)
   covers it: on Android the full-text tests pass on FTS4, without ranking (documented).
-- Event routes see the rows the library writes and deletes; children removed by SQLite's own `ON DELETE CASCADE` are
-  not entries (their owner's deletion is). Writes made before `FluentDb.autoSync` / `runSync` registered the routes
+- Event routes see the rows the library writes and deletes, also owned children it removes through the foreign-key
+  cascade; rows deleted by SQL the library does not run (raw SQL, another app's code) are not entries. Writes made before `FluentDb.autoSync` / `runSync` registered the routes
   are not captured: open the databases through `autoSync`.
 - Delivery of entries is at least once (a call whose answer was lost is made again with the same idempotency key);
   exactly once needs the server to drop repeats by that key.

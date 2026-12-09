@@ -5,12 +5,14 @@
 #   cd example && timeout 1800 fvm flutter test integration_test/core/<area>_test.dart -d <device> \
 #     --dart-define=FLUENT_TEST_PLATFORM=true
 #
-# Left out: docs (read the repo's files), stress (scaled runs), golden / fixtures (data files), helpers.
+# Left out: docs (read the repo's files), golden / fixtures (data files), helpers. Stress (test/stress) becomes
+# stress_test.dart: scale 1 by default, --dart-define=FLUENT_STRESS=<n> for a longer run; the report is printed
+# (lines starting with [stress-md]).
 import collections
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP = ('test/docs', 'test/stress', 'test/golden', 'test/fixtures', 'test/helpers')
+SKIP = ('test/docs', 'test/golden', 'test/fixtures', 'test/helpers')
 OUT = os.path.join(ROOT, 'example', 'integration_test', 'core')
 
 groups = collections.OrderedDict()

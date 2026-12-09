@@ -73,4 +73,45 @@ void main() {
     await items.find(where: const FluentFilter('"id" IN (SELECT "item_id" FROM "un_tags" WHERE "label" = ?)', ['x']));
     expect(counter.statements.where((s) => s.contains('sqlite_master')), isEmpty, reason: 'label was found before');
   });
+
+  test('names are matched like SQLite matches them: in any case (a regression of dev.5)', () async {
+    expect((await items.find(where: FluentFilter.eq('NAME', 'a'))).map((r) => r['id']), [1]);
+    expect((await items.find(orderBy: '"Qty"')).map((r) => r['id']), [2, 1]);
+    expect(await items.count(where: FluentFilter.isNotNull('Name')), 2);
+    expect((await items.find(where: const FluentFilter('"ID" IN (SELECT "Item_Id" FROM "un_tags" WHERE "LABEL" = ?)', ['x']))).map((r) => r['id']), [2]);
+    await expectLater(items.find(where: FluentFilter.eq('NAMES', 'a')), noSuchColumn('NAMES'));
+  });
+
+  test('outside names are looked up once per database and schema: other providers and other names reuse the lookup', () async {
+    await items.find(where: const FluentFilter('"id" IN (SELECT "item_id" FROM "un_tags" WHERE "label" = ?)', ['x']));
+    expect(counter.statements.where((s) => s.contains('sqlite_master')), hasLength(1));
+    counter.reset();
+    await tags.find(where: const FluentFilter('"item_id" IN (SELECT "id" FROM "un_items" WHERE "qty" > ?)', [0]));
+    await items.find(where: const FluentFilter('"id" IN (SELECT "item_id" FROM "un_tags" WHERE "label" = ? OR "item_id" = ?)', ['x', 9]));
+    expect(counter.statements.where((s) => s.contains('sqlite_master') || s.contains('table_info')), isEmpty, reason: 'the names of the database are known');
+    await expectLater(items.find(where: FluentFilter.eq('nope', 1)), noSuchColumn('nope'));
+    await expectLater(items.find(where: FluentFilter.eq('nope', 1)), noSuchColumn('nope'));
+    expect(counter.statements.where((s) => s.contains('table_info')), isEmpty, reason: 'an unknown name with an unchanged schema reads no table again');
+  });
+
+  test('a table or column created from outside after the lookup is found (the schema version moved)', () async {
+    await expectLater(items.find(where: const FluentFilter('"id" IN (SELECT "x" FROM "un_tags" WHERE "late" = ?)', [1])), noSuchColumn('late'));
+    await items.db.execute('CREATE TABLE "un_late" ("late" INTEGER)');
+    expect(await items.find(where: const FluentFilter('"id" IN (SELECT "late" FROM "un_late" WHERE "late" = ?)', [1])), isEmpty);
+  });
+
+  test('many different clauses: the checked-clause memory stays bounded and still refuses an unknown name', () async {
+    for (int i = 0; i < 300; i++) {
+      expect(await items.count(where: FluentFilter('"id" IN (SELECT "item_id" FROM "un_tags" WHERE "label" = ?) OR "qty" = $i', ['x'])), greaterThanOrEqualTo(1));
+    }
+    await expectLater(items.find(where: FluentFilter.eq('nope', 1)), noSuchColumn('nope'));
+    expect(counter.statements.where((s) => s.contains('sqlite_master')), hasLength(1), reason: 'one lookup for all 300 clauses');
+  });
+
+  test('a column the schema drops is refused again after the provider learns the new schema', () async {
+    expect(await items.count(where: FluentFilter.isNull('qty')), 0);
+    await items.db.execute('ALTER TABLE "un_items" DROP COLUMN "qty"');
+    items.refreshSchema();
+    await expectLater(items.count(where: FluentFilter.isNull('qty')), noSuchColumn('qty'));
+  });
 }

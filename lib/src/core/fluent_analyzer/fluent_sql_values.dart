@@ -28,6 +28,12 @@ class _SqlText {
   final List<int> statementBreaks = [];
 
   void _scan() {
+    // The last character that is not white space: a `;` before it has more SQL after it (one look, not a copy of the
+    // rest of the text per `;`, which was quadratic on long scripts).
+    int last = sql.length - 1;
+    while (last >= 0 && sql.codeUnitAt(last) <= 32) {
+      last--;
+    }
     int i = 0;
     while (i < sql.length) {
       final String c = sql[i];
@@ -64,7 +70,7 @@ class _SqlText {
         if (end < 0) return;
         i = end + 2;
       } else {
-        if (c == ';' && sql.substring(i + 1).trim().isNotEmpty) statementBreaks.add(i);
+        if (c == ';' && i < last) statementBreaks.add(i);
         i++;
       }
     }
@@ -95,9 +101,15 @@ class _SqlText {
     for (final RegExpMatch m in _orTexts.allMatches(numbered)) {
       if (literals[int.parse(m[1]!)].$3 == literals[int.parse(m[2]!)].$3) return 'an always-true comparison of two equal texts after OR';
     }
+    // Comments and literals are both in text order: one pass over each.
+    int l = 0;
     for (final (int start, int end) in comments) {
-      final (int, int, String)? before = literals.where((l) => l.$2 <= start).lastOrNull;
-      if (before != null && sql.substring(before.$2, start).trim().isEmpty && sql.substring(start, end).contains("'")) {
+      while (l < literals.length && literals[l].$2 <= start) {
+        l++;
+      }
+      final (int, int, String)? before = l == 0 ? null : literals[l - 1];
+      // The swallowed closing quote starts the comment (`'admin' --' AND ...`); a quote further in is prose (`-- don't`).
+      if (before != null && sql.substring(before.$2, start).trim().isEmpty && sql.substring(start + 2, end).trimLeft().startsWith("'")) {
         return 'a comment right after a text that swallows a quote';
       }
     }
@@ -152,12 +164,16 @@ extension _FluentSqlValuesCheck on FluentAnalyzer {
   }
 
   void _checkValues(FluentTask task, _SqlText sql, bool filter) {
-    final String shape = '${task.dbName}|${task.table}|${task.action.name}|${sql.skeleton()}';
-    _SqlShapeValues? known = _sqlShapes[shape];
+    // Keyed by the skeleton's length and hash, not its text (a long statement is not kept). The map is kept in the
+    // order of last use: when full, the shape unused the longest goes, so new shapes are still looked at.
+    final String skeleton = sql.skeleton();
+    final String shape = '${task.dbName}|${task.table}|${task.action.name}|${skeleton.length}|${skeleton.hashCode}';
+    _SqlShapeValues? known = _sqlShapes.remove(shape);
     if (known == null) {
-      if (_sqlShapes.length >= FluentAnalyzer._maxSqlShapes) return;
-      known = _sqlShapes[shape] = _SqlShapeValues();
+      known = _SqlShapeValues();
+      if (_sqlShapes.length >= FluentAnalyzer._maxSqlShapes) _sqlShapes.remove(_sqlShapes.keys.first);
     }
+    _sqlShapes[shape] = known;
     if (known.reported) return;
     final String values = [for (final (int, int, String) l in sql.literals) l.$3].join('\x00');
     if (known.seen.length < FluentAnalyzer.sqlValuesDistinct) known.seen.add(values);

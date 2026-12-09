@@ -223,30 +223,34 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     }
     // Ranked: join the hits of the FTS table (their columns are renamed, so the caller's columns stay unambiguous).
     final ({FluentFilter filter, void Function() release}) detached = _resolveDetached(_scoped(where, _visibility(includeExpired: includeExpired)));
-    final FluentFilter scoped = detached.filter;
-    final String t = tableName.quotedIdentifier;
-    final String fts = _ftsTable.quotedIdentifier;
-    final bool ranked = module == 'fts5';
-    final StringBuffer sql = StringBuffer(
-      'SELECT $t.* FROM $t JOIN (SELECT rowid AS "__fluent_rowid"${ranked ? ', rank AS "__fluent_rank"' : ''} FROM $fts WHERE $fts MATCH ?) AS "__fluent_hits" '
-      'ON "__fluent_hits"."__fluent_rowid" = $t."rowid"',
-    );
-    if (scoped.whereClause.isNotEmpty) sql.write(' WHERE ${scoped.whereClause}');
-    if (ranked) sql.write(' ORDER BY "__fluent_hits"."__fluent_rank"');
-    if (limit != null || offset != null) sql.write(' LIMIT ${limit ?? -1}${offset == null ? '' : ' OFFSET $offset'}');
-    return _run<List<T>>(
-      FluentDbAction.find,
-      helper: TableHelper(
-        sql: sql.toString(),
-        whereArgs: [FluentFullTextSchema._matchQuery(condition, module), ...?_sqlArgs(scoped.whereArgs)],
-        limit: limit,
-        offset: offset,
-        shape: ['search', _shape(where, includeExpired: includeExpired), if (limit != null) 'LIMIT'].where((p) => p.isNotEmpty).join(' '),
-      ),
-      policy: policy,
-      relations: relations,
-      maxDepth: maxDepth,
-    ).whenComplete(detached.release);
+    try {
+      final FluentFilter scoped = detached.filter;
+      final String t = tableName.quotedIdentifier;
+      final String fts = _ftsTable.quotedIdentifier;
+      final bool ranked = module == 'fts5';
+      final StringBuffer sql = StringBuffer(
+        'SELECT $t.* FROM $t JOIN (SELECT rowid AS "__fluent_rowid"${ranked ? ', rank AS "__fluent_rank"' : ''} FROM $fts WHERE $fts MATCH ?) AS "__fluent_hits" '
+        'ON "__fluent_hits"."__fluent_rowid" = $t."rowid"',
+      );
+      if (scoped.whereClause.isNotEmpty) sql.write(' WHERE ${scoped.whereClause}');
+      if (ranked) sql.write(' ORDER BY "__fluent_hits"."__fluent_rank"');
+      if (limit != null || offset != null) sql.write(' LIMIT ${limit ?? -1}${offset == null ? '' : ' OFFSET $offset'}');
+      return await _run<List<T>>(
+        FluentDbAction.find,
+        helper: TableHelper(
+          sql: sql.toString(),
+          whereArgs: [FluentFullTextSchema._matchQuery(condition, module), ...?_sqlArgs(scoped.whereArgs)],
+          limit: limit,
+          offset: offset,
+          shape: ['search', _shape(where, includeExpired: includeExpired), if (limit != null) 'LIMIT'].where((p) => p.isNotEmpty).join(' '),
+        ),
+        policy: policy,
+        relations: relations,
+        maxDepth: maxDepth,
+      );
+    } finally {
+      detached.release(); // also when building the statement throws: the lists never stay behind
+    }
   }
 
   /// The values of [column] of the rows matching [where], as Dart values ([distinct]: each value once). A value that

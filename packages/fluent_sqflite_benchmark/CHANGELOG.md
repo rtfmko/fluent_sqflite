@@ -1,3 +1,7 @@
+## 2.0.0-dev.5.2
+
+* Version aligned with `fluent_sqflite` 2.0.0-dev.5.2 (no changes).
+
 ## 2.0.0-dev.5.1
 
 * `FluentStatementCounter` keeps the plugin's error wrapping: on a device a SQL error stays a `DatabaseException`

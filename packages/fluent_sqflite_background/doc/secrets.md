@@ -170,7 +170,8 @@ A network error (no answer) is simply thrown: the engine counts it as offline an
 A failure that may pass is tried 3 more times inside the call (50 / 200 / 800 ms) and again on the next call; nothing
 is ever deleted for it. A store wrapped by another provider than the one passed (`open` and `handleTasks` disagree, or
 `rotateKey(to:)` was not followed) is `unavailable` with an issue naming both, never `keyLost`: the right provider
-reads it again. On Android and iOS a directory the platform cannot give is a passing failure too (never another
+reads it again. A store that stays `unavailable` (a key store broken for good on some devices) has one way out the
+app chooses: `FluentSecrets.reset()` makes a new key and an empty store (the user signs in again). On Android and iOS a directory the platform cannot give is a passing failure too (never another
 directory, which would split the store and could be backed up). After a lost key the old rows stay for `keepLostFor` (30 days; `null`: until `reset`) and are
 then deleted by the app. A table deleted from outside is made again, a value that does not open is skipped and kept,
 a damaged file is moved aside (`fluent_secrets.db.corrupt-<time>`) and a new store opens. Each of these is an issue

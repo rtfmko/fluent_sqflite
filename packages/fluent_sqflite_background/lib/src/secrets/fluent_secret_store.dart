@@ -177,6 +177,11 @@ final class FluentSecretStore {
         await running;
         continue;
       }
+      // Still held by another isolate or process: wait without writing (the lease is tried once it is free).
+      if (attempt > 0 && await core.leaseHeldElsewhere(lease)) {
+        await _pause(core, attempt);
+        continue;
+      }
       // Marked before the lease is taken: the lease is this isolate's, so a second call here would renew it.
       final Completer<void> done = Completer<void>();
       FluentSecrets._refreshing[lease] = done.future;
@@ -198,12 +203,19 @@ final class FluentSecretStore {
         FluentSecrets._refreshing.remove(lease)?.ignore();
         done.complete();
       }
-      // Another isolate or process refreshes: look again after a growing pause (its lease ends or expires).
-      await Future<void>.delayed(Duration(milliseconds: attempt < 5 ? 20 << attempt : 500));
+      // Another isolate or process refreshes: look again after a growing pause (its lease ends or expires), at what
+      // the file holds then. The lease is taken only once it is free: waiting sends reads, no writes.
+      await _pause(core, attempt);
     }
   }
 
   static const Duration _leaseTime = Duration(minutes: 2);
+
+  /// The pause before a refresh looks again; the next look reads what the file holds then.
+  static Future<void> _pause(SecretStoreCore core, int attempt) async {
+    await Future<void>.delayed(Duration(milliseconds: attempt < 5 ? 20 << attempt : 500));
+    core.recheck();
+  }
 
   // -------------------------------------------------------------------------------- sessions and accounts --
 
@@ -258,7 +270,7 @@ final class FluentSecretStore {
       };
     } on JsonUnsupportedObjectError catch (e, st) {
       throw FluentLog.raise(
-        FluentArgumentException('value', 'the secret "$name" (${value.runtimeType}) cannot be written as JSON', cause: e, stackTrace: st, hint: 'Write a String, bytes, a Map / List / num / bool, or an object with toJson().'),
+        FluentArgumentException('value', 'a secret (${value.runtimeType}) cannot be written as JSON', cause: e, stackTrace: st, hint: 'Write a String, bytes, a Map / List / num / bool, or an object with toJson().'),
         tag: 'FluentSecrets',
       );
     }

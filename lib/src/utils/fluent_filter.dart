@@ -438,8 +438,11 @@ class FluentKeyCondition extends FluentDeferredCondition {
   /// The keys: plain values or `FluentKey`s.
   final List<Object?> ids;
 
+  // Built once per condition: a long list is joined again on every read of the fingerprint otherwise.
+  static final Expando<String> _prints = Expando<String>('ids');
+
   @override
-  String get fingerprint => 'ids(${ids.map(fluentValueKey).join(',')})';
+  String get fingerprint => _prints[this] ??= 'ids(${ids.map(fluentValueKey).join(',')})';
 
   @override
   String toString() => 'ids(${ids.length})';
@@ -460,8 +463,11 @@ class FluentListCondition extends FluentDeferredCondition {
   /// `NOT IN` instead of `IN`.
   final bool negated;
 
+  // Built once per condition (see FluentKeyCondition).
+  static final Expando<String> _prints = Expando<String>('list');
+
   @override
-  String get fingerprint => 'list(${negated ? 'not ' : ''}$column:${FluentFilterArgs.rawOf(values).map(fluentValueKey).join(',')})';
+  String get fingerprint => _prints[this] ??= 'list(${negated ? 'not ' : ''}$column:${FluentFilterArgs.rawOf(values).map(fluentValueKey).join(',')})';
 
   @override
   String toString() => '$column ${negated ? 'NOT IN' : 'IN'} (${values.length} values)';

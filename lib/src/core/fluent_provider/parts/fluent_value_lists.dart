@@ -62,6 +62,10 @@ class _FluentValueLists {
         batch.rawInsert('INSERT INTO temp.${list.name.quotedIdentifier} VALUES ${List.filled(chunk.length ~/ list.width, row).join(', ')}', chunk);
       }
       await batch.commit(noResult: true);
+      // A composite key list is matched per row of the queried table (`EXISTS (... k1 IS v0 AND ...)`): an index makes
+      // that a lookup instead of a scan of the list (rows x list comparisons). One column is an `IN (SELECT ...)`,
+      // which SQLite indexes itself.
+      if (list.width > 1) await db.execute('CREATE INDEX IF NOT EXISTS temp.${'${list.name}_k'.quotedIdentifier} ON ${list.name.quotedIdentifier} ($columns)');
     }
   }
 

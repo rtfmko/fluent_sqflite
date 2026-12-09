@@ -104,6 +104,9 @@ class FluentSend<T> {
   FluentSend.one(Future<FluentSendResult> Function(FluentOutboxEntry<T> entry) send) : _one = send, _batch = null, max = 1;
 
   /// Up to [max] entries per call; the callback answers one result per entry, in the order given.
+  ///
+  /// A call that fails as a whole (it throws) names no entry: its entries are tried again one per call, and only an
+  /// entry that fails alone counts towards `maxAttempts` / becomes `dead` (one bad entry never takes its batch with it).
   FluentSend.batch(Future<List<FluentSendResult>> Function(List<FluentOutboxEntry<T>> entries) send, {this.max = 50}) : _one = null, _batch = send;
 
   /// One call per entry for a server that answers "200" (or the object back): the entry is sent when [send] completes;
@@ -611,7 +614,8 @@ class FluentSyncProgress {
   /// The route(s) working now.
   final String? route;
 
-  /// Calls in flight now.
+  /// Calls waiting for the server now (never more than the routes' `concurrency`); an answered call leaves at once,
+  /// its entries count as [sent] / [failed] once the outcome is stored.
   final int inFlight;
 
   /// Changes waiting when the run started.
@@ -920,6 +924,7 @@ class FluentSyncRunReport {
     this.errors = const [],
     this.routes = const {},
     this.waiting = 0,
+    this.retryLater = false,
   });
 
   /// App or worker.
@@ -954,6 +959,12 @@ class FluentSyncRunReport {
 
   /// Changes waiting when the run started (rows, deletions, entries).
   final int waiting;
+
+  /// Whether a later try may fix an error of this run: no answer from the server, a 5xx / 408 / 429, a callback or the
+  /// database that threw. `false` when the run had no error, or only errors a retry repeats (401 / 403: the user must
+  /// sign in; other 4xx and refused entries: the data must change). A background task returns `false` (retry) only
+  /// then. Reports read back from the run history say `false`.
+  final bool retryLater;
 
   /// How long the run took.
   Duration get duration => endedAt.difference(startedAt);

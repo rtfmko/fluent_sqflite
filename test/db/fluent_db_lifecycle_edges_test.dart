@@ -183,6 +183,20 @@ void main() {
         expect(ofKind(FluentIssueKind.databaseRecreated), hasLength(1));
       });
 
+      test('a group with a relative directory (resolved under the databases path, as sqflite does) is checked too', () async {
+        final String dir = 'rel_${DateTime.now().microsecondsSinceEpoch}';
+        final String path = '${await getDatabasesPath()}/$dir/android_rel.db';
+        await Directory('${await getDatabasesPath()}/$dir').create(recursive: true);
+        final List<int> bytes = List<int>.generate(4096, (i) => (i * 7) % 251);
+        await File(path).writeAsBytes(bytes);
+        await expectLater(
+          FluentDb.init([FluentGroup(dbKey: FluentDbKey('android_rel'), directory: dir, providerList: [GadgetProvider()])]),
+          throwsA(isA<FluentConfigException>().having((e) => e.code, 'code', FluentErrorCode.databaseCorrupt)),
+        );
+        expect(android.deleted, isEmpty);
+        expect(await File(path).readAsBytes(), bytes);
+      });
+
       test('planMigrations and a background worker leave the damaged file alone', () async {
         final (String path, List<int> bytes) = await damaged('android_plan');
         final List<FluentGroup> groups = [FluentGroup(dbKey: FluentDbKey('android_plan'), providerList: [GadgetProvider()], resetOnSchemaError: true)];

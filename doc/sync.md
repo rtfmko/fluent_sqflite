@@ -287,7 +287,8 @@ closes the databases. The package `fluent_sqflite_background` registers it with 
 * **`fluent_sqflite_background`** (a separate package) schedules it with `workmanager`: its `handleTasks(syncSetup,
   budget: ...)` runs in the callback dispatcher, with a budget per platform (see its README).
 * **Reports.** Every run that did something is stored (`FluentSyncRunReport`: sent, failed, dead, pulled, errors);
-  empty runs write nothing. The app reads the worker runs once (`sync.backgroundRuns()`, also on `status`);
+  empty runs write nothing. `retryLater` of the report a run returns says whether a later try may fix its errors (no
+  answer, 5xx / 408 / 429, a callback or the database that threw), not for 401 / 403 or refused data. The app reads the worker runs once (`sync.backgroundRuns()`, also on `status`);
   `keepRuns: FluentRunRetention.untilSeen` (default) deletes them at the next start, at most 100 are kept.
 * Change events do not cross isolates: when the app comes back to the foreground it checks `PRAGMA data_version` and
   tells the screens of synced tables to read again.

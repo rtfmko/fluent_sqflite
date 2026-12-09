@@ -293,7 +293,7 @@ class FluentTransactionScope {
   static FluentException sqlError(String dbName, DatabaseException e, StackTrace stackTrace) {
     final String text = e.toString();
     final bool readOnly = e.isReadOnlyError() || text.contains('readonly database');
-    if (TableHelper.isCorrupt(text)) {
+    if (TableHelper.isCorrupt(e)) {
       return FluentQueryException(
         'Transaction on database "$dbName" failed: the database file is damaged or not a database',
         code: FluentErrorCode.databaseCorrupt,
@@ -303,7 +303,7 @@ class FluentTransactionScope {
         stackTrace: stackTrace,
       );
     }
-    if (fluentIsBusy(text)) {
+    if (fluentIsBusy(e)) {
       return FluentQueryException(
         'Database "$dbName" stayed locked by another connection; the transaction did not start',
         code: FluentErrorCode.databaseBusy,
@@ -699,9 +699,31 @@ bool fluentAppIsWaiting(String path) {
   }
 }
 
-/// Whether [e] is SQLite saying another connection holds the lock (`SQLITE_BUSY` / `SQLITE_LOCKED`).
+/// Whether [e] is SQLite saying another connection holds the lock (`SQLITE_BUSY`, result code 5): only then may a
+/// try again get through. `SQLITE_LOCKED` (6, "database table is locked") is a conflict inside the same connection
+/// (a statement still reading the table it writes): no other connection to wait for, so it is not retried. Follows
+/// the causes of library errors; an app's own error never counts, whatever its text says.
 @internal
-bool fluentIsBusy(Object e) => RegExp(r'database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED|sqlite_error [56]\b|\(code [56]\)', caseSensitive: false).hasMatch('$e');
+bool fluentIsBusy(Object? e) {
+  for (int i = 0; i < 8 && e != null; i++) {
+    if (e is FluentException) {
+      e = e.cause;
+      continue;
+    }
+    if (e is DatabaseException) {
+      final int? code = e.getResultCode();
+      if (code != null && code != 0) return (code & 0xff) == 5;
+    } else if (e is! String) {
+      return false;
+    }
+    final String text = '$e';
+    return _busyText.hasMatch(text) && !_lockedText.hasMatch(text);
+  }
+  return false;
+}
+
+final RegExp _busyText = RegExp(r'database is locked|SQLITE_BUSY|sqlite_error 5\b|\(code 5\b', caseSensitive: false);
+final RegExp _lockedText = RegExp(r'database table is locked|SQLITE_LOCKED|\(code 6\b', caseSensitive: false);
 
 /// Tries a transaction of [db] up to [fluentBusyTries] times while another connection (a background worker, another
 /// isolate or process) holds the write lock past `busy_timeout`: only while [attempt] has not started its body (it

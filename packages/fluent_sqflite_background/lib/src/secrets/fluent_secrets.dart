@@ -10,8 +10,9 @@ import 'dart:convert';
 import 'dart:io';
 
 // ignore: implementation_imports
-import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClockTimer, FluentException, FluentIssueKind, FluentLog, FluentQueryException;
+import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClock, FluentClockTimer, FluentException, FluentIssueKind, FluentLog, FluentQueryException;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:sqflite/sqflite.dart';
 
 import 'fluent_key_provider.dart';
@@ -382,7 +383,7 @@ abstract final class FluentSecrets {
       );
     }
     try {
-      return await runZoned(() => f(core), zoneValues: {_callZone: true});
+      return await runZoned(() => core.inCall(() => f(core)), zoneValues: {_callZone: true});
     } on FluentException catch (e, st) {
       Error.throwWithStackTrace(FluentLog.raise(e, tag: 'FluentSecrets'), st);
     } on DatabaseException catch (e, st) {
@@ -455,7 +456,7 @@ abstract final class FluentSecrets {
   }
 
   static Future<void> _moveAside(String path, String why, {Object? error}) async {
-    final String aside = '$path.corrupt-${DateTime.now().millisecondsSinceEpoch}';
+    final String aside = '$path.corrupt-${FluentClock.millis}';
     await File(path).rename(aside);
     for (final String suffix in ['-wal', '-shm', '-journal']) {
       final File f = File('$path$suffix');
@@ -478,9 +479,11 @@ abstract final class FluentSecrets {
     _startWatchTimer();
   }
 
-  /// Starts the timer of the watches when there are some and it does not run (also after a close and reopen).
+  /// Starts the timer of the watches when there are some and it does not run (also after a close and reopen); not
+  /// while the app is in the background (it starts again, with a check at once, when the app comes back).
   static void _startWatchTimer() {
-    if (_watchers <= 0 || _watchTimer != null || _background) return;
+    if (_watchers <= 0 || _watchTimer != null || _background || _appPaused) return;
+    _observeLifecycle();
     _watchTimer = FluentClockTimer(_config.watchInterval, () async {
       final Future<SecretStoreCore>? opening = _opening;
       if (opening == null) return;
@@ -504,6 +507,44 @@ abstract final class FluentSecrets {
     _watchTimer?.cancel();
     _watchTimer = null;
   }
+
+  /// Whether the app is in the background now (the watch timer does not poll then).
+  static bool _appPaused = false;
+  static _SecretsLifecycle? _lifecycle;
+
+  static void _observeLifecycle() {
+    if (_lifecycle != null) return;
+    try {
+      WidgetsBinding.instance.addObserver(_lifecycle = _SecretsLifecycle());
+    } catch (_) {
+      // No binding (a plain Dart isolate, a test without widgets): the timer simply runs.
+    }
+  }
+
+  /// The app moved to [state]: the watch timer stops in the background and starts again (checking at once) when the
+  /// app is back. Called by the binding ([secretsLifecycleChanged] in tests).
+  static void _lifecycleChanged(AppLifecycleState state) {
+    final bool paused = state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.detached;
+    if (paused == _appPaused) return;
+    _appPaused = paused;
+    if (paused) {
+      _stopWatchTimer();
+    } else if (_watchers > 0 && _opening != null) {
+      _startWatchTimer();
+      _changes.add('*'); // writes of other isolates while in the background
+    }
+  }
+
+  /// Starts the watch timer again after a background run in the app isolate closed the store ([secretsInBackground]).
+  static void _resumeWatch() {
+    if (_watchers <= 0 || _background) return;
+    unawaited(_core().then((_) {}, onError: (Object _) {})); // opens the store: the timer starts with it
+  }
+}
+
+final class _SecretsLifecycle with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => FluentSecrets._lifecycleChanged(state);
 }
 
 /// Runs the store of this isolate as a background task's (`FluentBackgroundSync.handleTasks`): opened lazily with
@@ -532,11 +573,18 @@ void Function() secretsInBackground({FluentKeyProvider? keyProvider, String? dir
     if (--_backgroundRuns > 0) return;
     _restoreApp?.call();
     _restoreApp = null;
+    FluentSecrets._resumeWatch();
   };
 }
 
 int _backgroundRuns = 0;
 void Function()? _restoreApp;
+
+/// The app moved to [state] (tests; the binding reports it in an app).
+void secretsLifecycleChanged(AppLifecycleState state) => FluentSecrets._lifecycleChanged(state);
+
+/// Whether the watch timer runs now (tests).
+bool get secretsWatchTimerRuns => FluentSecrets._watchTimer != null;
 
 /// Closes the store and forgets every setting of this isolate (tests).
 Future<void> secretsResetForTests() async {
@@ -549,6 +597,7 @@ Future<void> secretsResetForTests() async {
   FluentSecrets._signOuts.clear();
   FluentSecrets._refreshing.clear();
   FluentSecrets._watchers = 0;
+  FluentSecrets._appPaused = false;
   FluentSecrets._busy = null;
   _backgroundRuns = 0;
   _restoreApp = null;

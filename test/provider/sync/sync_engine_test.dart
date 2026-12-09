@@ -12,6 +12,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/faults.dart';
 import '../../helpers/query_counter.dart';
 
 
@@ -733,6 +734,49 @@ void main() {
       } finally {
         counter.uninstall();
       }
+    });
+
+    test('progress: a call answered by the server leaves inFlight at once, also while its outcome is still being stored (slow phone)', () async {
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      try {
+        await db.open([orders, todos]); // opened again through the faults
+        // The outcomes are stored in one batch per round: slow it down, as a busy phone does.
+        faults.beforeEach = (c) => c.method == 'batch' && c.matches('__fluent_outbox') ? Future<void>.delayed(const Duration(milliseconds: 40)) : null;
+        sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], routes: [
+          // Calls of different length: one ends while the outcome of the other is being stored.
+          FluentRoute.event<Order>('orders', when: (o, n) => n != null, send: FluentSend.ok((e) async => Future<void>.delayed(Duration(milliseconds: e.model!.id!.isOdd ? 5 : 20))), window: hold, concurrency: 2),
+        ]));
+        await sync!.syncNow();
+        await orders.saveAll([for (int i = 1; i <= 8; i++) Order(id: i, status: 'a')]);
+        final List<FluentSyncProgress> seen = [];
+        final StreamSubscription<FluentSyncProgress> sub = sync!.progress.listen(seen.add);
+        expect((await sync!.syncNow()).sent, 8);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await sub.cancel();
+        final String dump = seen.join(' | ');
+        expect(seen.map((p) => p.inFlight).reduce((a, b) => a > b ? a : b), lessThanOrEqualTo(2), reason: 'concurrency 2: $dump');
+        expect(seen.last.sent, 8, reason: dump);
+        expect(seen.last.inFlight, 0, reason: dump);
+      } finally {
+        faults.uninstall();
+      }
+    });
+
+    test('progress: answers stored together are counted in one step, not one event per answer', () async {
+      sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], routes: [
+        FluentRoute.event<Order>('orders', when: (o, n) => n != null, send: FluentSend.ok((e) async => Future<void>.delayed(const Duration(milliseconds: 5))), window: hold, concurrency: 8),
+      ]));
+      await sync!.syncNow();
+      await orders.saveAll([for (int i = 1; i <= 8; i++) Order(id: i, status: 'a')]);
+      final List<FluentSyncProgress> seen = [];
+      final StreamSubscription<FluentSyncProgress> sub = sync!.progress.listen(seen.add);
+      expect((await sync!.syncNow()).sent, 8);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await sub.cancel();
+      final String dump = seen.join(' | ');
+      final List<int> sentSteps = [for (int i = 1; i < seen.length; i++) if (seen[i].sent != seen[i - 1].sent) seen[i].sent];
+      expect(sentSteps.last, 8, reason: dump);
+      expect(sentSteps.length, lessThan(8), reason: 'eight answers stored in one or two batches: $dump');
     });
 
     test('progress: made only while listened to; shows the run call by call', () async {

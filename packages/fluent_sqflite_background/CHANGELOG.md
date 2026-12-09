@@ -1,3 +1,30 @@
+## 2.0.0-dev.5.2
+
+* `runTask` (and so the WorkManager task) fails only for errors a later try may fix
+  (`FluentSyncRunReport.retryLater`); 401 / 403 and refused data no longer make Android retry with backoff for
+  nothing. Test: `test/fluent_background_sync_test.dart`.
+
+Fixes from the code review of dev.5, each with tests (`test/secrets/secret_review_fixes_test.dart`):
+
+* Secrets: calls made at once while the key provider failed could make more than one store key; key making,
+  unwrapping and rotations now run one at a time per connection (one provider call for all waiting calls).
+* Secrets: a rotation whose new wrap could not be stored retried on every call; it now tries on the next call, then at
+  most every 30 s, and gives up when another connection holds the key lease.
+* Secrets: fewer statements. One `PRAGMA data_version` per public call (was one per step), the first read after
+  `open` does not read the key again, account keys stay cached while other connections write, a waiting `refresh`
+  only reads (it wrote the lease row on every turn), a given-back lease is taken again with one statement, and the
+  file uses `synchronous = NORMAL` (WAL).
+* Secrets: the value cache holds at most 256 values per account and the account-name hashes at most 64.
+* Secrets: `watch` stops polling while the app is in the background and catches up when it is back (also after a
+  background run in the app isolate).
+* Secrets: the error of a value that cannot be written as JSON no longer contains the secret's name; a damaged file
+  is moved aside under the library clock.
+* Android: every channel call gets an answer even when the native side fails unexpectedly; the Keystore is loaded
+  once per engine.
+* Checked on an Android phone (Samsung S22 Ultra, Android 16): `integration_test/secrets_test.dart` 8/8,
+  `integration_test/sync_chain_test.dart` 5/5.
+* Docs: a store that stays `unavailable` (a key store broken for good) can start over with `FluentSecrets.reset()`.
+
 ## 2.0.0-dev.5.1
 
 * Example: `integration_test/sync_chain_test.dart` checks the whole sync chain on a device (a mirrored table, order

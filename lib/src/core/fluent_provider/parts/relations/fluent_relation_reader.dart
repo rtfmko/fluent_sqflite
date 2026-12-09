@@ -324,7 +324,8 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
           'SELECT * FROM (SELECT *, $extra, ROW_NUMBER() OVER (PARTITION BY $partition ORDER BY $order) AS "__fluent_rn" '
           'FROM $table${where.whereClause.trim().isEmpty ? '' : ' WHERE ${where.whereClause}'}) WHERE "__fluent_rn" <= ? ORDER BY $rank';
       try {
-        final List<Map<String, Object?>> rows = await executor.rawQuery(sql, [...?_sqlArgs(where.whereArgs), limit]);
+        final List<Object?> args = [...?_sqlArgs(where.whereArgs), limit];
+        final List<Map<String, Object?>> rows = await _readRows(all: () => executor.rawQuery(sql, args), paged: (int page) => executor.rawQueryCursor(sql, args, bufferSize: page), fullRows: false);
         _windowFunctions[dbName] = true;
         return [for (final Map<String, Object?> r in rows) Map<String, dynamic>.of(r)..remove('__fluent_rn')..remove('__fluent_ro')..remove('__fluent_rid')];
       } on DatabaseException catch (e) {
@@ -336,7 +337,10 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
         FluentLog.debug('No window functions in this SQLite; relation limits are applied after reading: $e', tag: '$tableName:relations');
       }
     }
-    return executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), orderBy: orderBy);
+    return _readRows(
+      all: () => executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), orderBy: orderBy),
+      paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), orderBy: orderBy, bufferSize: page),
+    );
   }
 
   /// Whether [e] says that this SQLite cannot run `ROW_NUMBER() OVER (...)` (before 3.25).
@@ -393,7 +397,7 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
         'JOIN $linkTable l ON ${[for (int k = 0; k < myKeys.length; k++) 'l.${link.linkTargetColumns[k].quotedIdentifier} = $me.${myKeys[k].quotedIdentifier}'].join(' AND ')} '
         'WHERE ${conditions.join(' AND ')}$orderBy';
     FluentLog.sql(sql, arguments: args, tag: '$tableName:relations');
-    final List<Map<String, dynamic>> rows = await executor.rawQuery(sql, args);
+    final List<Map<String, dynamic>> rows = await _readRows(all: () => executor.rawQuery(sql, args), paged: (int page) => executor.rawQueryCursor(sql, args, bufferSize: page), fullRows: false);
     return [for (final Map<String, dynamic> r in rows) Map<String, dynamic>.from(r)];
   }
 

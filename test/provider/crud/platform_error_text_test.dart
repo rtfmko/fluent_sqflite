@@ -81,6 +81,11 @@ void main() {
     await expectLater(items.find(where: FluentFilter.eq('code', 'x')), throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', endsWith('no such column "codee"'))));
   });
 
+  test('a missing column with a space in its name is named whole', () async {
+    failNext('"code"', darwinText(1, 'no such column: "first name"'));
+    await expectLater(items.find(where: FluentFilter.eq('code', 'x')), throwsA(isA<FluentQueryException>().having((e) => e.message, 'message', endsWith('no such column "first name"'))));
+  });
+
   test('a constraint names only the column, not the rest of the platform text', () async {
     failNext('INSERT', darwinText(2067, 'UNIQUE constraint failed: items.code'));
     await expectLater(

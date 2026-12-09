@@ -148,10 +148,10 @@ class _FluentRowPlan<T extends FluentStorable> {
     Map<String, dynamic> json = _restoreTypes(row, warnings);
     bool owned = !identical(json, row);
 
-    // Column converters (stored value → Dart value).
+    // Column converters (stored value → Dart value). NULL never reaches a converter (like on rows without tags).
     if (converters.isNotEmpty) {
       for (final MapEntry<String, FluentConverter<Object?, Object?>> entry in converters.entries) {
-        if (!json.containsKey(entry.key)) continue;
+        if (json[entry.key] == null) continue;
         if (!owned) {
           json = Map<String, dynamic>.from(json);
           owned = true;
@@ -199,7 +199,7 @@ class _FluentRowPlan<T extends FluentStorable> {
       return converter.decode(value);
     } catch (e, s) {
       throw FluentSchemaException(
-        'Converter ${converter.runtimeType} failed to read a ${value.runtimeType} value of "$table.$column": ${FluentLog.redact('$e')}',
+        'Converter ${converter.runtimeType} failed to read a ${value.runtimeType} value of "$table.$column": ${FluentLog.redactError(e)}',
         modelName: modelName,
         columnName: column,
         hint: converter is FluentEnumConverter

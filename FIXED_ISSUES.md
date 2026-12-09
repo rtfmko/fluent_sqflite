@@ -4,6 +4,110 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## Audit of dev.3 / dev.4 (2026-12-09)
+
+The 25 items of the read-only audit of the dev.3 / dev.4 code, all fixed, each with a test that fails without it.
+
+**High**
+
+1. **A failure in the event-route round loop left calls in flight** (`_runEventGroup`): their answers were never
+   stored and the entries were sent again after the lease. The loop now waits for the calls in flight, stores their
+   answers, then rethrows. Test: `test/provider/sync/sync_engine_dev34_audit_fixes_test.dart`.
+
+**Medium**
+
+2. **Outbox `coalesce` changed the operation**: insert + edit became `update`, insert + delete sent a delete of a row
+   the server never saw. The waiting entry's operation is now kept in one statement (insert + edit = insert, insert +
+   delete = nothing, delete + insert = update). Test: `test/provider/sync/sync_outbox_dev34_audit_fixes_test.dart`.
+3. **Trash / expiry flags ignored other connections**: a soft delete or an expiring row written by a worker isolate
+   did not switch them on. `PRAGMA data_version` (start, sync runs) now switches them on when another connection
+   committed. Test: `test/provider/crud/row_flags_other_connection_test.dart`.
+4. **Read collapsing joined committed-only reads with regular reads**: the collapse key now includes `committed`.
+   Test: `test/engine/engine_dev34_audit_fixes_test.dart`.
+5. **Auto sync started its timers after a pause that came during a resume run** (`_lifecycle`). Test:
+   `sync_engine_dev34_audit_fixes_test.dart`.
+6. **`after:` of a route was not checked**: unknown names, itself, a state route, another table or a later route now
+   fail at `autoSync` / `runSync` with `FluentConfigException`. Test: `sync_engine_dev34_audit_fixes_test.dart`.
+7. **The count cache kept counts of filters that depend on the time** (`now`, `current_*`, `random()`, deferred
+   conditions): `FluentEngine.dependsOnTime` keeps them out. Test: `test/engine/count_cache_test.dart`.
+8. **Long composite-key `FluentFilter.ids` compared every row with every list entry**: the temporary table now gets an
+   index. Test: existing value-list tests (statement plan).
+9. **The `sqlInjection` scan was quadratic on long scripts**: one pass. Test: `test/analyzer/raw_sql_values_test.dart`
+   (100 000 statements).
+10. **Owned children removed by the FK cascade got no `delete` entry** in event routes: `_prepareCascade` now captures
+    them. Test: `sync_outbox_dev34_audit_fixes_test.dart`.
+11. **`FluentSend.batch`: one poison entry made the whole batch dead**: after a whole-call failure the entries are tried
+    one per call. Test: `sync_engine_dev34_audit_fixes_test.dart`.
+12. **Write groups: a failure while publishing after the commit left the callers waiting**: publishing is guarded and
+    every caller completes. No test (publishing cannot throw today).
+13. **A throwing `toString` of an app error hung the sync run**: `FluentLog.textOf` / `redactError` never throw and
+    cut long texts. Test: `sync_engine_dev34_audit_fixes_test.dart`.
+
+**Low**
+
+14. Outbox capture order kept duplicates (a list): now a set. Test: `sync_outbox_dev34_audit_fixes_test.dart`.
+15. Push bookkeeping created the outbox table check on every call: once per provider (`_ensureOutboxOnce`).
+16. The `sqlInjection` comment check reported any comment: only one that starts with a quote. Test:
+    `raw_sql_values_test.dart`.
+17. A converter got `NULL` in the tagged mapping path: skipped like elsewhere. Test:
+    `test/provider/mapping/converter_null_test.dart`.
+18. **`FluentBackgroundSync.runTask` returned `false` for permanent errors** (401 / 403 / 4xx): WorkManager retried for
+    nothing. `FluentSyncRunReport.retryLater` says whether a later try may help; only then the task fails. Test:
+    `packages/fluent_sqflite_background/test/fluent_background_sync_test.dart`.
+19. **The damaged-file check matched `(code 11` anywhere**, also in a user's migration error or in the statement text.
+    It now reads SQLite's result code, else SQLite's message before `sql` / `args`, and never an app's error. Test:
+    `test/db/error_detection_dev34_audit_fixes_test.dart`.
+20. **`fluentIsBusy` retried `SQLITE_LOCKED`** (the same connection's table lock) and blamed another connection: only
+    `SQLITE_BUSY` (result code 5) counts now. Test: `error_detection_dev34_audit_fixes_test.dart` (a real lock of a
+    second connection).
+21. Engine costs: the pause check scanned the queue on every enqueue, committed-only reads kept scanning timers, list
+    fingerprints were joined on every access, `_countKeys` leaked an entry on a failed lookup. Test:
+    `engine_dev34_audit_fixes_test.dart` (2000 reads during a pause, memoized fingerprints).
+22. A failed write group logged an error twice (in the group and on the rerun): parts run with `FluentLog.groupKey`.
+    Test: `engine_dev34_audit_fixes_test.dart`.
+23. Sync bookkeeping: an edit during a push keeps its window (`sync_changed_at` set), composite-key pushes resume after
+    `after`, a queued `run()` keeps `only` / `budget`, a worker renews its claim during a long call. Test:
+    `sync_engine_dev34_audit_fixes_test.dart`.
+24. Small: `FluentDbConfig.withLimits` instead of a hand copy of 13 fields; `readConnections` has its own fallback
+    callback; the analyzer's counters and raw SQL shapes are kept by last use (shapes by hash, new shapes still looked
+    at past the cap); value lists of detached reads are released in `finally`; sync errors use `redactError`. Test:
+    `test/analyzer/analyzer_dev34_audit_fixes_test.dart`.
+25. Test helpers: `FluentTestDb.issues` holds only its database's issues (and global ones); `close()` puts back only
+    its own clock. Test: `packages/fluent_sqflite_test/test/fluent_test_db_mutation_test.dart`.
+
+## Review of dev.5 (2026-12-09)
+
+A review of everything since dev.5 (performance, extra statements, memory, growth). Each fix has a test that fails
+without it; new caches have tests of their edges (other connection, other account, concurrency, bounds).
+
+1. **Column names were checked case-sensitively** (`DQS=3` check, `parts/fluent_name_check.dart`): `NAME` for the
+   column `name` was refused, although SQLite accepts it. The check also asked SQLite for the table and column names
+   on every filter it had not seen. Now names match case-insensitively (errors keep the caller's spelling), the schema
+   names are kept per connection under `PRAGMA schema_version`, checked clauses per provider (at most 256). Tests:
+   `test/provider/crud/unknown_names_test.dart` (case, one lookup per database, a table made from outside, 300
+   clauses, a dropped column after `refreshSchema`).
+2. **The damaged-file check missed relative paths** (`_refuseDamagedFile`): it read the path in the working directory,
+   not the databases directory. Test: `test/db/fluent_db_lifecycle_edges_test.dart` (relative name).
+3. **`no such column` of a column with a space named only its first word.** Test:
+   `test/provider/crud/platform_error_text_test.dart`.
+4. **Every saved text was encoded to UTF-8 to measure it** for `largeValue`; now only texts near the limit. Test:
+   `test/provider/crud/large_values_test.dart` (limit edges, ASCII and two-byte characters).
+5. **Sync progress was published once per answer**; now once per stored batch. Test:
+   `test/provider/sync/sync_engine_test.dart` "progress: answers stored together are counted in one step".
+6. **Paged reads** (new in this round): the largest row seen shrinks by at most a quarter per read, an empty table is
+   sampled once, the sample is spread over the table. Tests: `test/provider/crud/big_reads_test.dart`.
+7. **Secrets store** (`packages/fluent_sqflite_background`), tests in `test/secrets/secret_review_fixes_test.dart`:
+   two key makings at once after a failed first one (one unlock in flight, key operations serialized); rotations
+   overlapping; a pending rotation retried on every call (now at once, then every 30 s, dropped when another connection
+   holds the key lease); a `data_version` check per step (now one per public call); the key read again on the first
+   call after `open`; account keys derived again after every outside change (now kept by key id); an unbounded value
+   cache (256) and account-hash cache (64); a waiting `refresh` writing the lease row on every turn; `endLease`
+   deleting the row (now expired in place); the secret's name in a JSON error; `watch` polling in the background (now
+   stopped while paused); the damaged-file name taken from the wall clock. Android: a call could stay unanswered when
+   the native side threw outside the key code; the Keystore was loaded on every call (Kotlin test:
+   `SecretsAnswerTest.aGoneKeyIsMissingAndOtherFailuresAreUnavailable`). Checked on the Samsung S22 Ultra (Android
+   16): `example/integration_test/secrets_test.dart` 8/8, `sync_chain_test.dart` 5/5 (real WorkManager run).
+
 ## Device run (2026-12-08, Samsung S22 Ultra, Android 16, SQLite 3.44.5, in 2.0.0-dev.5.1)
 
 1. **`FluentDb.clear` emptied `android_metadata`.** The list of tables to empty skipped `sqlite_*` and `__fluent_*`
@@ -24,6 +128,21 @@ move it here.
    reads rows through a 2 MB `CursorWindow`. The read error is now `FluentErrorCode.rowTooBig` with a hint (keep large
    data in files, store the path), and a save of a value over 1 MB reports `largeValue` (once per column) before the
    data becomes unreadable. Test: `test/provider/crud/large_values_test.dart`.
+5. **`FluentSyncProgress.inFlight` showed more calls than the route's `concurrency`** (second device run). A call
+   left `inFlight` only when its outcome was stored, with the next round; on a slow phone a call answered meanwhile
+   was still counted while new calls started (3 in flight at `concurrency: 2`). The calls themselves never exceeded
+   the limit. Now an answered call leaves `inFlight` at once. Test: `test/provider/sync/sync_engine_test.dart`
+   "progress: a call answered by the server leaves inFlight at once ...".
+6. **A very large read crashed the app on Android** (stress run at scale 5). sqflite on Android sends a whole query
+   result as one platform-channel message built in the Java heap (256 MB for the app); `findAll` on 25 000 rows with
+   about 100 MB of values failed with `OutOfMemoryError` on sqflite's thread and the process was killed, nothing
+   reached Dart. Now on Android and iOS every read that may return many rows (find / findAll / findMaps / search,
+   relation loads, merged `findById`) goes through a cursor in pages of about 4 MB
+   (`parts/crud/fluent_paged_reads.dart`). The page size in rows follows the table's rows: a sample of 16 rows on the
+   first big read, then every paged read and every write; no page is sized past 32 MB even when its rows are all as
+   big as the biggest seen. Reads that fit the first page and reads with a limit up to 16 stay one message; the
+   desktop is unchanged. Test: `test/provider/crud/big_reads_test.dart` (`AndroidLikeDatabaseFactory` measures each
+   read message).
 
 ## iOS checks on a Mac (2026-12-08, in 2.0.0-dev.5)
 

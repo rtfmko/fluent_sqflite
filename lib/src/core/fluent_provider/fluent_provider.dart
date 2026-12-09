@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:isolate';
 import 'dart:math' as math;
 
@@ -24,6 +25,7 @@ import '../utils/utils.dart';
 
 part 'parts/crud/fluent_aggregate.dart';
 part 'parts/crud/fluent_execute_crud.dart';
+part 'parts/crud/fluent_paged_reads.dart';
 part 'parts/crud/fluent_read.dart';
 part 'parts/crud/fluent_remove.dart';
 part 'parts/crud/fluent_trash.dart';
@@ -147,6 +149,9 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// itself failed); 0 while background mapping is on.
   int _isolateSkipBatches = 0;
 
+  /// The size of this table's rows as far as known, for reads in pages on phones (`_FluentPagedReads`).
+  final _FluentRowSizes _rowSizes = _FluentRowSizes();
+
   /// The length of the last such pause in batches: doubles with every failure up to a cap, back to 0 after a success.
   int _isolateBackoff = 0;
 
@@ -254,8 +259,15 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// A lookup set for quick validation of existing table columns.
   Set<String>? _cachedTableColumns;
 
-  /// Quoted names outside the model's columns that a table or view of the database has (see `_checkNames`).
+  /// Quoted names (lower case) outside the model's columns that a table or view of the database has (see `_checkNames`).
   final Set<String> _namesFound = {};
+
+  /// The model's columns in lower case, and the column set they were made from (see `_checkNames`).
+  Set<String>? _lowerColumns;
+  Set<String>? _lowerColumnsOf;
+
+  /// `where` / `orderBy` texts whose names all passed `_checkNames` (bounded; emptied when the columns change).
+  final Set<String> _clausesChecked = {};
 
   /// The primary identity column for this table (the first key column for composite keys).
   FluentDbColumn? _cachedPrimaryKey;
@@ -436,6 +448,16 @@ abstract class FluentProvider<T extends FluentStorable> {
 
 /// Members the library itself uses (database binding, keys, task execution); not part of the public API.
 extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T> {
+  /// Whether reads that may return many rows are fetched through a cursor in pages (`_FluentPagedReads`); `null`
+  /// (default): on Android and iOS, where sqflite sends a query result as one platform-channel message. Tests set it.
+  static bool? pagedReads;
+
+  /// Whether reads are paged now (see [pagedReads]).
+  static bool get pagedReadsOn => pagedReads ?? (Platform.isAndroid || Platform.isIOS);
+
+  /// About the bytes one page of a paged read carries.
+  static const int pageBytes = 4 << 20;
+
   /// Looks whether any row has an expiry and whether the trash holds rows (after the schema sync of the start; see
   /// [FluentProvider._mayExpire], [FluentProvider._mayHaveTrash]); both probes use partial indexes. A failed probe
   /// keeps the check.
@@ -627,7 +649,7 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
         final Future<void>? names = _checkNames(resolved);
         if (names != null) return names.then((_) => lists.hasPending ? _flushValueLists().then((_) => _route(resolved)) : _route(resolved));
         return lists.hasPending ? _flushValueLists().then((_) => _route(resolved)) : _route(resolved);
-      }, zoneValues: {FluentLog.deferKey: true, _FluentValueLists._key: lists});
+      }, zoneValues: {FluentLog.deferKey: true, FluentLog.groupKey: null, _FluentValueLists._key: lists});
     } catch (e, s) {
       final Object error = switch (e) {
         DatabaseException() => _sqlError(e, s, task.action.name),
@@ -635,13 +657,13 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
         // Code of the app (buildJson, a converter, fromCacheJson, a callback) threw: the caller gets a typed error.
         _ => FluentArgumentException(
           '$modelType',
-          '${task.action.name} on "$tableName" failed because code of the app threw ${e.runtimeType}: ${FluentLog.redact('$e')}',
+          '${task.action.name} on "$tableName" failed because code of the app threw ${e.runtimeType}: ${FluentLog.redactError(e)}',
           hint: 'Check ${modelType.toString()}.buildJson / fromCacheJson and the converters of "$tableName": they must not throw. The original error is in cause.',
           cause: e,
           stackTrace: s,
         ),
       };
-      if (!task.isBatched) FluentLog.report(error, stackTrace: s, tag: '$tableName:${task.action.name}');
+      if (!task.isBatched && Zone.current[FluentLog.groupKey] != true) FluentLog.report(error, stackTrace: s, tag: '$tableName:${task.action.name}');
       if (identical(error, e)) rethrow;
       Error.throwWithStackTrace(error, s);
     } finally {

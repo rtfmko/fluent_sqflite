@@ -222,6 +222,11 @@ fvm dart analyze
 
 ## Tests
 
+**Every new or fixed behaviour gets tests, edge cases included.** A fix starts with a test that fails without it; a new
+feature (also a cache, a lever, a native method) gets tests of its edges: empty / one / many, limits and their
+neighbours, concurrent and repeated calls, invalidation (other connection, other account, schema change), failures
+and recovery, and the cost (statement / call counts). Review findings are fixed only together with such tests.
+
 **Hung tests are killed, never waited for.** A hung test blocks everyone: its `flutter_tester.exe` keeps
 `build/native_assets/windows/sqlite3.dll` locked, and every later `flutter test` in the checkout fails with "failed to
 delete … sqlite3.dll".

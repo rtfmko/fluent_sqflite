@@ -132,7 +132,9 @@ abstract final class FluentBackgroundSync {
       // iOS: a periodic run arrives under its BGTask identifier (the unique name), a background fetch as iOSPerformFetch.
       if (task != taskName && task != periodicName && task != Workmanager.iOSBackgroundTask) return otherTasks == null ? true : await otherTasks(task, inputData);
       final FluentSyncRunReport report = await FluentDb.runSync(setup, budget: budget.of(platform ?? defaultTargetPlatform));
-      return report.errors.isEmpty;
+      // A permanent error (sign-in needed, entries refused) fails the same way on every retry: the task succeeds, the
+      // app shows it (FluentAutoSync.status), and the next periodic run or the app tries again.
+      return report.errors.isEmpty || !report.retryLater;
     } finally {
       await FluentSecrets.close();
       restore();

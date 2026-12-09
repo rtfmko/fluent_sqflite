@@ -55,6 +55,8 @@ public class FluentSecretsPlugin: NSObject, FlutterPlugin {
     let status = SecItemCopyMatching(q as CFDictionary, &item)
     if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess, let data = item as? Data else { return failure(status, "read") }
+    // The key bytes are not cleared here: `Data` from the Keychain and the codec's copy are immutable buffers Swift
+    // frees on its own (unlike Android, where the channel's byte arrays are filled with zeros after the answer).
     return FlutterStandardTypedData(bytes: data)
   }
 

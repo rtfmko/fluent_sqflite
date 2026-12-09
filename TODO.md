@@ -320,6 +320,11 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
       (`readConnections`, slicing and isolate thresholds). Android done (2026-12-08, S22 Ultra, profile:
       `example/integration_test/benchmark_test.dart`, results in `doc/device_report_android.md`); iOS left.
 - [ ] Measure on a real device whether the analyzer thresholds give false positives.
+- [ ] Android: a UI-stall benchmark of the sync engine on a big queue (`runSync` / `autoSync`, 10 000+ entries): the
+      chaos stress run reported thousands of skipped frames per step (`doc/device_performance_android.md`, finding 2).
+- [ ] `sync_engine_mutation_test.dart` "a failed call that asked to wait is tried again ... when the time has come" failed once
+      under the full host suite's load (3 s `eventually`), passes alone: make it independent of wall-clock load.
+- [x] Android: read large results without one huge platform message: cursor pages (`fluent_paged_reads.dart`).
 - [ ] Measure the tuner levers on real devices (gain of auto indexes, memory restore, refresh-rate budget).
 - [x] FTS4 path (2026-12-08): the library's suite on an Android phone (`tool/device_suite.py`); full-text works on
       FTS4 (no FTS5 on Android).

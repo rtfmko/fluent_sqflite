@@ -23,5 +23,5 @@ library;
 
 export 'src/fluent_background_sync.dart';
 export 'src/secrets/fluent_key_provider.dart';
-export 'src/secrets/fluent_secrets.dart' hide secretsInBackground, secretsResetForTests;
+export 'src/secrets/fluent_secrets.dart' hide secretsInBackground, secretsLifecycleChanged, secretsResetForTests, secretsWatchTimerRuns;
 export 'src/secrets/fluent_secrets_state.dart';

@@ -226,5 +226,7 @@ class SecretsAnswerTest {
         source.failNewKey = OutOfMemoryError("no memory") // an Error too: the Dart call must end
         assertEquals("unavailable", (call("wrap", "key" to ByteArray(32), "create" to true) as SecretsAnswer.Error).code)
         assertEquals("unavailable", (call("unwrap", "wrapped" to "not bytes") as SecretsAnswer.Error).code)
+        assertEquals("unavailable", (call("wrap", "key" to "not bytes", "create" to true) as SecretsAnswer.Error).code)
+        assertEquals("unavailable", (call("wrap", "create" to true) as SecretsAnswer.Error).code) // no key at all
     }
 }

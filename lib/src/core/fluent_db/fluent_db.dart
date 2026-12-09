@@ -7,7 +7,7 @@
 import 'dart:async';
 import 'dart:io' show Directory, File, FileSystemException, RandomAccessFile;
 
-import 'package:path/path.dart' show join;
+import 'package:path/path.dart' show isAbsolute, join;
 import 'package:sqflite/sqflite.dart';
 
 import '../../internal.dart';
@@ -1290,17 +1290,15 @@ class FluentDb {
   }
 
   /// [config] with every interval that cannot work replaced by its default (a `configFallback` warning each).
-  static FluentConfig _checkedConfig(FluentConfig config) => config.withSafeIntervals((String name, Duration bad, Duration fallback) {
-    if (name == 'readConnections') {
-      FluentLog.issue(
-        FluentIssueKind.configFallback,
-        'FluentConfig.readConnections is ${bad.inMilliseconds}; the pool has 0 to 4 connections, so ${fallback.inMilliseconds} is used.',
-        subject: name,
-        tag: 'FluentDb:config',
-        hint: 'Set FluentConfig(readConnections: n) with n from 0 to 4, or null to let the library choose.',
-      );
-      return;
-    }
+  static FluentConfig _checkedConfig(FluentConfig config) => config.withSafeIntervals(
+    onReaders: (int bad, int used) => FluentLog.issue(
+      FluentIssueKind.configFallback,
+      'FluentConfig.readConnections is $bad; the pool has 0 to 4 connections, so $used is used.',
+      subject: 'readConnections',
+      tag: 'FluentDb:config',
+      hint: 'Set FluentConfig(readConnections: n) with n from 0 to 4, or null to let the library choose.',
+    ),
+    (String name, Duration bad, Duration fallback) {
     if (bad > Duration.zero) {
       FluentLog.issue(
         FluentIssueKind.configFallback,

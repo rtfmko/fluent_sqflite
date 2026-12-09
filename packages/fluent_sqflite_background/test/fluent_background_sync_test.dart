@@ -124,9 +124,35 @@ void main() {
     await app.stop();
   });
 
+  // KNOWN_BUGS 18: errors a retry repeats succeed the task (no WorkManager backoff for nothing); the entries wait.
+  for (final (String name, Object error, bool retry) in [
+    ('no answer (timeout)', const _NoAnswer(), true),
+    ('a 503', FluentSyncException('busy', statusCode: 503), true),
+    ('a 429', FluentSyncException('slow down', statusCode: 429), true),
+    ('the app code threw', StateError('bug'), true),
+    ('a 401 (sign in again)', FluentSyncException('expired', statusCode: 401), false),
+    ('a 403', FluentSyncException('forbidden', statusCode: 403), false),
+    ('a 400 (the data is refused)', FluentSyncException('bad request', statusCode: 400), false),
+  ]) {
+    test('$name: the task ${retry ? 'fails (a later try may work)' : 'succeeds (a retry would fail the same way)'}', () async {
+      await appWrites();
+      failWith = error;
+      expect(await FluentBackgroundSync.runTask(FluentBackgroundSync.taskName, null, syncSetup), !retry);
+      failWith = null;
+    });
+  }
+
   test('a zero budget starts no call (the run ends before the system would stop it)', () async {
     await appWrites();
     expect(await FluentBackgroundSync.runTask(FluentBackgroundSync.taskName, null, syncSetup, budget: const FluentBackgroundBudget(ios: Duration.zero), platform: TargetPlatform.iOS), isTrue);
     expect(sent, isEmpty);
   });
+}
+
+/// A call that got no answer.
+class _NoAnswer implements Exception {
+  const _NoAnswer();
+
+  @override
+  String toString() => 'TimeoutException: no answer';
 }

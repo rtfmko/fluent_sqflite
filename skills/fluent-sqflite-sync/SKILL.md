@@ -152,7 +152,7 @@ deletions). Reachability: `FluentReachability.host / check / stream` (no plugin 
 Types: `FluentAutoSync` (the handle), `FluentAutoSyncStatus`, `FluentSyncStats` / `FluentRouteStats`, `FluentOutboxEntry`
 (`FluentOutboxStatus`: pending, sending, sent, failed, dead, discarded; `FluentOutboxKind`: row, delete, event),
 `FluentSendResult` (`FluentSendOutcome`), `FluentSyncRunReport` (`FluentSyncRunner` app / worker, `FluentSyncSkip`
-appActive / offline / notReady / budget), `FluentRunRetention.untilSeen` / `.duration(d)`.
+appActive / offline / notReady / budget, `retryLater`: a later try may fix the errors), `FluentRunRetention.untilSeen` / `.duration(d)`.
 
 **Background callbacks run without the app** (own isolate): create the HTTP client and read the token (storage)
 inside the callback, never from app state: `FluentSecrets` (fluent_sqflite_background) is made for this —

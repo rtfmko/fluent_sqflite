@@ -111,6 +111,9 @@ class _FluentDbQueue extends Iterable<FluentTask> {
   }
 
   /// Removes [task] wherever it waits; `false` when it is not queued.
+  /// Whether the read [task] still waits in this queue (constant time).
+  bool waitsRead(FluentTask task) => _segmentOfRead.containsKey(task);
+
   bool remove(Object? task) {
     if (task is! FluentTask) return false;
     final _FluentReadSegment? segment = _segmentOfRead.remove(task);

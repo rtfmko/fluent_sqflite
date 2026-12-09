@@ -96,6 +96,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// [_versionSet]).
   Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const []}) {
     if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed));
+    if (FluentProviderInternals.pagedReadsOn) _learnRowSizes([set], whole: false);
     final List<String> extra = [...computed, ..._versionSet(synced: synced)];
     if (extra.isEmpty) return ex.update(tableName.quotedIdentifier, set.quotedKeys, where: _clause(where), whereArgs: _args(where));
     final (String sql, List<Object?> args) = _updateSql(set, where, extra);
@@ -325,6 +326,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
         return written;
       }
     }
+    if (FluentProviderInternals.pagedReadsOn) _learnRowSizes(rows, whole: false);
     final int n = rows.length;
     final List<FluentRowOutcome?> outcomes = List<FluentRowOutcome?>.filled(n, null);
     final List<Object?> ids = [for (final Map<String, dynamic> r in rows) idFromRow(r)];
@@ -1089,7 +1091,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// Permanently deletes the rows matching [where]; related rows follow the foreign key rules.
   ///
   /// What SQLite's `ON DELETE CASCADE` removes without passing through a provider is prepared first, for the rows
-  /// of [where] and every cascaded descendant: sync tombstones (unless [synced]) and the polymorphic clean-up.
+  /// of [where] and every cascaded descendant: sync tombstones and event-route entries (unless [synced]) and the
+  /// polymorphic clean-up.
   Future<int> _hardDeleteWhere(DatabaseExecutor ex, FluentFilter where, {bool synced = false}) async {
     if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _hardDeleteWhere(ex, where), deletes: true);
     // Sync: the server learns about the deletion with the next push — also of owned children the cascade removes.
@@ -1138,7 +1141,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// of their owners (chunked, no correlated sub-queries), so any depth, composite keys and filters qualified with the
   /// table name work. [visited] holds the rows already handled per table (self-references, cycles).
   Future<void> _prepareCascade(DatabaseExecutor ex, FluentFilter where, {required bool synced, required Map<FluentProvider, Set<String>> visited}) async {
-    bool need(FluentProvider p) => (!synced && p._syncColumns != null) || p._oneOfPointing.isNotEmpty;
+    bool need(FluentProvider p) => (!synced && (p._syncColumns != null || _eventCaptures[p] != null)) || p._oneOfPointing.isNotEmpty;
     final List<(FluentProvider, List<String>, List<String>)> edges = [for (final e in _cascadeEdges) if (e.$1._cascadeReaches(need, {})) e];
     if (edges.isEmpty) return;
     final List<String> columns = {...keyColumnNames, for (final e in edges) ...e.$3}.toList();
@@ -1155,7 +1158,10 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       final int step = math.max(1, _maxParamsPerChunk ~/ references.length);
       for (int i = 0; i < values.length; i += step) {
         final FluentFilter children = _tupleFilter(references, referenced, values.sublist(i, math.min(i + step, values.length)), stored: true);
-        if (!synced) await child._writeTombstones(ex, children);
+        if (!synced) {
+          await child._writeTombstones(ex, children);
+          await child._captureCascaded(ex, children); // event routes of the child see the deletion too
+        }
         await child._polymorphicCascade(ex, children, synced: synced);
         await child._prepareCascade(ex, children, synced: synced, visited: visited);
       }
@@ -1257,7 +1263,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   FluentException _sqlError(DatabaseException e, StackTrace stackTrace, String operation) {
     // Match SQLite's messages ("... constraint failed"), never the statement text the error also contains.
     final String text = e.toString();
-    if (TableHelper.isCorrupt(text)) {
+    if (TableHelper.isCorrupt(e)) {
       return FluentQueryException(
         '$operation on "$tableName" failed: the database file is damaged or not a database',
         code: FluentErrorCode.databaseCorrupt,
@@ -1336,7 +1342,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
         stackTrace: stackTrace,
       );
     }
-    final String? column = RegExp(r'no such column: "?([^\s,)"]+)').firstMatch(text)?.group(1);
+    final RegExpMatch? m = RegExp(r'no such column: (?:"([^"]+)"|([^\s,)"]+))').firstMatch(text); // iOS wraps the text in quotes
+    final String? column = m?.group(1) ?? m?.group(2);
     if (column != null) return _noSuchColumn(operation, column, cause: e, stackTrace: stackTrace);
     final bool syntax = text.contains('syntax error');
     return FluentQueryException(

@@ -2,6 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
+import 'package:meta/meta.dart' show internal;
 import '../../utils/fluent_enum.dart';
 import 'fluent_diagnostics.dart';
 import 'sqlite_cache_size.dart';
@@ -76,6 +77,25 @@ class FluentDbConfig {
     this.diagnostics,
     this.batchKeys,
   });
+
+  /// This config with [busyTimeout] and [readConnections] replaced (the start's fallbacks for values that cannot
+  /// work); every other field is kept. Next to the fields, so a new field is copied too.
+  @internal
+  FluentDbConfig withLimits({required Duration? busyTimeout, required int? readConnections}) => FluentDbConfig(
+    enableForeignKeys: enableForeignKeys,
+    journalMode: journalMode,
+    synchronous: synchronous,
+    cacheSize: cacheSize,
+    tempStoreInMemory: tempStoreInMemory,
+    busyTimeout: busyTimeout,
+    readConnections: readConnections,
+    trashRetention: trashRetention,
+    indexReferences: indexReferences,
+    autoRelations: autoRelations,
+    fullText: fullText,
+    diagnostics: diagnostics,
+    batchKeys: batchKeys,
+  );
 
   /// Data safety over speed, for records that must survive a crash or a power loss (payments, ledgers): rollback
   /// journal and `synchronous = FULL`. Reads run one at a time (no WAL).

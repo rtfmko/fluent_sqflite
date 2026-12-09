@@ -111,41 +111,46 @@ extension FluentAggregates<T extends FluentStorable> on FluentProvider<T> {
       }
     }
     final ({FluentFilter filter, void Function() release}) detached = _resolveDetached(_scoped(where, _visibility(includeExpired: includeExpired)));
-    final FluentFilter scoped = detached.filter;
-    final String group = groupBy.map((c) => c.quotedIdentifier).join(', ');
-    String sql =
-        'SELECT ${[
-          if (group.isNotEmpty) group,
-          for (final MapEntry<String, String> s in selects.entries) '${s.value} AS ${s.key.quotedIdentifier}',
-          if (tagged != null) '${FluentDbColumn.systemMetadata().name.quotedIdentifier} AS ${_aggregateMeta.quotedIdentifier}',
-          for (final MapEntry<String, ({String utc, String local})> f in flags.entries) ...[
-            'MAX(${_tagLike(f.key, 'datetime_utc')}) AS ${f.value.utc.quotedIdentifier}',
-            'MAX(${_tagLike(f.key, 'datetime')}) AS ${f.value.local.quotedIdentifier}',
-          ],
-        ].join(', ')} '
-        'FROM ${tableName.quotedIdentifier}${scoped.whereClause.isEmpty ? '' : ' WHERE ${scoped.whereClause}'}${group.isEmpty ? '' : ' GROUP BY $group'}';
-    final List<Object?> args = [...?_sqlArgs(scoped.whereArgs)];
-    // The outer query sees only the result names, so `having` / `orderBy` never pick a table column by mistake.
-    if (having != null && having.whereClause.isNotEmpty || orderBy != null || limit != null) {
-      sql = 'SELECT * FROM ($sql)';
-      if (having != null && having.whereClause.isNotEmpty) {
-        sql += ' WHERE ${having.whereClause}';
-        args.addAll(_sqlArgs(_havingArgs(having, groupBy, values)) ?? const []);
+    final List<Map<String, dynamic>> rows;
+    try {
+      final FluentFilter scoped = detached.filter;
+      final String group = groupBy.map((c) => c.quotedIdentifier).join(', ');
+      String sql =
+          'SELECT ${[
+            if (group.isNotEmpty) group,
+            for (final MapEntry<String, String> s in selects.entries) '${s.value} AS ${s.key.quotedIdentifier}',
+            if (tagged != null) '${FluentDbColumn.systemMetadata().name.quotedIdentifier} AS ${_aggregateMeta.quotedIdentifier}',
+            for (final MapEntry<String, ({String utc, String local})> f in flags.entries) ...[
+              'MAX(${_tagLike(f.key, 'datetime_utc')}) AS ${f.value.utc.quotedIdentifier}',
+              'MAX(${_tagLike(f.key, 'datetime')}) AS ${f.value.local.quotedIdentifier}',
+            ],
+          ].join(', ')} '
+          'FROM ${tableName.quotedIdentifier}${scoped.whereClause.isEmpty ? '' : ' WHERE ${scoped.whereClause}'}${group.isEmpty ? '' : ' GROUP BY $group'}';
+      final List<Object?> args = [...?_sqlArgs(scoped.whereArgs)];
+      // The outer query sees only the result names, so `having` / `orderBy` never pick a table column by mistake.
+      if (having != null && having.whereClause.isNotEmpty || orderBy != null || limit != null) {
+        sql = 'SELECT * FROM ($sql)';
+        if (having != null && having.whereClause.isNotEmpty) {
+          sql += ' WHERE ${having.whereClause}';
+          args.addAll(_sqlArgs(_havingArgs(having, groupBy, values)) ?? const []);
+        }
+        if (orderBy != null) sql += ' ORDER BY $orderBy';
+        if (limit != null) sql += ' LIMIT $limit';
       }
-      if (orderBy != null) sql += ' ORDER BY $orderBy';
-      if (limit != null) sql += ' LIMIT $limit';
+      final String shape = [
+        _shape(where, includeExpired: includeExpired),
+        'aggregate ${values.values.join(',')}',
+        if (groupBy.isNotEmpty) 'by ${groupBy.join(',')}',
+        if (having != null) 'having ${having.whereClause}',
+      ].where((p) => p.isNotEmpty).join(' ');
+      rows = await _run<List<Map<String, dynamic>>>(
+        FluentDbAction.aggregate,
+        helper: TableHelper(sql: sql, whereArgs: args, shape: shape, orderBy: orderBy, limit: limit),
+        policy: policy,
+      );
+    } finally {
+      detached.release(); // also when building the statement throws: the lists never stay behind
     }
-    final String shape = [
-      _shape(where, includeExpired: includeExpired),
-      'aggregate ${values.values.join(',')}',
-      if (groupBy.isNotEmpty) 'by ${groupBy.join(',')}',
-      if (having != null) 'having ${having.whereClause}',
-    ].where((p) => p.isNotEmpty).join(' ');
-    final List<Map<String, dynamic>> rows = await _run<List<Map<String, dynamic>>>(
-      FluentDbAction.aggregate,
-      helper: TableHelper(sql: sql, whereArgs: args, shape: shape, orderBy: orderBy, limit: limit),
-      policy: policy,
-    ).whenComplete(detached.release);
     final List<_MappingWarning> warnings = [];
     // The tag of a column from the flags of its group: only one kind present means that kind.
     Object? flagged(Map<String, dynamic> row, String column) {

@@ -57,6 +57,8 @@ flutter test integration_test/my_db_test.dart -d <device> --dart-define=FLUENT_T
 
 `setUpFluentTests()` then keeps the plugin's database factory (no FFI) and puts the temporary databases under the
 app's databases path. The library's own suite runs this way through `tool/device_suite.py` (`example/integration_test/core`).
+The stress tests run there too (`stress_test.dart`; `--dart-define=FLUENT_STRESS=<n>` for a bigger scale, the report is
+printed); numbers of a phone against the desktop: `doc/device_performance_android.md`.
 
 ## FluentTestDb
 

@@ -13,8 +13,11 @@
 import 'dart:io';
 import 'dart:math';
 
-/// The scale of this run: env `FLUENT_STRESS`, default 1.
-int stressScale() => max(1, int.tryParse(Platform.environment['FLUENT_STRESS'] ?? '') ?? 1);
+/// The scale of this run: env `FLUENT_STRESS` (on a device: `--dart-define=FLUENT_STRESS=<n>`), default 1.
+int stressScale() => max(1, int.tryParse(Platform.environment['FLUENT_STRESS'] ?? '') ?? const int.fromEnvironment('FLUENT_STRESS', defaultValue: 1));
+
+/// A run on a device (`--dart-define=FLUENT_TEST_PLATFORM=true`): the report is printed, lines start with `[stress-md]`.
+const bool stressOnDevice = bool.fromEnvironment('FLUENT_TEST_PLATFORM');
 
 /// [base] scaled by [stressScale].
 int scaled(int base) => base * stressScale();
@@ -80,6 +83,13 @@ class StressReport {
       for (final String l in _lines) {
         sb.writeln('- $l');
       }
+    }
+    if (stressOnDevice) {
+      for (final String line in sb.toString().split('\n')) {
+        // ignore: avoid_print
+        print('[stress-md] $line');
+      }
+      return;
     }
     try {
       final File file = File(path)..parent.createSync(recursive: true);

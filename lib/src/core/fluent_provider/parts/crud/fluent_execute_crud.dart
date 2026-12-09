@@ -17,23 +17,23 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
 
   Future<List<Map<String, dynamic>>> _queryTask(FluentTask task, {int? limit}) {
     final TableHelper? h = task.helper;
-    if (h?.sql != null) return executor.rawQuery(h!.sql!, h.whereArgs); // a read written by the provider (search)
+    if (h?.sql != null) {
+      // a read written by the provider (search)
+      return _readRows(all: () => executor.rawQuery(h.sql!, h.whereArgs), paged: (int page) => executor.rawQueryCursor(h.sql!, h.whereArgs, bufferSize: page), limit: h!.limit); // whole rows (`t.*`)
+    }
     final int? offset = h?.offset;
     final List<String>? columns = h?.columns?.map((c) => c.quotedIdentifier).toList();
     // A distinct projection groups by its columns instead (the same rows), so each row can carry the type tags of
     // one of its stored rows (a UTC DateTime stays UTC); `DISTINCT` with `_fs_metadata` would repeat rows.
     final bool grouped = (h?.distinct ?? false) && columns != null;
-    return executor.query(
-      tableName.quotedIdentifier,
-      distinct: grouped ? null : h?.distinct,
-      columns: grouped ? [...columns, 'MIN(${FluentDbColumn.systemMetadata().name.quotedIdentifier}) AS ${FluentDbColumn.systemMetadata().name.quotedIdentifier}'] : columns,
-      groupBy: grouped ? columns.join(', ') : null,
-      where: h?.where,
-      whereArgs: h?.whereArgs,
-      orderBy: _checkedOrderBy(h?.orderBy), // checked when the task runs: the caller's Future fails, nothing throws early
-      // SQLite needs a LIMIT for an OFFSET.
-      limit: limit ?? h?.limit ?? (offset != null ? -1 : null),
-      offset: offset,
+    final List<String>? selected = grouped ? [...columns, 'MIN(${FluentDbColumn.systemMetadata().name.quotedIdentifier}) AS ${FluentDbColumn.systemMetadata().name.quotedIdentifier}'] : columns;
+    final String? orderBy = _checkedOrderBy(h?.orderBy); // checked when the task runs: the caller's Future fails, nothing throws early
+    final int? rows = limit ?? h?.limit ?? (offset != null ? -1 : null); // SQLite needs a LIMIT for an OFFSET
+    return _readRows(
+      limit: rows,
+      fullRows: columns == null,
+      all: () => executor.query(tableName.quotedIdentifier, distinct: grouped ? null : h?.distinct, columns: selected, groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset),
+      paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, distinct: grouped ? null : h?.distinct, columns: selected, groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset, bufferSize: page),
     );
   }
 
@@ -55,7 +55,11 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
     final int step = keysPerChunk(_maxParamsPerChunk);
     for (int i = 0; i < ids.length; i += step) {
       final FluentFilter where = keysFilter(ids.sublist(i, math.min(i + step, ids.length))).and(visible);
-      final List<Map<String, dynamic>> rows = await executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs));
+      final List<Map<String, dynamic>> rows = await _readRows(
+        all: () => executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs)),
+        paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), bufferSize: page),
+        limit: math.min(step, ids.length - i), // one row per key at most
+      );
       final List<T> models = await _assembleRows(rows, task);
       for (int r = 0; r < models.length; r++) {
         // fromRows: the key of the stored row, decoded like the mapping does (no buildJson per model). fromModels: the
@@ -136,9 +140,16 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
 
   Future<List<Map<String, dynamic>>> _executeFindMaps(FluentTask task) async => _decodeMaps(await _queryTask(task));
 
-  Future<List<Map<String, dynamic>>> _executeRawQuery(FluentTask task) async => [
-    for (final Map<String, dynamic> row in await executor.rawQuery(task.helper!.sql!, task.helper?.whereArgs)) withoutInternalColumns(row),
-  ];
+  Future<List<Map<String, dynamic>>> _executeRawQuery(FluentTask task) async {
+    final TableHelper h = task.helper!;
+    final List<Map<String, dynamic>> rows = await _readRows(
+      all: () => executor.rawQuery(h.sql!, h.whereArgs),
+      paged: (int page) => executor.rawQueryCursor(h.sql!, h.whereArgs, bufferSize: page),
+      limit: h.limit,
+      fullRows: false,
+    );
+    return [for (final Map<String, dynamic> row in rows) withoutInternalColumns(row)];
+  }
 
   Future<int> _executeSql(FluentTask task) async {
     final String sql = task.helper!.sql!;

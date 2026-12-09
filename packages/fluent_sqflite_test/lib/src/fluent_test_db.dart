@@ -56,8 +56,9 @@ class FluentTestDb {
   /// The key of this database, for calls that take `dbKey`.
   FluentDbKey get key => FluentDbKey(name);
 
-  /// Every issue the library raised since [open]: hints (when diagnostics collect them), automatic changes, warnings
-  /// and errors. "Once per run" issues are reported again for every test database.
+  /// Every issue the library raised since [open] for this database or for no database (global settings): hints
+  /// (when diagnostics collect them), automatic changes, warnings and errors. Issues of other databases are left out.
+  /// "Once per run" issues are reported again for every test database.
   List<FluentIssue> get issues => List.unmodifiable(_issues);
 
   /// The warning and error issues among [issues].
@@ -87,7 +88,8 @@ class FluentTestDb {
     await _issueListener?.cancel();
     _issues.clear();
     FluentLog.forgetIssues();
-    _issueListener = FluentDb.onIssue().listen(_issues.add);
+    // Issues of this database and of no database (global settings); another database's are not this test's.
+    _issueListener = FluentDb.onIssue().where((FluentIssue i) => i.database == null || i.database == name).listen(_issues.add);
     await _init(providers, config, fluentConfig, removedColumns, archiveRetention, historyLimit, resetOnSchemaError, onMigrationPlan);
   }
 

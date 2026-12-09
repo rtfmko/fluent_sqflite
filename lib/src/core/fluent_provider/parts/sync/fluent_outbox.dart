@@ -73,6 +73,15 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     }
   }
 
+  /// Rows of [where] that SQLite's `ON DELETE CASCADE` is about to delete (their owner's delete runs next): `delete`
+  /// entries for the event routes of this table.
+  Future<void> _captureCascaded(DatabaseExecutor ex, FluentFilter where) async {
+    final List<FluentEventCapture>? captures = _captures;
+    if (captures == null) return;
+    final List<Map<String, Object?>> before = await ex.query(tableName.quotedIdentifier, where: where.whereClause.isEmpty ? null : where.whereClause, whereArgs: _sqlArgs(where.whereArgs));
+    if (before.isNotEmpty) await _captureChanges(ex, captures, before, const []);
+  }
+
   /// [_writeRows] with event capture: the stored rows the prepared [rows] match are read before, the written rows after.
   Future<List<_WrittenRow>> _capturingRows(DatabaseExecutor ex, List<Map<String, dynamic>> rows, List<String> match, Future<List<_WrittenRow>> Function() write) async {
     final List<FluentEventCapture>? captures = _captures;
@@ -117,10 +126,11 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _captureChanges(DatabaseExecutor ex, List<FluentEventCapture> captures, List<Map<String, Object?>> before, List<Map<String, Object?>> after, {List<String>? order}) async {
     final Map<String, Map<String, Object?>> old = {for (final Map<String, Object?> r in before) _keyText(idFromRow(r)!): r};
     final Map<String, Map<String, Object?>> now = {for (final Map<String, Object?> r in after) _keyText(idFromRow(r)!): r};
+    final Set<String> ordered = {...?order};
     final List<String> keys = [
-      for (final String k in {...?order}) if (old.containsKey(k) || now.containsKey(k)) k,
-      for (final String k in old.keys) if (!(order?.contains(k) ?? false)) k,
-      for (final String k in now.keys) if (!old.containsKey(k) && !(order?.contains(k) ?? false)) k,
+      for (final String k in ordered) if (old.containsKey(k) || now.containsKey(k)) k,
+      for (final String k in old.keys) if (!ordered.contains(k)) k,
+      for (final String k in now.keys) if (!old.containsKey(k) && !ordered.contains(k)) k,
     ];
     if (keys.isEmpty) return;
     final List<T> oldModels = _mapRowsSync([for (final String k in keys) ?old[k]]);
@@ -157,13 +167,26 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
           );
         }
         if (!hit) continue;
+        final String op = now[k] == null ? 'delete' : (old[k] == null ? 'insert' : 'update');
+        final String entryKey = _newEntryKey();
         if (c.coalesce) {
-          writes.rawDelete("DELETE FROM $_outboxTable WHERE tbl = ? AND kind = 'event' AND row_key = ? AND route = ? AND status = 'pending' AND attempts = 0", [tableName, rowKey, c.route]);
+          // One entry for the changes not sent yet; its operation is what the server has to do: an insert stays an
+          // insert, an insert deleted again is nothing, a delete followed by an insert is an update.
+          const String waiting = "tbl = ? AND kind = 'event' AND row_key = ? AND route = ? AND status = 'pending' AND attempts = 0";
+          writes.rawInsert(
+            'INSERT INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at, entry_key, payload, op) '
+            "SELECT ?, 'event', ?, ?, 'pending', 0, ?, ?, ?, o FROM (SELECT CASE (SELECT op FROM $_outboxTable WHERE $waiting ORDER BY id DESC LIMIT 1) "
+            "WHEN 'insert' THEN CASE WHEN ? = 'delete' THEN NULL ELSE 'insert' END WHEN 'delete' THEN CASE WHEN ? = 'insert' THEN 'update' ELSE ? END ELSE ? END AS o) "
+            'WHERE o IS NOT NULL',
+            [tableName, rowKey, c.route, at, entryKey, _encodeStoredRow(row), tableName, rowKey, c.route, op, op, op, op],
+          );
+          writes.rawDelete('DELETE FROM $_outboxTable WHERE $waiting AND entry_key <> ?', [tableName, rowKey, c.route, entryKey]);
+        } else {
+          writes.rawInsert(
+            "INSERT INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at, entry_key, payload, op) VALUES (?, 'event', ?, ?, 'pending', 0, ?, ?, ?, ?)",
+            [tableName, rowKey, c.route, at, entryKey, _encodeStoredRow(row), op],
+          );
         }
-        writes.rawInsert(
-          "INSERT INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at, entry_key, payload, op) VALUES (?, 'event', ?, ?, 'pending', 0, ?, ?, ?, ?)",
-          [tableName, rowKey, c.route, at, _newEntryKey(), _encodeStoredRow(row), now[k] == null ? 'delete' : (old[k] == null ? 'insert' : 'update')],
-        );
         any = true;
       }
     }

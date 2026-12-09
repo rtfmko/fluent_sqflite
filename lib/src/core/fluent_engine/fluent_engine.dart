@@ -54,15 +54,45 @@ class FluentEngine {
   /// The average cost from which a count is cached (cheaper ones cost about what the `data_version` check costs).
   static const int _cachedCountMs = 2;
 
+  /// Whether a filter's result can change while time passes without a write: SQLite's clock (`'now'` in
+  /// `julianday` / `datetime` / `strftime` ..., `CURRENT_TIMESTAMP` / `_DATE` / `_TIME`), `random()`, or a deferred
+  /// condition (`related` writes the related table's expiry when it runs).
+  @internal
+  static bool dependsOnTime(String? where) {
+    if (where == null || where.isEmpty) return false;
+    if (where.contains('\u0001')) return true;
+    final String w = where.toLowerCase();
+    return w.contains("'now'") || w.contains('current_') || w.contains('random(');
+  }
+
   /// `PRAGMA data_version` of [dbName]'s main connection (changes when another connection commits), `null` when it
   /// cannot be read.
   Future<int?> _dataVersion(String dbName) async {
     final Database? db = _databases[dbName];
     if (db == null || !db.isOpen) return null;
     try {
-      return Sqflite.firstIntValue(await db.rawQuery('PRAGMA data_version'));
+      final int? version = Sqflite.firstIntValue(await db.rawQuery('PRAGMA data_version'));
+      if (version != null) noteDataVersion(dbName, version);
+      return version;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// The last `PRAGMA data_version` of each database's main connection this engine read.
+  final Map<String, int> _seenDataVersions = {};
+
+  /// Records `PRAGMA data_version` [version] of [dbName]'s main connection (read at the start, by the count cache, by
+  /// the sync engine). A change since the last look means another connection (a worker isolate) committed: its rows
+  /// may be in the trash or carry an expiry although this isolate never wrote such rows, so the tables check again
+  /// (`markRawWrite`).
+  @internal
+  void noteDataVersion(String dbName, int version) {
+    final int? before = _seenDataVersions[dbName];
+    _seenDataVersions[dbName] = version;
+    if (before == null || before == version) return;
+    for (final FluentProvider p in FluentDbInternals.providersOf(dbName)) {
+      p.markRawWrite();
     }
   }
 
@@ -599,10 +629,11 @@ class FluentEngine {
     if (!task.isWriteOp) _observe('onDispatch', () => FluentAnalyzer().onDispatch(task, _writeEpochs[task.dbName] ?? 0));
     if (!canCollapse) return _executeTaskInPipeline(task);
 
-    final String key = '${task.fingerprint}#${_writeEpochs[task.dbName] ?? 0}';
+    // A committed-only read never shares a run with a read the transaction watchdog may let into a transaction.
+    final String key = '${task.fingerprint}${task.committedOnly ? '#committed' : ''}#${_writeEpochs[task.dbName] ?? 0}';
     final bool cachable = task.action == FluentDbAction.count &&
         !task.committedOnly &&
-        !(task.helper?.where?.contains("julianday('now')") ?? false) &&
+        !dependsOnTime(task.helper?.where) &&
         (FluentTableStatsTracker().averageMs(task) ?? 0) >= _cachedCountMs;
     final Future<dynamic>? inFlight = _activeCollapses[key];
     if (inFlight != null) {
@@ -681,7 +712,9 @@ class FluentEngine {
       _countCache.clear();
     }
     _observe('onEnqueue', () => FluentAnalyzer().onEnqueue(task, queue.length));
-    _checkPauseState(); // a running transaction may now wait for the pause: its pauseQueue caller stops waiting
+    // A running transaction may now wait for the pause (its call is queued on a paused database): its pauseQueue
+    // caller stops waiting. Only a call made inside a transaction can do that: no scan of the queue for the others.
+    if ((_isGlobalPaused || _pausedDbs.contains(task.dbName)) && FluentTransactionScope._scopesOf(_callerZones[task.id] ?? Zone.current).isNotEmpty) _checkPauseState();
     _processNext();
   }
 
@@ -930,7 +963,9 @@ class FluentEngine {
             final _RunningTask mark = _RunningTask(dbName, callers[i][_runningTaskKey] as _RunningTask?);
             try {
               final FluentProvider provider = providers[i] = FluentDbInternals.providerForTable(part.table, dbName: dbName);
-              results[i] = await _taskZone(callers[i], mark, null).run(() => open.run(() => collectingTouched(touched[i], () => provider.internalExecute(part))));
+              results[i] = await _taskZone(callers[i], mark, null).run(
+                () => runZoned(() => open.run(() => collectingTouched(touched[i], () => provider.internalExecute(part))), zoneValues: {FluentLog.groupKey: true}),
+              );
             } catch (e, s) {
               errors[i] = (e, s); // its SAVEPOINT was rolled back: the other calls go on
             } finally {
@@ -946,18 +981,29 @@ class FluentEngine {
       FluentLog.debug('Write group failed; running its calls one by one', tag: 'FluentEngine:batching', context: {'db': dbName, 'calls': n, 'error': e.runtimeType.toString()});
       return _runCallsAlone(parts, callers);
     }
-    scope?.committed();
+    // Committed: whatever happens while publishing, every caller is completed below.
+    void safely(String what, void Function() f) {
+      try {
+        f();
+      } catch (e, s) {
+        FluentLog.report(e, stackTrace: s, tag: 'FluentEngine:group:$what');
+      }
+    }
+
+    safely('committed', () => scope?.committed());
     // Calls made by the writes themselves (other tables of the database) publish their events now too.
     for (final (FluentTask task, FluentProvider provider, Object? written) in scope?.pendingEvents ?? const <(FluentTask, FluentProvider, Object?)>[]) {
-      publishChange(task, provider, written);
+      safely('events', () => publishChange(task, provider, written));
     }
     for (final (FluentTask task, FluentProvider provider, List<FluentTouchedTable> t) in scope?.pendingTouched ?? const <(FluentTask, FluentProvider, List<FluentTouchedTable>)>[]) {
-      publishTouched(task, provider, t);
+      safely('events', () => publishTouched(task, provider, t));
     }
     for (int i = 0; i < n; i++) {
       final FluentTask part = parts[i];
       final (Object, StackTrace)? error = errors[i];
       if (error != null) {
+        // Logged now that the group stands (inside it the call stayed quiet: a failed group runs it again).
+        FluentLog.report(error.$1, stackTrace: error.$2, tag: '${part.table}:${part.action.name}');
         _failTaskOrBatch(part, error.$1, error.$2);
         continue;
       }
@@ -1019,7 +1065,7 @@ class FluentEngine {
     if (bound == null) return;
     Timer(bound, () {
       final _FluentDbQueue? queue = _queues[task.dbName];
-      if (queue == null || !queue.any((t) => identical(t, task))) return; // started, or the engine was reset
+      if (queue == null || !queue.waitsRead(task)) return; // started, or the engine was reset
       if ((_activeWritesPerDb[task.dbName] ?? 0) == 0) return _watchCommittedRead(task, waited);
       queue.remove(task);
       _callerZones.remove(task.id);
@@ -1378,6 +1424,7 @@ class FluentEngine {
       }
     }
 
+    final String? countKey = task.isBatched ? null : _countKeys.remove(task.id); // taken first: never left behind
     final FluentProvider provider;
     try {
       provider = FluentDbInternals.providerForTable(tableName, dbName: task.dbName);
@@ -1388,7 +1435,6 @@ class FluentEngine {
 
     final List<FluentTouchedTable> touched = [];
     final dynamic result;
-    final String? countKey = task.isBatched ? null : _countKeys.remove(task.id);
     try {
       if (countKey != null) {
         final ({Object? value, bool cached}) counted = await _cachedCount(countKey, task, () => collectingTouched(touched, () => provider.internalExecute(task)));
@@ -1791,6 +1837,7 @@ class FluentEngine {
     _writeEpochs.clear();
     _countCache.clear();
     _countKeys.clear();
+    _seenDataVersions.clear();
     _callerZones.clear();
     _raisedPriority.clear();
     _collapsedCallers.clear();

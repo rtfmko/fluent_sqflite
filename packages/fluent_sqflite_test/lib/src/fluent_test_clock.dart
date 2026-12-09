@@ -53,13 +53,16 @@ class FluentTestClock {
     _offset = Duration.zero;
     if (!_installed) return;
     _installed = false;
-    FluentClock.testNow = null;
+    // Only this clock's time: another test clock moved later stays in place.
+    if (FluentClock.testNow == _read) FluentClock.testNow = null; // tear-offs of one object are equal
   }
+
+  DateTime _read() => _fixed ?? DateTime.now().add(_offset);
 
   // Assigned on every move: that tells the library's clock timers (trash purge, `PRAGMA optimize`) to check whether
   // they are due.
   void _install() {
     _installed = true;
-    FluentClock.testNow = () => _fixed ?? DateTime.now().add(_offset);
+    FluentClock.testNow = _read;
   }
 }

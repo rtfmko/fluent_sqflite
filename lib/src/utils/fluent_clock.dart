@@ -26,7 +26,12 @@ abstract final class FluentClock {
   /// timers of the library that follow it ([FluentClockTimer]) check at once whether they are due — each in the zone
   /// it was created in, like its real timer (never in the caller's zone: a test that moves the clock inside a
   /// transaction must not run the trash purge inside that transaction).
-  static set testNow(DateTime Function()? now) {
+  static set testNow(DateTime Function()? now) => _setNow(now);
+
+  /// The clock a test set ([testNow]), or `null` (the real time).
+  static DateTime Function()? get testNow => _replaced ? _now : null;
+
+  static void _setNow(DateTime Function()? now) {
     _now = now ?? DateTime.now;
     _replaced = now != null;
     for (final void Function() listener in List.of(_moveListeners)) {

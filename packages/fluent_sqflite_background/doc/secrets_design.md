@@ -144,8 +144,8 @@ safe side: nothing is treated as lost by mistake).
 |---|---|---|
 | open `fluent_secrets.db` | first use of a secret in the isolate | one file + one platform call for its path; `PRAGMA user_version` (one query) |
 | provider `unwrap` of the store key (Keystore / Keychain) | **once per isolate** | 5–100 ms, the only expensive step |
-| account DEK | once per isolate and account | one query + AES in memory |
-| read | per call | memory cache checked with `PRAGMA data_version`; on a miss one `SELECT` + AES-GCM of a few KB |
+| account DEK | once per isolate and account key (kept while other connections write) | one query + AES in memory |
+| read | per call | memory cache (at most 256 values per account) checked with one `PRAGMA data_version` per public call; on a miss one `SELECT` + AES-GCM of a few KB |
 | write | per call | one transaction (WAL, `synchronous = NORMAL`) |
 
 Rules: nothing is opened, unwrapped or loaded before a secret is needed; no timers, polling or loops in a background

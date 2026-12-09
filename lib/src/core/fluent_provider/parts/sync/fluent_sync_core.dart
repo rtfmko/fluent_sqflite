@@ -111,7 +111,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _recordAttempt(DatabaseExecutor ex, FluentSyncBatch<T> batch) async {
     final List<(String, String, int?, int)> sent = _recordsOf(batch);
     if (sent.isEmpty) return;
-    await _ensureOutbox(ex);
+    await _ensureOutboxOnce(ex);
     final int now = FluentClock.millis;
     final Batch writes = ex.batch();
     for (final (String kind, String key, int? version, int since) in sent) {
@@ -147,7 +147,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       await _run<void>(
         FluentDbAction.relationWrite,
         data: () => _write('Sync', (txn) async {
-          await _ensureOutbox(txn);
+          await _ensureOutboxOnce(txn);
           final Batch writes = txn.batch();
           for (final (String kind, String key, int? _, int _) in sent) {
             writes.rawUpdate(
@@ -378,15 +378,14 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   /// batch with changes that roll back later would leave the server with them, and the committed rows marked synced).
   @internal
   ///
-  /// [after]: the key of the last row of the batch before (one key column): the read goes on from there in the key
-  /// index instead of passing every row again, so a big push is linear. Rows before it wait for the next sync.
+  /// [after]: the key of the last row of the batch before (simple or composite): the read goes on from there in the
+  /// key index instead of passing every row again, so a big push is linear. Rows before it wait for the next sync.
   Future<FluentSyncBatch<T>> pendingSyncBatch({FluentFilter? where, int? limit, List<Object> skip = const [], Object? after}) => _run<FluentSyncBatch<T>>(
     FluentDbAction.relationRead,
     committedOnly: true,
     data: () async {
       final ({String version, String synced, String changed}) c = _syncColumns!;
-      final String? key = keyColumnNames.length == 1 ? keyColumnNames.single : null;
-      final FluentFilter beyond = after == null || key == null ? _unsynced : _unsynced.and(FluentFilter('${key.quotedIdentifier} > ?', [_storedId(after)]));
+      final FluentFilter beyond = after == null ? _unsynced : _unsynced.and(_beyondKey(after));
       final FluentFilter pending = _resolveRelated(_scoped(where, beyond));
       await _flushValueLists();
       // Skipped keys are dropped here, not in SQL (one NOT IN of every refused key passes the variable limit): at
@@ -432,6 +431,28 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
     },
   );
 
+  /// Rows after the key [after] in key order (the order of [keyColumnNames]). A composite key is spelled out
+  /// (`a > ? OR (a = ? AND b > ?)`): row values (`(a, b) > (?, ?)`) need SQLite 3.15, older than some Android phones.
+  FluentFilter _beyondKey(Object after) {
+    final List<String> columns = keyColumnNames.toList();
+    final Object? stored = _storedId(after);
+    if (columns.length == 1) return FluentFilter('${columns.single.quotedIdentifier} > ?', [stored]);
+    final FluentKey key = stored! as FluentKey;
+    final List<String> terms = [];
+    final List<Object?> args = [];
+    for (int i = 0; i < columns.length; i++) {
+      final List<String> parts = [];
+      for (int j = 0; j < i; j++) {
+        parts.add('${columns[j].quotedIdentifier} = ?');
+        args.add(key[columns[j]]);
+      }
+      parts.add('${columns[i].quotedIdentifier} > ?');
+      args.add(key[columns[i]]);
+      terms.add('(${parts.join(' AND ')})');
+    }
+    return FluentFilter('(${terms.join(' OR ')})', args);
+  }
+
   /// Before [batch] is sent: its rows the server did not know (`synced_version` 0) count as known from now on
   /// (`synced_version` -1, still pending), since the server may store them even when its answer is lost, fails or is
   /// cancelled: a later permanent delete then leaves a tombstone (a deletion of a key the server lacks is harmless).
@@ -466,8 +487,10 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       final Set<String> refused = {for (final Object id in rejected) _keyText(id)};
       final Batch writes = txn.batch();
       final List<Object> sent = [];
+      final List<int> sentVersions = [];
       for (final (Object id, int version) in batch.versions) {
         if (refused.contains(_keyText(id))) continue;
+        sentVersions.add(version);
         final FluentFilter where = keyFilter(id).and(FluentFilter('${c.version.quotedIdentifier} = ?', [version]));
         writes.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET ${c.synced.quotedIdentifier} = ? WHERE ${where.whereClause}', [version, ...?_sqlArgs(where.whereArgs)]);
         sent.add(id);
@@ -483,7 +506,19 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         marked += n;
         if (n == 0) unmarked.add(sent[i]);
       }
-      if (unmarked.isNotEmpty) await _tombstonesOfGone(txn, unmarked, [...updated, ...batch.changed, ...batch.deleted]);
+      if (unmarked.isNotEmpty) {
+        // A row edited while the push ran stays pending: its oldest unsent change is that edit, so its window starts
+        // now (keeping the pushed change's time would fire the route's `maxWait` at once).
+        final Batch again = txn.batch();
+        final int now = FluentClock.millis;
+        for (int i = 0; i < sent.length; i++) {
+          if ((results[i] as int? ?? 0) > 0) continue;
+          final FluentFilter where = keyFilter(sent[i]).and(FluentFilter('${c.version.quotedIdentifier} > ?', [sentVersions[i]]));
+          again.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET ${c.changed.quotedIdentifier} = ? WHERE ${where.whereClause}', [now, ...?_sqlArgs(where.whereArgs)]);
+        }
+        await again.commit(noResult: true);
+        await _tombstonesOfGone(txn, unmarked, [...updated, ...batch.changed, ...batch.deleted]);
+      }
       await _recordPushed(txn, batch, refused);
       return marked;
     }),
@@ -494,7 +529,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _recordPushed(DatabaseExecutor ex, FluentSyncBatch<T> batch, Set<String> refused) async {
     final List<(String, String, int?, int)> sent = _recordsOf(batch);
     if (sent.isEmpty) return;
-    await _ensureOutbox(ex);
+    await _ensureOutboxOnce(ex);
     final int now = FluentClock.millis;
     final Set<String> refusedKeys = {for (final (Object id, int _) in batch.versions) if (refused.contains(_keyText(id))) _encodeKey(id)};
     final Batch writes = ex.batch();

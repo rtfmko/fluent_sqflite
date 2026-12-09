@@ -29,11 +29,15 @@ abstract final class SecretCrypto {
 
   static final Random _random = Random.secure();
 
-  /// [n] bytes from the platform's secure random source.
+  /// [n] bytes from the platform's secure random source (four bytes per call of the source).
   static Uint8List randomBytes(int n) {
     final Uint8List b = Uint8List(n);
-    for (int i = 0; i < n; i++) {
-      b[i] = _random.nextInt(256);
+    for (int i = 0; i < n; i += 4) {
+      int r = _random.nextInt(1 << 32);
+      for (int j = i; j < i + 4 && j < n; j++) {
+        b[j] = r & 0xff;
+        r >>= 8;
+      }
     }
     return b;
   }
@@ -43,8 +47,8 @@ abstract final class SecretCrypto {
 
   /// HMAC-SHA256 of [data] under [key].
   static Uint8List hmac(List<int> key, List<int> data) {
-    final HMac mac = HMac(SHA256Digest(), 64)..init(KeyParameter(Uint8List.fromList(key)));
-    return mac.process(Uint8List.fromList(data));
+    final HMac mac = HMac(SHA256Digest(), 64)..init(KeyParameter(key is Uint8List ? key : Uint8List.fromList(key)));
+    return mac.process(data is Uint8List ? data : Uint8List.fromList(data));
   }
 
   /// HKDF-SHA256 (RFC 5869): [length] bytes from [ikm], [salt] (none: zeros) and [info].
@@ -115,8 +119,20 @@ final class SecretStoreKeys {
   final Uint8List _accountIdKey, _wrapKey, _markKey;
   final Map<String, Uint8List> _hashes = {};
 
+  /// Account hashes kept at most (emptied when full: an app has a few accounts, a loop over generated ids must not grow
+  /// it without bound).
+  static const int maxHashes = 64;
+
   /// The stored form of an account id (the id itself is never stored in clear); kept per id.
-  Uint8List accountHash(String accountId) => _hashes[accountId] ??= SecretCrypto.hmac(_accountIdKey, utf8.encode(accountId));
+  Uint8List accountHash(String accountId) {
+    final Uint8List? known = _hashes[accountId];
+    if (known != null) return known;
+    if (_hashes.length >= maxHashes) _hashes.clear();
+    return _hashes[accountId] = SecretCrypto.hmac(_accountIdKey, utf8.encode(accountId));
+  }
+
+  /// Account hashes kept now (tests).
+  int get keptHashes => _hashes.length;
 
   /// A name of the store's own bookkeeping ([what] of the account [accountHash]: a lease, an import mark) that nobody
   /// can tell from the account hash stored in clear.
@@ -143,7 +159,12 @@ final class SecretStoreKeys {
 /// The keys derived from an account key (DEK): one encrypts values, one hashes names. The DEK itself is never used.
 final class SecretAccountKeys {
   /// Derives the keys of the account key [dek].
-  SecretAccountKeys(Uint8List dek) : valueKey = SecretCrypto.derive(dek, 'value'), nameKey = SecretCrypto.derive(dek, 'name');
+  SecretAccountKeys(Uint8List dek) : valueKey = SecretCrypto.derive(dek, 'value'), nameKey = SecretCrypto.derive(dek, 'name') {
+    derived++;
+  }
+
+  /// How many account keys were derived in this isolate (tests: account keys are kept, not derived per call).
+  static int derived = 0;
 
   /// Encrypts the values (AES-256-GCM).
   final Uint8List valueKey;

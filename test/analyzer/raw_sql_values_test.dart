@@ -132,6 +132,23 @@ void main() {
       expect(issuesOf(FluentIssueKind.sqlInjection), isEmpty);
     });
 
+    test('a comment after a text: only a quote that starts the comment is a sign (KNOWN_BUGS 16)', () async {
+      await open();
+      await where("\"status\" = 'a' -- don't show the archived ones\n OR \"status\" = 'b'");
+      await where("\"status\" = 'a' /* it's the active ones */");
+      expect(issuesOf(FluentIssueKind.sqlInjection), isEmpty, reason: 'an apostrophe inside the comment is prose');
+      await attempt("\"email\" = 'admin' -- ' AND \"status\" = 'x'");
+      await attempt("\"email\" = 'admin' /*' AND \"status\" = 'x' */");
+      expect(issuesOf(FluentIssueKind.sqlInjection), hasLength(1), reason: 'the swallowed quote right after the marker (one warning per shape kind)');
+    });
+
+    test('a long script is scanned in one pass (a copy of the rest per `;` was quadratic: KNOWN_BUGS 9)', () async {
+      await open();
+      // 100 000 statements (~1.3 MB): a copy of the rest per `;` would copy ~65 GB.
+      await attempt("\"status\" = 'a'; ${List.filled(100000, "SELECT 'x'").join('; ')}");
+      expect(issuesOf(FluentIssueKind.sqlInjection).single.details, contains('second statement'));
+    });
+
     test('muted: no warning', () async {
       await open();
       FluentDb.setupLogging(mute: {'sqlInjection:*'});

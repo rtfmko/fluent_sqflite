@@ -1,3 +1,35 @@
+## 2.0.0-dev.5.2 (pre-release for testing)
+
+* Fix: `FluentSyncProgress.inFlight` could show more calls than the route's `concurrency` on a slow device (a call
+  left it only when its outcome was stored); an answered call now leaves it at once.
+* Tests: the stress tests run on a device too (`stress_test.dart` of `tool/device_suite.py`,
+  `--dart-define=FLUENT_STRESS=<n>`); phone vs desktop numbers in `doc/device_performance_android.md`.
+* Fix (Android): one read of a very large result (about 100 MB) crashed the app with an `OutOfMemoryError` inside
+  sqflite (it sends a whole result as one platform message). On Android and iOS reads that may return many rows now
+  go through a cursor in pages of about 4 MB, sized from the table's rows; small reads stay one message and the
+  desktop is unchanged.
+* Fixes from the code review of dev.5 (each with tests, `FIXED_ISSUES.md` "Review of dev.5"):
+  * the check of column names (`DQS=3` phones) treats names case-insensitively, as SQLite does, and reads the schema
+    once per connection and schema version instead of on every new filter;
+  * `init` on a relative database path checks the damaged-file header in the databases directory (it looked in the
+    working directory and missed the file);
+  * the `no such column` error of a column whose name has a space names the whole column;
+  * a saved text is measured in UTF-8 only near the `largeValue` limit;
+  * a sync run reports progress once per stored batch of answers, not once per answer.
+
+* Fixes from the audit of dev.3 / dev.4 (25 items, each with tests, `FIXED_ISSUES.md` "Audit of dev.3 / dev.4"):
+  * sync: a failure in a round no longer leaves calls in flight unstored; `coalesce` keeps insert / delete right;
+    owned children removed by the cascade get `delete` entries; one bad entry no longer kills a whole
+    `FluentSend.batch` (retried one per call); `after:` of routes is checked at start; a throwing `toString` of an
+    error no longer hangs a run; a worker renews its claim during long calls;
+  * new `FluentSyncRunReport.retryLater`; `FluentBackgroundSync.runTask` fails a task (WorkManager retries) only when a
+    later try may help, not for 401 / 403 / refused data;
+  * `databaseCorrupt` / `databaseBusy` are recognized by SQLite's result code, never by statement text or an app's
+    error; `SQLITE_LOCKED` is no longer retried as busy;
+  * soft-delete / expiry rows written by another connection (worker) are seen; counts of time-dependent filters are
+    not cached; committed-only reads never join regular reads;
+  * test helpers: `FluentTestDb.issues` holds only its database's issues; `close()` resets only its own clock.
+
 ## 2.0.0-dev.5.1 (pre-release for testing)
 
 Fixes from the first run of the library's suite on an Android phone (Samsung S22 Ultra, Android 16, SQLite 3.44.5).

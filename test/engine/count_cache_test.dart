@@ -48,6 +48,11 @@ void main() {
 
   int counts() => counter.statements.where((s) => s.contains('COUNT(')).length;
 
+  // A commit of another connection (one test makes one) switches the expiry check on for good: reads then carry the
+  // expiry condition with SQLite's `now`, which is never cached. Each test starts from the table's real flags (no row
+  // has an expiry), so a filter is judged on its own.
+  setUp(() => comments.detectRowFlags(comments.db));
+
   test('a count read again before anything changed runs no scan', () async {
     expect(await comments.count(), rows);
     counter.reset();
@@ -93,5 +98,47 @@ void main() {
     }
     expect(await comments.count(), rows);
     expect(await comments.count(), rows);
+  });
+
+  // A filter whose answer changes while time passes without a write is never answered from the cache (KNOWN_BUGS 7).
+  for (final (String name, String clause) in const [
+    ("julianday('now')", "julianday('now') > 0"),
+    ("datetime('now')", "datetime('now') IS NOT NULL"),
+    ("strftime(..., 'now')", "CAST(strftime('%s', 'NOW') AS INTEGER) > 0"),
+    ('CURRENT_TIMESTAMP', 'CURRENT_TIMESTAMP IS NOT NULL'),
+    ('random()', 'random() IS NOT NULL'),
+  ]) {
+    test('a count filtered with $name scans every time', () async {
+      final FluentFilter where = FluentFilter('"likes" >= 0 AND $clause');
+      for (int i = 0; i < 4; i++) {
+        await comments.count(where: where); // the cost model learns that it is expensive
+      }
+      counter.reset();
+      expect(await comments.count(where: where), rows);
+      expect(await comments.count(where: where), rows);
+      expect(counts(), 2, reason: 'never a cached count for a time-dependent filter');
+    });
+  }
+
+  test('control: the same shape without the clock is cached', () async {
+    const FluentFilter where = FluentFilter('"likes" >= 0 AND 1 = 1');
+    for (int i = 0; i < 4; i++) {
+      await comments.count(where: where);
+    }
+    counter.reset();
+    expect(await comments.count(where: where), rows);
+    expect(await comments.count(where: where), rows);
+    expect(counts(), 0);
+  });
+
+  test('dependsOnTime: deferred conditions and the clock words, case-insensitive', () {
+    expect(FluentEngine.dependsOnTime(null), isFalse);
+    expect(FluentEngine.dependsOnTime(''), isFalse);
+    expect(FluentEngine.dependsOnTime('"a" = ?'), isFalse);
+    expect(FluentEngine.dependsOnTime('"name" = \'nowhere\''), isFalse);
+    expect(FluentEngine.dependsOnTime('\u00010\u0001'), isTrue, reason: 'a related condition writes its expiry when it runs');
+    expect(FluentEngine.dependsOnTime("DATE('NOW') > 0"), isTrue);
+    expect(FluentEngine.dependsOnTime('current_date > 0'), isTrue);
+    expect(FluentEngine.dependsOnTime('RANDOM() > 0'), isTrue);
   });
 }
