@@ -4,6 +4,10 @@
 !.pubignore
 # the pinned Flutter SDK version (FVM)
 !.fvmrc
+# Claude Code area rules (the path-scoped parts of CLAUDE.md) are versioned; the rest of .claude stays local
+!.claude/
+.claude/*
+!.claude/rules/
 
 # SQLite side files: opening a WAL fixture (test/fixtures/upgrade/*.db), even read-only, leaves them next to it
 *.db-shm
