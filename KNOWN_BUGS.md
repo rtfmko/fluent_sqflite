@@ -6,7 +6,27 @@ When a bug here is fixed, add a regression test and move the item to
 
 ## Open
 
-(none)
+- **A dropped column that the model still has is not refused on DQS=3 (iOS, Android).** Repro:
+  `test/provider/crud/unknown_names_dropped_test.dart` (2 tests, skipped with `_openBug`; remove the skip to see them
+  fail). With the `DQS=3` emulation of `test/helpers/dqs_factory.dart` on the host, `count(where: isNull('qty'))`
+  returns 0 and `find(where: eq('qty', 2))` returns `[]`, no error. The iOS simulator shows the same
+  (`SELECT "codee" FROM items` gives 0 rows, while the unquoted `SELECT codee` gives `no such column: codee`).
+  Cause: `_checkNames` (`parts/fluent_name_check.dart`) skips every name in `tableColumns`
+  (`fluent_provider.dart`), and `tableColumns` is the declared schema of the model, not the table; `refreshSchema`
+  does not read the table's columns. The desktop SQLite refuses the name by itself, which is why the desktop suite
+  passes. Fix direction: decide whether a name is a column from the table itself (`PRAGMA table_info` / the lookup
+  `_lookUpNames` already does), not from the declared columns.
+- **`EXPLAIN` with too few arguments gives an empty plan on iOS, no error.** Probe on the simulator (iOS 27.2, SQLite
+  3.54.0): `EXPLAIN QUERY PLAN SELECT * FROM users WHERE status = ?` without arguments returns `[]`; the FFI host
+  raises `Expected 1 parameters, got 0`. The analyzer therefore sees no plan: no missing-index hint, and no
+  "Query plan not available" debug line. Repro: `test/analyzer/analyzer_detectors_test.dart`, "when the plan cannot be
+  read ..." (`args: const []`): fails on the simulator, passes on the host. Fix direction: an EXPLAIN that returns no
+  rows is "plan not available" (fall back and log, as on an error); optionally check the argument count first.
+- **`-wal` and `-shm` stay after `FluentDb.close()` on iOS.** Probe on the simulator: after `FluentDb.init`, a save
+  and `FluentDb.close()` the files `-wal,-shm` are still there, and `planMigrations` on a read-only group changes
+  nothing. So `planMigrations` is not the cause (the earlier note in "Known limits" was wrong). Repro:
+  `db/lifecycle_audit_fixes_test.dart` DB-10 (fails on the simulator). Cause not known: a connection may stay open
+  after close (the read pool, or the iOS plugin). To check: list the open connections at close.
 
 ## Known limits (decided, not bugs)
 
@@ -15,8 +35,6 @@ When a bug here is fixed, add a regression test and move the item to
 - Android: a row over ~2 MB cannot be read back (rows are read through a 2 MB `CursorWindow`); the read fails with
   `rowTooBig`, the save reports `largeValue`. `input_guarantees_test.dart` G22 "a 10 MB string" / "a 5 MB blob"
   fail on Android for this.
-- iOS / Android: `planMigrations` on a `readOnly` file leaves a `-wal` (iOS) or `-journal` (Android) file next to it
-  (the file's bytes and mtime stay unchanged); `lifecycle_audit_fixes_test.dart` DB-10 fails on devices for this.
 - Only triggers recreated by a rebuild are checked (`brokenTrigger`); a SQLite build that compiles triggers only when
   they fire reports nothing.
 - A row whose `_fs_metadata` is unreadable and no intact row of the table showed its tags reads a `DateTime` as
