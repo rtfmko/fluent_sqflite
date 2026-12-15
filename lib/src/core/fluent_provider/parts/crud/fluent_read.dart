@@ -24,7 +24,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// final User? user = await users.findById(42);
   /// final Member? member = await members.findById(FluentKey({'team_id': 1, 'user_id': 7}));
   /// ```
-  Future<T?> findById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T?> findById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     if (id == null) return null;
     keyFilter(id); // fails early (with a hint) when the id does not fit the key
     // The key travels separately from the visibility filter, so the engine can answer several queued lookups of
@@ -42,13 +44,16 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final List<User> selected = await users.findByIds([3, 1, 2]);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<T>> findByIds(
     Iterable<Object?> ids, {
     bool includeExpired = false,
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findByIds(ids, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final List<Object?> wanted = [for (final Object? id in ids) ?id];
     if (wanted.isEmpty) return <T>[];
     final Map<String, T> byKey = {};
@@ -69,6 +74,7 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final List<User> admins = await users.find(where: FluentFilter.eq('role', 'admin'), orderBy: 'name', limit: 20);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<T>> find({
     FluentFilter? where,
     String? orderBy,
@@ -78,7 +84,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).find(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final Object? invalid = _pagingError('find', limit, offset);
     if (invalid != null) throw invalid;
     _hintUnordered('find', orderBy, limit, offset);
@@ -102,25 +110,35 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final Message? latest = await messages.findFirst(where: FluentFilter.eq('chat_id', chatId), orderBy: 'sent_at DESC');
   /// ```
-  Future<T?> findFirst({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T?> findFirst({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findFirst(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final List<T> found = await find(where: where, orderBy: orderBy, limit: 1, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy);
     return found.isEmpty ? null : found.first;
   }
 
   /// All models, ordered by [orderBy], at most [limit].
-  Future<List<T>> findAll({String? orderBy, int? limit, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) =>
-      find(orderBy: orderBy, limit: limit, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<List<T>> findAll({String? orderBy, int? limit, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findAll(orderBy: orderBy, limit: limit, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    return find(orderBy: orderBy, limit: limit, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy);
+  }
 
   /// Number of (visible) rows matching [where] (all without it).
-  Future<int> count({FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _run<int>(
-        FluentDbAction.count,
-        helper: _helperFor(_scoped(where, _visibility(includeExpired: includeExpired)), shape: _shape(where, includeExpired: includeExpired)),
-        policy: policy,
-      );
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> count({FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).count(where: where, includeExpired: includeExpired, policy: policy));
+    return _run<int>(
+      FluentDbAction.count,
+      helper: _helperFor(_scoped(where, _visibility(includeExpired: includeExpired)), shape: _shape(where, includeExpired: includeExpired)),
+      policy: policy,
+    );
+  }
 
   /// Whether a (visible) row with key [id] (a plain value or a [FluentKey]) exists; `false` for a `null` [id].
-  Future<bool> exists(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<bool> exists(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).exists(id, includeExpired: includeExpired, policy: policy));
     if (id == null) return false;
     return _run<bool>(FluentDbAction.exists, helper: _helperFor(keyFilter(id).and(_visibility(includeExpired: includeExpired))), policy: policy);
   }
@@ -130,11 +148,15 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// if (await users.existsWhere(FluentFilter.eq('email', email))) showError('This e-mail is taken');
   /// ```
-  Future<bool> existsWhere(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async => _run<bool>(
-    FluentDbAction.exists,
-    helper: _helperFor(where.and(_visibility(includeExpired: includeExpired)), shape: _shape(where, includeExpired: includeExpired)),
-    policy: policy,
-  );
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<bool> existsWhere(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).existsWhere(where, includeExpired: includeExpired, policy: policy));
+    return _run<bool>(
+      FluentDbAction.exists,
+      helper: _helperFor(where.and(_visibility(includeExpired: includeExpired)), shape: _shape(where, includeExpired: includeExpired)),
+      policy: policy,
+    );
+  }
 
   /// Rows matching [where] as maps of Dart values (`DateTime`, enums, lists, converted values — as the model gets
   /// them), without models, relations or internal columns. [columns] limits the columns read (a light list);
@@ -146,6 +168,7 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final List<Map<String, dynamic>> rows = await posts.findMaps(columns: ['id', 'title', 'created_at'], orderBy: 'id');
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<Map<String, dynamic>>> findMaps({
     FluentFilter? where,
     List<String>? columns,
@@ -155,7 +178,11 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     int? offset,
     bool includeExpired = false,
     ExecutionPolicy policy = const ExecutionPolicy(),
-  }) => _findMapsAs('findMaps', where: where, columns: columns, distinct: distinct, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, policy: policy);
+    String? account,
+  }) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findMaps(where: where, columns: columns, distinct: distinct, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, policy: policy));
+    return _findMapsAs('findMaps', where: where, columns: columns, distinct: distinct, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, policy: policy);
+  }
 
   /// [findMaps] for a call named [call] (the name hints and errors use: `pluck` reads through it).
   Future<List<Map<String, dynamic>>> _findMapsAs(
@@ -201,6 +228,7 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final List<Note> found = await notes.search(query, where: FluentFilter.eq('archived', false), limit: 30);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<T>> search(
     String text, {
     FluentFilter? where,
@@ -212,7 +240,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).search(text, where: where, prefix: prefix, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final Object? invalid = _pagingError('search', limit, offset);
     if (invalid != null) throw invalid;
     final FluentSearchCondition condition = FluentSearchCondition(text, prefix: prefix);
@@ -260,6 +290,7 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// final List<String> emails = await users.pluck<String>('email', orderBy: 'email');
   /// final List<Status> used = await posts.pluck<Status>('status', distinct: true);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<V>> pluck<V>(
     String column, {
     FluentFilter? where,
@@ -269,7 +300,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     int? offset,
     bool includeExpired = false,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).pluck<V>(column, where: where, distinct: distinct, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, policy: policy));
     final List<Map<String, dynamic>> rows = await _findMapsAs(
       'pluck',
       where: where,
@@ -307,6 +340,7 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// final FluentPage<Message> first = await messages.findPage(orderBy: 'sent_at', descending: true, limit: 30);
   /// final FluentPage<Message> second = await messages.findPage(orderBy: 'sent_at', descending: true, limit: 30, after: first.next);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<FluentPage<T>> findPage({
     FluentFilter? where,
     String? orderBy,
@@ -317,7 +351,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findPage(where: where, orderBy: orderBy, descending: descending, limit: limit, after: after, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final List<String> keys = keyColumnNames.toList();
     final String column = orderBy ?? keys.first;
     // Columns the model does not carry (type metadata, archives, the expiry computed on save, sync versions) cannot
@@ -503,7 +539,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   ///   arguments: [since],
   /// );
   /// ```
-  Future<List<Map<String, dynamic>>> rawQuery(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<List<Map<String, dynamic>>> rawQuery(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).rawQuery(sql, arguments: arguments, policy: policy));
     final String? refused = _FluentReadOnlySql.whyNotReadOnly(sql);
     if (refused != null) {
       throw FluentLog.raise(
@@ -523,7 +561,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// await posts.execute('UPDATE "posts" SET "views" = "views" + 1 WHERE "id" = ?', arguments: [post.id]);
   /// ```
-  Future<int> execute(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> execute(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).execute(sql, arguments: arguments, tag: tag, policy: policy));
     // Raw SQL may write an expiry into any table of the database: every later read checks it again.
     for (final FluentProvider p in FluentDbInternals.providersOf(dbName)) {
       p.markRawWrite();

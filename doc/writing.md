@@ -146,7 +146,7 @@ Kinds: `save`, `update`, `delete`, `restore`, `clear`. `watch` streams follow th
 
 ```dart
 await FluentDb.clear(dbKey: AppDb.cache);  // empty every table (also behind RESTRICT rules), keep the file
-await FluentDb.deleteDatabases();          // delete the files and open fresh, empty databases (sign-out)
+await FluentDb.deleteDatabases();          // erase everything: delete the files (every account too), open empty
 await FluentDb.close();                    // close everything (FluentDb.init opens again)
 ```
 

@@ -113,7 +113,11 @@ class FluentSyncStatus {
 class FluentSyncBatch<T> {
   /// Creates a batch (by the library).
   @internal
-  FluentSyncBatch({required this.changed, required this.deleted, required this.deletedKeys, required this.versions, required this.tombstones, this.rowSince = const [], this.tombstoneSince = const [], this.rowKeys = const {}, this.deletedIdempotencyKeys = const []});
+  FluentSyncBatch({required this.changed, required this.deleted, required this.deletedKeys, required this.versions, required this.tombstones, this.rowSince = const [], this.tombstoneSince = const [], this.rowKeys = const {}, this.deletedIdempotencyKeys = const [], this.account});
+
+  /// The id of the account whose database these changes are from, e.g. to push them with that account's token; `null`
+  /// when it is no account database.
+  final String? account;
 
   /// New or changed rows (live).
   final List<T> changed;
@@ -207,7 +211,7 @@ class FluentPushResult<T> {
 class FluentPullRequest {
   /// Creates a request (by the library).
   @internal
-  const FluentPullRequest({this.since, this.cursor, this.page = 0});
+  const FluentPullRequest({this.since, this.cursor, this.page = 0, this.account});
 
   /// The time of the last successful pull (`serverTime` of its first page, else the device time when it started);
   /// `null` the first time: send everything.
@@ -218,6 +222,10 @@ class FluentPullRequest {
 
   /// The number of this page in the pull, from 0.
   final int page;
+
+  /// The id of the account whose database asks, e.g. to pull with that account's token; `null` when it is no account
+  /// database. Not part of [toString].
+  final String? account;
 
   @override
   String toString() => 'FluentPullRequest(since: $since, page: $page${cursor == null ? '' : ', cursor: $cursor'})';

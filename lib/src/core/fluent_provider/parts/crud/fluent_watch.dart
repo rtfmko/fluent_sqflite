@@ -24,6 +24,8 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   ///   builder: (context, snapshot) => TodoList(snapshot.data ?? const []),
   /// );
   /// ```
+  /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
+  /// `accountRemoved` error when it is deleted); ignored for shared tables.
   Stream<List<T>> watch({
     FluentFilter? where,
     String? orderBy,
@@ -34,7 +36,10 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
     Duration coalesce = const Duration(milliseconds: 16),
+    String? account,
   }) {
+    final Stream<List<T>>? elsewhere = otherAccountStream(account, (p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce));
+    if (elsewhere != null) return elsewhere;
     late final StreamController<List<T>> controller;
     // Re-runs happen in event callbacks, outside the zone of this call: keep its trash scope (withTrash / trash).
     final _TrashScope scope = _TrashScope.current;
@@ -222,7 +227,11 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   ///   builder: (context, s) => Text('${s.data ?? 0}'),
   /// );
   /// ```
-  Stream<R> watchValue<R>(Future<R> Function() query, {List<FluentProvider> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16)}) {
+  /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
+  /// `accountRemoved` error when it is deleted); ignored for shared tables.
+  Stream<R> watchValue<R>(Future<R> Function() query, {List<FluentProvider> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), String? account}) {
+    final Stream<R>? elsewhere = otherAccountStream(account, (p) => p.watchValue<R>(query, alsoOn: alsoOn, coalesce: coalesce));
+    if (elsewhere != null) return elsewhere;
     late final StreamController<R> controller;
     StreamSubscription<FluentChangeEvent<dynamic>>? changes;
     Timer? frame;
@@ -331,6 +340,8 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// StreamBuilder<Order?>(stream: orders.watchById(orderId), builder: (context, s) => OrderCard(s.data));
   /// ```
+  /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
+  /// `accountRemoved` error when it is deleted); ignored for shared tables.
   Stream<T?> watchById(
     Object? id, {
     bool includeExpired = false,
@@ -338,7 +349,10 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
     Duration coalesce = const Duration(milliseconds: 16),
+    String? account,
   }) {
+    final Stream<T?>? elsewhere = otherAccountStream(account, (p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce));
+    if (elsewhere != null) return elsewhere;
     if (id == null) return Stream<T?>.value(null);
     final FluentFilter byKey;
     try {

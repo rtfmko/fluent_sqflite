@@ -151,6 +151,21 @@ class FluentTuner with WidgetsBindingObserver {
     _reportedBudget = null;
   }
 
+  /// Forgets the state of database [db] (closed at run time while others stay open): indexes being checked, counted
+  /// writes, page cache and lever failures. Its automatic indexes stay in the file; a later [start] lists them again.
+  void forget(String db) {
+    final String prefix = '$db|';
+    _checking.removeWhere((_, index) => index.db == db);
+    _failedShapes.removeWhere((key) => key.startsWith(prefix));
+    _servedShapes.removeWhere((key, _) => key.startsWith(prefix));
+    _helpedShapes.removeWhere((key, _) => key.startsWith(prefix));
+    _disabled.removeWhere((key) => key.startsWith(prefix));
+    _autoIndexCount.remove(db);
+    _writes.remove(db);
+    _lowMemory.remove(db);
+    _restoreWhenIdle.remove(db);
+  }
+
   // ---------------------------------------------------------------------------
   // Read pool and frame budget (decided, not stored)
   // ---------------------------------------------------------------------------
@@ -404,7 +419,9 @@ class FluentTuner with WidgetsBindingObserver {
     final FluentEngine engine = FluentEngine();
     for (final String db in engine._databases.keys.toList()) {
       if (!_on(db, 'memory', (t) => t.memory)) continue;
-      final bool freed = await _pragma(db, 'shrink_memory', 'memory', 'Freeing memory', readers: true) && await _pragma(db, 'cache_size = -$lowMemoryCacheKib', 'memory', 'Shrinking the page cache', readers: true);
+      // An inactive account already runs with less: it is not given more.
+      final int kib = FluentDbInternals.hasSmallCache(db) ? math.min(lowMemoryCacheKib, FluentDbInternals.smallCacheKib) : lowMemoryCacheKib;
+      final bool freed = await _pragma(db, 'shrink_memory', 'memory', 'Freeing memory', readers: true) && await _pragma(db, 'cache_size = -$kib', 'memory', 'Shrinking the page cache', readers: true);
       if (!freed || !_lowMemory.add(db)) continue;
       FluentLog.issue(
         FluentIssueKind.tuned,
@@ -436,7 +453,9 @@ class FluentTuner with WidgetsBindingObserver {
       }
       _restoreWhenIdle.remove(db);
       final SQLiteCacheSize size = FluentEngine().dbConfig(db)?.cacheSize ?? SQLiteCacheSize.defaultSize;
-      if (await _pragma(db, 'cache_size = ${size.rawValue}', 'memory', 'Restoring the page cache', readers: true)) {
+      // An account that is not active keeps its small cache.
+      final int value = FluentDbInternals.hasSmallCache(db) ? -FluentDbInternals.smallCacheKib : size.rawValue;
+      if (await _pragma(db, 'cache_size = $value', 'memory', 'Restoring the page cache', readers: true)) {
         _lowMemory.remove(db);
         FluentLog.issue(FluentIssueKind.tuned, 'The page cache of "$db" is back to $size.', database: db, subject: 'memory', hint: 'Nothing to do.');
       } else if (_lowMemory.contains(db) && _on(db, 'memory', (t) => t.memory)) {

@@ -129,6 +129,7 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
   /// );
   /// if (!result.isSuccess) showError(result.errorMessage);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<FluentSyncResult<T>> syncWithServer({
     FluentSyncStrategy strategy = FluentSyncStrategy.full,
     Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush,
@@ -141,7 +142,9 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     int retries = 0,
     Duration retryDelay = const Duration(seconds: 1),
     FluentCancelToken? cancel,
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => ((other ?? this) as FluentSyncable<T>).syncWithServer(strategy: strategy, onPush: onPush, onPull: onPull, where: where, batchSize: batchSize, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, retries: retries, retryDelay: retryDelay, cancel: cancel));
     if (cancel?.isCancelled ?? false) return _cancelledResult(strategy);
     if ((Zone.current[_callbackKey] as Set<Object>?)?.contains(this) ?? false) {
       // Waiting would never end: this sync is waiting for the callback that is calling.
@@ -223,7 +226,11 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
   ///   builder: (context, s) => s.data?.hasPending ?? false ? Text('${s.data!.pending} changes not sent') : const Text('Synced'),
   /// );
   /// ```
-  Stream<FluentSyncStatus> watchSyncStatus({Duration coalesce = const Duration(milliseconds: 16)}) {
+  /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
+  /// `accountRemoved` error when it is deleted); ignored for shared tables.
+  Stream<FluentSyncStatus> watchSyncStatus({Duration coalesce = const Duration(milliseconds: 16), String? account}) {
+    final Stream<FluentSyncStatus>? elsewhere = otherAccountStream(account, (p) => (p as FluentSyncable<T>).watchSyncStatus(coalesce: coalesce));
+    if (elsewhere != null) return elsewhere;
     late final StreamController<FluentSyncStatus> controller;
     final List<StreamSubscription<Object?>> subscriptions = [];
     FluentSyncStatus? last;
@@ -288,7 +295,11 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
 
   /// Number of local changes waiting to be sent (changed and trashed rows, deletions), within [where] (which limits
   /// the rows; deletions are always counted), e.g. `await todos.pendingChanges()`.
-  Future<int> pendingChanges({FluentFilter? where}) => pendingSyncCount(where: where);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> pendingChanges({FluentFilter? where, String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => ((other ?? this) as FluentSyncable<T>).pendingChanges(where: where));
+    return pendingSyncCount(where: where);
+  }
 
   Future<FluentSyncResult<T>> _sync(
     FluentSyncStrategy strategy,
@@ -390,7 +401,7 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
         Object? cursor;
         for (int page = 0; page < 10000; page++) {
           stopIfCancelled();
-          final FluentPullResult<T> answer = await _unlessCancelled(_inCallback(() => onPull!(FluentPullRequest(since: since, cursor: cursor, page: page))), cancel);
+          final FluentPullResult<T> answer = await _unlessCancelled(_inCallback(() => onPull!(FluentPullRequest(since: since, cursor: cursor, page: page, account: account))), cancel);
           stopIfCancelled(); // cancelled while the answer was on its way: it is ignored
           if (page == 0) serverTime = answer.serverTime;
           if (page == 0 && serverTime == null) _hintServerTime();

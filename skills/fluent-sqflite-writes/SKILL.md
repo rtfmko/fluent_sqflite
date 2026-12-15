@@ -121,5 +121,5 @@ final Post? fresh = await post.refresh();
 await posts.saveAll(fromServer, tag: 'sync');                 // every write takes tag:
 FluentDb.onEvent<Post>(tag: 'sync', kinds: {FluentChangeKind.delete}).listen((e) => ...);
 await FluentDb.clear(dbKey: AppDb.cache);                     // empty the tables (synced ones are pulled in full next)
-await FluentDb.deleteDatabases();                             // sign-out: delete files, reopen empty
+await FluentDb.deleteDatabases();                             // erase everything (accounts too), reopen empty
 ```

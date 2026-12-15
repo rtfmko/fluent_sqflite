@@ -25,8 +25,9 @@ import '../../../test/db/lifecycle_mutation_test.dart' as t17;
 import '../../../test/db/lifecycle_test.dart' as t18;
 import '../../../test/db/maintenance_mutation_test.dart' as t19;
 import '../../../test/db/misuse_guarantees_test.dart' as t20;
-import '../../../test/db/schema_transaction_mutation_test.dart' as t21;
-import '../../../test/db/settings_test.dart' as t22;
+import '../../../test/db/open_close_database_test.dart' as t21;
+import '../../../test/db/schema_transaction_mutation_test.dart' as t22;
+import '../../../test/db/settings_test.dart' as t23;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -51,6 +52,7 @@ void main() {
   group('db/lifecycle_test.dart', t18.main);
   group('db/maintenance_mutation_test.dart', t19.main);
   group('db/misuse_guarantees_test.dart', t20.main);
-  group('db/schema_transaction_mutation_test.dart', t21.main);
-  group('db/settings_test.dart', t22.main);
+  group('db/open_close_database_test.dart', t21.main);
+  group('db/schema_transaction_mutation_test.dart', t22.main);
+  group('db/settings_test.dart', t23.main);
 }

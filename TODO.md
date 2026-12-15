@@ -106,22 +106,172 @@ one key-store call per isolate and no timers in a task. Plan, each step starting
 
 Today the same model in two databases works only with `dbKey:` on every call (checked 2026-12-07):
 
-- [ ] Open and close one database at run time (`init` again is a no-op; `close` / `restart` close all).
-- [ ] A current account: calls without `dbKey` (`model.save()`, `FluentDb.find<T>()`) go to the active account's
+- [x] Open and close one database at run time (A1, 2026-12-13): `FluentDbInternals.openDatabase(group)` /
+      `closeDatabase(dbKey, drainTimeout:)` (internal until the accounts API), engine `attachDatabase` /
+      `detachDatabase` (drain like `shutdown`, for one database), hooks `FluentLifecycleHooks.afterOpenDatabase` /
+      `beforeCloseDatabase`; tests in `test/db/open_close_database_test.dart`. Left for later steps:
+  - [x] Opening needs a completed `init`: init with only account groups starts with no database (A3).
+  - [x] `openDatabase` from inside a task still fails with `deadlock`; `openAccount` opens from inside a task while no
+        lifecycle call is queued (A3).
+  - [x] The sync engine lets a closed database go (A9, `beforeCloseDatabase`).
+        `FluentOutboxCore.accountsByDb` is set / removed by account databases on open / close (A3).
+  - [x] Watches of account tables made by type or with `account:` are silent while their database is closed (A5).
+        A watch on a provider object you hold (no `account:`) stays bound to that object: after its database closed
+        it fails at its next refresh (only a row expiry triggers one), and a reopen has new provider objects.
+- [x] Engine priority for the active account (A7, 2026-12-13): `FluentEngine.setBackground(db, background:)` /
+      `isBackground`; tests in `test/engine/background_databases_test.dart`. The accounts step (A4) marks every
+      account database except the active one on `signIn` / `switchTo` and again after a reopen (a close drops the mark).
+- [x] Account groups (A3, 2026-12-13): `FluentGroup.account(name:, providers: [X.new])` (`FluentAccountGroup`, public;
+      `FluentProviderFactory`), no file at init; `FluentDbInternals.openAccount(id, group:)` opens
+      `<name>_<short hash>.db` on first use (created / migrated; fingerprint fast start when unchanged), fast path
+      without the lifecycle queue when open; `closeAccount(id)`, `accountGroups`, `accountGroupOf(modelType: /
+      providerType: / tableName:)` (O(1), template index), `accountOf(dbName)`. The id is stored in the file
+      (`__fluent_account`); another account's file is refused and never recreated. A model type in a shared group and
+      an account group (or two account groups) fails init; a shared group named `<accountGroup>_<12 hex>` is refused.
+      restart reopens open accounts, close forgets the groups, deleteDatabases keeps them, planMigrations skips them.
+      Tests: `test/accounts/account_groups_test.dart`. Left for later steps:
+  - [x] Each open builds its providers, schema and relation graph again (P1/P4): measured in A6 on a Samsung S22
+        (2026-12-14): a switch to a closed account takes 12 ms median (18 ms p90), under the 30 ms target. No cache.
+  - [x] Docs for `FluentGroup.account` (guide, skill, doc examples): A14.
+- [x] A current account: calls without `dbKey` (`model.save()`, `FluentDb.find<T>()`) go to the active account's
       database instead of `ambiguousProvider`.
-- [ ] The database / account on `FluentOutboxEntry`, batches, errors and pull requests.
-- [ ] A running sync engine adds and removes databases (a second `autoSync` replaces the first; `close` stops all sync).
-- [ ] Background: setups built from `FluentSecrets.accounts()`, all accounts synced; the account's `db` in the store.
-- [ ] Tests with two account databases syncing at once; docs.
+- [x] The account on `FluentOutboxEntry`, batches, errors and pull requests (`account`, `null` until a database is an
+      account database: `FluentOutboxCore.accountsByDb`, filled by the accounts step).
+- [x] Sync per account (A9, 2026-12-13): `FluentSyncSetup.accountRoutes: (FluentAccount) => routes | null` (shared
+      routes stay in `routes`; an account model there fails `autoSync`). Account databases join a running auto sync when
+      they open and leave before they close (a close from inside a route callback does not wait for the run); the
+      active account's routes run first; event groups never span two databases; `retry` / `discard` / `attempts` use
+      the entry's own database; `FluentRouteStats.account`. Tests: `test/accounts/account_sync_test.dart`.
+- [x] Sign-out drain (A10, 2026-12-13): `signOut()` (delete) deletes at once without unsent changes, else retires the
+      account (push only; `FluentRoute(afterSignOut: FluentAfterSignOut.drop)` drops a route's changes), deletes it
+      once drained (`FluentSyncSetup.onDrained(account, FluentDrainReport)`) or after
+      `FluentAccountsConfig.drainFor` (7 days, `null` forever; `unsentChangesDiscarded` warning); signing in again
+      takes it back; `FluentDb.removeAccount`; a worker's live claim keeps the files, deletions left by a crash or a
+      worker finish at the next start; retired accounts reopen at start. Tests: `test/accounts/sign_out_drain_test.dart`.
+  - [x] `signIn(id, fresh: true)` on a retired account (2026-12-15): the retired database is set aside under a drain
+        key of its own (`FluentAccountIds.drainKey`, its own files, record and drain with the same deadline; the app's
+        callbacks see the user id) and the account starts empty. Crash-safe (`splitting` record, finished at start);
+        a worker's claim or a file that cannot move: `accountBusy`, nothing changes; `removeAccount` drops the copies.
+        Tests: `test/accounts/sign_out_drain_test.dart` "fresh sign-in while retired", `account_worker_test.dart`.
+  - [ ] `accountStatus(id)` counts only the current database of an id, not the copies of earlier sign-ins that still
+        drain.
+  - [ ] Calls with `account:` into a retired account still run (P10 `accountClosed` not used yet).
+  - [x] Secrets of a deleted account are removed (A12: `FluentLifecycleHooks.accountDeleted`, hooked by `FluentSecrets.open`).
+  - [x] A background worker syncs accounts and drains retired ones (A12); the start-up deletion of marked files checks
+        a worker's claim (A12).
+  - [ ] Only the app's sync engine ends a drain; an account with no routes in it drains until `drainFor`.
+- [x] Open account databases (A6, 2026-12-14): `FluentAccountsConfig(maxOpen: 4, closeIdleAfter: 5 min)` (clamped to
+      1..16 / at most 10 min with a `configFallback` warning; `null` or zero closes as soon as idle). An inactive account
+      closes when idle for `closeIdleAfter`, or at once while more accounts are open than `maxOpen` or than the
+      connection budget (32 with the reserve); the one used longest ago first. Never closed: the active account,
+      retired or moving ones, and busy ones (calls queued or running, unsent outbox entries: looked at again a minute
+      later, watches); over the limit with only busy ones an `accountsOverLimit` warning. Memory warnings close every
+      idle inactive account. Read pools only for the active account and the shared zone, and only in the foreground:
+      closed on a switch away and when the app goes to the background, opened in the background after a switch or a
+      resume (reads use the main connection meanwhile). Inactive accounts run with a 256 KiB page cache. A call into a
+      closing account waits and opens it again. `switchTo` of a known account stores the active id behind the switch
+      (registry writes stay in call order). Samsung S22 (profile, 5 accounts, 400 KB each): switch to an open account
+      0.13 ms median (target < 5), to a closed one 12 ms (target < 30), first read after it 2.9 ms, reader warm-up after
+      a resume 4.7 ms, no file descriptor growth over 50 switches with idle closes, memory warnings and pause / resume
+      (`example/integration_test/account_switch_probe_test.dart`). Tests: `test/accounts/account_pool_test.dart`. Left:
+  - [ ] The tuner's memory lever restores the configured page cache on all databases it shrank, inactive accounts
+        too (until their next switch).
+  - [ ] `restart` still reopens every open account (P19); the pool closes the extra ones once idle.
+  - [ ] `init` / `restart` open read pools without looking at the app state (a start in the background, e.g. a
+        background fetch in the app's isolate); they close at the next lifecycle change.
+  - [x] Android "could not change the database journal mode ... from 'wal' to 'TRUNCATE'" (2026-12-15, Samsung S22): seen once, only for `no_backup/fluent_secrets.db` (the platform's own secrets store, not a sqflite database of the library) when the worker ran in the app's still-living process and both opened it at once; never for the databases or read pools, and not after a killed process. Harmless: the store stays in WAL, no error, no data touched.
+  - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
+- [x] Account scenarios (A13, 2026-12-14): `test/accounts/account_scenarios_test.dart`: two accounts through a session
+      (watch follows, keep and back, sign-out with data), five accounts with `maxOpen: 2` (own rows on every switch, at
+      most two open once idle, files free after close), 60 switches overlapping calls (each call lands in the account
+      active when it was made), an app isolate killed after the first of two files was deleted (the next start finishes
+      it), app and worker isolates at once (the worker waits while the app syncs, sends once it stopped, the app sends
+      nothing again and sees the worker's runs). The worker's runs are now read from every database (`backgroundRuns`,
+      also when an account joins later). Device suite: `example/integration_test/core/accounts_test.dart` (generated);
+      Samsung S22, Android 16: 253 passed, the 2 isolate tests skipped (FFI SQLite next to the platform's breaks POSIX
+      locks in one process). Left:
+  - [x] App + worker on a phone with the platform's sqflite (2026-12-15, Samsung S22 Ultra, Android 16; probe `packages/fluent_sqflite_background/example/lib/accounts_probe.dart`, see its header): two accounts + one retired with unsent rows, a real WorkManager job (a one-off task scheduled 45 s ahead, app put away), once in the app's still-living process and once after the app process was killed (`run-as kill -9`; the system starts a new process). The worker sent b (last active), c (retired), a, in that order, read every token, deleted no file; the app then saw the 3 worker runs, ended c's drain, deleted c's files and secrets, kept a and b (16 checks, 0 failures, both runs). `fvm flutter build apk --debug -t lib/accounts_probe.dart`.
+- [x] Background worker and accounts (A12, 2026-12-14): `FluentDb.runSync` (and `FluentBackgroundSync.runTask`) with
+      `accountRoutes` syncs the shared routes, then every known account from the registry, one at a time within the
+      budget: the last active one, then retired ones (push only), then the others (most recently used first). Each
+      account's existing files are opened (nothing created; in-memory groups left out), its routes join, one run, then
+      it closes. Skipped: deleting accounts, retired ones whose drain ran out (the app deletes them), files without sync
+      tables (the app never synced them; a debug log). The app's claim, no network or `ready` saying no ends the run.
+      The worker deletes nothing: a drained account is deleted by the app (`onDrained` there). Reports are added up.
+      Deleting an account runs `FluentLifecycleHooks.accountDeleted` (marked for deletion, and again when a crash left
+      it); `FluentSecrets.open` hooks `FluentSecrets.account(id).remove()` there. The start-up finish of a marked deletion
+      first reads the file's `__fluent_sync_owner`: a live worker claim keeps it for a later start. Tests:
+      `test/accounts/account_worker_test.dart`, `packages/fluent_sqflite_background/test/secrets/account_secrets_test.dart`. Left:
+  - [ ] The worker uses the default `drainFor` (7 days): `FluentSyncSetup` does not carry the app's `FluentAccountsConfig`.
+  - [ ] `FluentDrainReport.sent` counts only what the app sent (a worker's sends of a retired account are not added).
+  - [ ] Secrets of an account deleted at a start before `FluentSecrets.open` ran are removed only at a later deletion
+        call (the hook is not there yet); a `FluentDb` account called `main` removes `FluentSecrets.main`.
+  - [ ] A worker run in the app's own isolate (`runTask` from the app) closes the app's databases at its end (as before).
+- [x] Account status (A11, 2026-12-14): `FluentDb.accountStatus(id)` → `FluentAccountStatus` (state, queued calls,
+      pending / sending / failed / sent / dead, `unsent`, `isBusy`, `isDraining`, last send / pull / sync) counted in the
+      account's open databases (a closed account is not opened: counts 0; 2 reads per synced table + 2 for the outbox);
+      `FluentDb.accountStatusChanges` → `Map<String, FluentAccountStatus>` of every known account, made only while
+      listened: counted again when a write ended on an account database (once it is idle: the engine's `onDatabaseIdle`
+      now says whether a write ended since its last call, so the counts' own reads never trigger a count), on every
+      account signal, after a database closed and after every app sync run; only dirty accounts are counted, one count
+      at a time, emitted when a status changed. Tests: `test/accounts/account_status_test.dart`. Left:
+  - [ ] A closed account with unsent changes (signed out with `keep`, or not opened since the start) shows 0: counting
+        it needs an open (read-only) of its file.
+  - [ ] `queued` includes the library's own bookkeeping (a sync run's report and purge), so `isBusy` can be true for a
+        moment after a run.
+  - [ ] A background worker's progress is not in the status (A12).
+  - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
+- [x] Watch and accounts (A5, 2026-12-14): a stream of a call by type (`watch`, `watchById`, `watchValue`,
+      `watchSyncStatus`, `watchRemote`, the model and `FluentDb.of` mirrors) follows the active account: on a switch the
+      old account's stream stops and the new account's result is emitted at once (an empty one too); a sign-out of the
+      active account emits an empty list (`watchById`: `null`; decided 2026-12-14), then silent while nobody is signed
+      in (`watchValue` / `watchSyncStatus` / `watchRemote` have no empty value: silent). With `account:` (also on provider calls) it is pinned: silent while that account's database is
+      closed, a fresh result when it opens again, `accountRemoved` error + end when the account is deleted (sign-out with
+      data, `removeAccount`, `moveAccount` from it). Internal signals `_accountSignals` (sync): active change, run-time
+      open / close of an account database, `close`, `init`, deletion. Tests: `test/accounts/account_watch_test.dart`. Left:
+  - [x] `watchValue`'s query closure resolves calls by type itself: pinned, it must pass `account:` too (documented in A14).
+  - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
+- [x] Moving a guest's data into an account (A15, 2026-12-14): `FluentDb.moveAccount(from:, to:, onConflict:)` →
+      `FluentMoveReport`; `FluentMoveConflicts..on<T>((moved, kept) => row)`. Same row = same server key, else same
+      primary key unless the key is `AUTOINCREMENT` (then a new key, references / link tables / event payloads follow);
+      default keeps the target's row. Moved rows are unsent in the target, unsent event entries carried over (same
+      `entry_key`), waiting deletions dropped. One transaction per account group in the target with a marker in
+      `__fluent_sync_meta` (a retry after a crash changes nothing); the source is deleted after all groups committed;
+      calls into the source fail with `accountBusy` while it moves; a failure lets it sync and take calls again.
+      Tests: `test/accounts/move_account_test.dart`. Left:
+  - [x] Several account groups (2026-12-15): every group is checked before the first write; a move interrupted after a
+        group committed is stored in the registry (`__fluent_account_moves`), the source stays blocked (`accountBusy`,
+        left out by workers) until the next `moveAccount` call of the same accounts or the next start finishes it (a
+        move with `onConflict` rules waits for the app's call: `moveUnfinished` warning). Two SQLite files cannot
+        commit together: this is the closest to atomic. Tests: `test/accounts/move_account_safety_test.dart`.
+  - [x] The source is read in pages of 500 rows (keys of the whole table stay in memory for the references).
+  - [x] A UNIQUE column other than the key / server key that clashes is settled like a conflict (`onConflict`, else the
+        target's row is kept); a row matching two different target rows fails the move before anything is written
+        (`uniqueViolation`).
+  - [ ] A merge rule's result that breaks a UNIQUE index fails that group's transaction (the check cannot run the
+        app's rules ahead).
+  - [ ] Event entries of routes the target account does not have wait in its outbox (and count as unsent for its
+        sign-out drain).
+  - [ ] Merge rules are synchronous and get models without relations; references in a merged model that still hold
+        the moved row's values follow the new keys, the others stay.
+  - [ ] Composite keys and `oneOf` references are handled by the same code but have no dedicated test yet.
+  - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
+- [x] Background: setups built from `FluentSecrets.accounts()`, all accounts synced; the account's `db` in the store.
+- [x] Tests with two account databases syncing at once; docs.
 
-### dev.7: sending after sign-out
+#### dev.6 follow-ups
 
-- [ ] `signOut(drain:)`: the account's database becomes retired (push only, its secrets readable only by its sender),
-      a fresh database for the next user at once; continued by background tasks.
-- [ ] Per route `afterSignOut: send | drop`; a deadline (7 days, `null` waits forever) → deleted with a warning and the
-      count; `onDrained(account, report)` to revoke the old token on the server.
-- [ ] The same user signing in again gets the retired database back (default) or starts clean.
-- [ ] Budget: the active database first, retired ones get the rest. Tests, docs.
+- [ ] A test for `attach` / `detach` refused into a retired account (`accountClosed`).
+- [ ] `accountRoutes == null`: retired accounts wait for `drainFor` (the app may send them itself); decide if this stays.
+- [ ] A background worker's progress is not in `accountStatus`.
+
+### dev.7: leftovers (sending after sign-out was done in dev.6, A10)
+
+- 1.5 default dbKey: pick a fixed default file name (moved from dev.6 by the user, 2026-12-14).
+- [ ] Mirror parity gaps (found 2026-12-13, listed in `test/docs/mirror_parity_test.dart`): `FluentDb.syncWithServer`
+      lacks `cancel:`; `FluentDb.watch` / `watchById` / `watchSyncStatus` / `watchValue` lack `coalesce:`;
+      `FluentDb.watchRemote` requires `fetch:` and has no `fetchPage:`; `item.findParents` / `item.refresh` lack
+      `includeExpired:` / `policy:`, and so does `item.findRelated`.
 
 ## Next feature: sync engine 2 — outbox, auto sync, background workers
 

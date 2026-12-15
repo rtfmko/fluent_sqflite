@@ -1,3 +1,10 @@
+## 2.0.0-dev.6
+
+* Accounts (fluent_sqflite 2.0.0-dev.6): `runTask` / `handleTasks` sync every known account one after another
+  (`FluentSyncSetup.accountRoutes`), and deleting an account's data removes its `FluentSecrets.account(id)` (once
+  `FluentSecrets.open()` ran in the app; an account deleted before that loses them at the next `open`). An account with
+  the id `main` never removes `FluentSecrets.main`. Tests: `test/secrets/account_secrets_test.dart`.
+
 ## 2.0.0-dev.5.2
 
 * `runTask` (and so the WorkManager task) fails only for errors a later try may fix

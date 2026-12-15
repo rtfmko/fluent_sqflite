@@ -500,6 +500,12 @@ void main() {
       keepRuns: const FluentRunRetention.duration(Duration(days: 3)),
     );
     expect(setup().routes.map((r) => r.name), ['published', 'batch']);
+    // doc/sync.md, the sync skill: the account of a batch and a request picks the token (null: no account database).
+    final FluentRoute routed = FluentRoute.state<Post>(
+      onPush: (batch) async => batch.account == null ? const FluentPushResult<Post>.accepted() : const FluentPushResult<Post>.failed(),
+      onPull: (request) async => FluentPullResult<Post>(cursor: request.account),
+    );
+    expect(routed.name, 'state:Post');
     expect(await FluentReachability.check(() async => throw StateError('down')).probe(), isFalse);
     expect(const FluentSendResult.rejected('bad').kind, FluentSendOutcome.rejected);
     // doc/sync.md, the sync skill: the status of your own client.
@@ -777,5 +783,50 @@ void main() {
     expect(db.issues.where((i) => i.kind == FluentIssueKind.sqlInjection), hasLength(1));
     FluentDb.setupLogging(mute: {'sqlValues:*', 'sqlInjection:*'});
     addTearDown(() => FluentDb.setupLogging(mute: const {}));
+  });
+
+  test('accounts.md / accounts skill: sign in, account:, FluentDb.of, watch follows, status, move, sign-out', () async {
+    await db.close();
+    await FluentDb.init(
+      [
+        FluentGroup.account(name: 'user', providers: [PostProvider.new]),
+        FluentGroup(dbKey: FluentDbKey('catalog_${DateTime.now().microsecondsSinceEpoch}'), providerList: [PersonProvider()]),
+      ],
+      accounts: const FluentAccountsConfig(startAccount: FluentStartAccount.none, maxOpen: 4),
+    );
+    expect(FluentDb.account, isNull);
+    await expectLater(FluentDb.find<Post>(), throwsA(isA<FluentException>().having((e) => e.code, 'code', FluentErrorCode.noActiveAccount)));
+
+    final List<String?> active = [];
+    final StreamSubscription<String?> changes = FluentDb.accountChanges.listen(active.add);
+    final List<int> seen = [];
+    final StreamSubscription<List<Post>> follow = FluentDb.watch<Post>().listen((l) => seen.add(l.length));
+
+    await FluentDb.signIn('guest', meta: {'role': 'guest'});
+    await Post(title: 'cart').save();
+    await FluentDb.signIn('u42');
+    await Post(title: 'mine').save(account: 'u42');
+    final FluentAccountDb guest = FluentDb.of('guest');
+    expect((await guest.find<Post>()).single.title, 'cart');
+    expect(await FluentDb.count<Post>(), 1);
+
+    final FluentAccountStatus st = await FluentDb.accountStatus('u42');
+    expect(st.state, FluentAccountState.active);
+    expect(st.unsent, 0);
+
+    final FluentMoveReport r = await FluentDb.moveAccount(from: 'guest', to: 'u42', onConflict: FluentMoveConflicts()..on<Post>((moved, kept) => kept));
+    expect(r.moved, 1);
+    expect([for (final FluentAccount a in await FluentDb.accounts()) a.id], ['u42']);
+
+    await FluentDb.signOut(data: FluentAccountData.keep);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(FluentDb.account, isNull);
+    expect(active, containsAllInOrder(['guest', 'u42', null]));
+    expect(seen.last, 0, reason: 'sign-out empties a following watch');
+    await follow.cancel();
+    await changes.cancel();
+    await FluentDb.removeAccount('u42');
+    expect(await FluentDb.accounts(), isEmpty);
+    await FluentDb.close();
   });
 }

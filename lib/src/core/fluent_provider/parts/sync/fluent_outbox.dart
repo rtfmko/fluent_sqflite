@@ -48,6 +48,21 @@ Map<String, dynamic> _decodeStoredRow(String text) => {
 
 /// Outbox entries of event routes, bookkeeping access for the sync engine, idempotency keys of state routes.
 extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
+  /// The account id of each account database, by database name; a database without an entry is no account database.
+  /// The one source of the `account` of entries, batches, sync errors and pull requests: whoever opens an account
+  /// database puts it here and removes it when the database closes. Never log an id as it is.
+  @internal
+  static final Map<String, String> accountsByDb = {};
+
+  /// The app's user id of this provider's database, `null` when it is no account database. The database of an earlier
+  /// sign-in that still drains ([FluentAccountIds.drainKey]) gives its user's id: the app's callbacks pick credentials
+  /// by it.
+  @internal
+  String? get account => switch (accountsByDb[dbName]) {
+    final String key => FluentAccountIds.publicId(key),
+    null => null,
+  };
+
   /// Registers the event routes of this provider (the sync engine, before any write of the run).
   @internal
   void setEventCaptures(List<FluentEventCapture> captures) => _eventCaptures[this] = captures.isEmpty ? null : List.unmodifiable(captures);
@@ -230,7 +245,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
 
   /// Runs [body] with this database's executor: as a write (a transaction of the queue, typed errors) or a read.
   @internal
-  Future<R> bookkeeping<R>(Future<R> Function(DatabaseExecutor ex) body, {required bool write}) => _run<R>(
+  Future<R> bookkeeping<R>(Future<R> Function(DatabaseExecutor ex) body, {required bool write}) => _ownTask(() => _run<R>(
     write ? FluentDbAction.relationWrite : FluentDbAction.relationRead,
     data: () => write
         ? _write('Sync', (Transaction txn) async {
@@ -238,12 +253,16 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
             return body(txn);
           })
         : body(executor),
-  );
+  ));
+
+  /// [call] counted as a task of the library (`FluentEngine.asLibraryTask`); inside a transaction nothing is queued.
+  Future<R> _ownTask<R>(Future<R> Function() call) =>
+      Future.sync(() => FluentTransactionScope.of(dbName) != null ? call() : FluentEngine().asLibraryTask(dbName, call));
 
   /// The waiting changes of a state route: rows and deletions not pushed yet, the oldest and newest change (epoch ms;
   /// 0 when unknown).
   @internal
-  Future<({int count, int oldest, int newest})> pendingWindow() => _run<({int count, int oldest, int newest})>(
+  Future<({int count, int oldest, int newest})> pendingWindow() => _ownTask(() => _run<({int count, int oldest, int newest})>(
     FluentDbAction.relationRead,
     data: () async {
       final ({String version, String synced, String changed}) c = _syncColumns!;
@@ -256,7 +275,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
       final List<int> times = [for (final Object? v in [rows['o'], rows['m'], gone['o'], gone['m']]) if (v is int && v > 0) v];
       return (count: n, oldest: times.isEmpty ? 0 : times.reduce(math.min), newest: times.isEmpty ? 0 : times.reduce(math.max));
     },
-  );
+  ));
 
   /// Forgets what this table waits to send and since when it pulled (a sign-out): rows stay, but count as synced; the
   /// deletions not pushed yet are dropped; the next pull asks for everything. With [keepPending] only the pull state is

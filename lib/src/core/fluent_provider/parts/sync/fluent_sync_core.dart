@@ -427,6 +427,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         rowKeys: {for (final (Object id, int version) in versions) FluentSyncBatch.keyText(id): stateEntryKey(install, id, version)},
         deletedIdempotencyKeys: [for (final Map<String, Object?> t in tombstones) '$install:$tableName:delete:${t['key']}:${t['deleted_at']}'],
         tombstoneSince: [for (final Map<String, Object?> t in tombstones) t['deleted_at'] as int? ?? 0],
+        account: account,
       );
     },
   );

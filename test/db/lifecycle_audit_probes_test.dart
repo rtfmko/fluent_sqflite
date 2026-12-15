@@ -96,15 +96,6 @@ void main() {
       expect(error, isNull, reason: 'deleteDatabases() threw: $error');
     });
 
-    test('init does not delete the file of a group that is named fluent_system', () async {
-      await FluentDb.init([FluentGroup(dbKey: FluentDbKey('fluent_system'), providerList: [items('sys_items')])]);
-      final String file = join(await databaseFactory.getDatabasesPath(), 'fluent_system.db');
-      // The legacy-file clean-up runs unawaited after init; give it time to run.
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-
-      expect(File(file).existsSync(), isTrue, reason: 'init deleted the file of an open group');
-    });
-
     test('resetOnSchemaError retry keeps the groups when the caller passes a single-use Iterable', () async {
       final String path = join(await databaseFactory.getDatabasesPath(), 'audit_retry.db');
       // Garbage file: the first open fails ("file is not a database"), resetOnSchemaError deletes it and retries.

@@ -11,6 +11,7 @@ export 'db/fluent_key.dart';
 export 'db/fluent_sql_expression.dart';
 export 'db/fluent_update.dart';
 export 'execution_policy.dart';
+export 'fluent_account_group.dart';
 export 'fluent_aggregate.dart';
 export 'fluent_cancel_token.dart';
 export 'fluent_change_event.dart';

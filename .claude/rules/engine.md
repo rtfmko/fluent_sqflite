@@ -14,7 +14,13 @@ paths:
   call in its own SAVEPOINT via the provider's write path, callers completed after the commit, run alone when the
   transaction fails; only `_groupableWrites` join. The queue is `_FluentDbQueue` (`fluent_engine_queue.dart`):
   segments, reads indexed by (priority, weight) class — the scheduler never scans every waiting read.
-  Queues are per database; read collapsing is keyed by fingerprint + write epoch. Expensive counts are cached by the
+  Queues are per database; read collapsing is keyed by fingerprint + write epoch.
+  Background databases (`setBackground`, accounts that are not the active one): while a foreground database has work
+  queued or running, they start one task at a time together (`_backgroundSlots`) and after the foreground ones of a
+  pass; a held database starts anyway after `backgroundAgingMs` (2 s, wake timer) or when a call from inside a running
+  task / transaction waits in it (`_nestedCalls`). Holding only delays a database's next start, never the order inside
+  it; the held time is left out of the queue-wait hint. Marks leave on `detachDatabase`, `initMultiple`, `shutdown`.
+  Expensive counts are cached by the
   same key (`_countCache`, emptied by every queued write, checked against `PRAGMA data_version` when the task runs:
   never decide anything for a call before it is queued — call order). No timeouts: never abandon a
   started operation. Code inside a task runs in a zone marked `_runningTaskKey` (`pauseQueue` / `shutdown` refuse to

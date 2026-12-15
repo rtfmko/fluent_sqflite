@@ -13,6 +13,9 @@ typedef FluentTouchedTable = (FluentProvider provider, FluentDbAction action, Li
 /// * **Queues per database, in call order.** A write is a barrier: it starts after every earlier task of its database,
 ///   runs alone, and nothing later overtakes it. Only the reads between two writes are reordered (aged priority, then
 ///   aged weight, then arrival), one per connection (more with a read pool).
+/// * **Foreground first:** databases marked as background ([setBackground]: accounts that are not the active one)
+///   start their tasks after the foreground ones and, while a foreground database has work, at most one at a time
+///   together; aging ([backgroundAgingMs]) keeps them going. Order inside each database never changes.
 /// * **Merging never changes the order of operations:** identical reads in flight are collapsed (fingerprint + write
 ///   epoch), adjacent saves of one table become one call, queued `findById` calls become one `IN (...)` query; a merged
 ///   batch that fails runs again call by call.
@@ -125,6 +128,52 @@ class FluentEngine {
 
   /// Whether new tasks are accepted (false between [shutdown] and the next [initMultiple]).
   bool _accepting = true;
+
+  /// Databases closed on their own at run time ([detachDatabase]), while closing and after: their calls fail with
+  /// `databaseNotOpen` until [attachDatabase] opens them again. Emptied by [initMultiple] and [shutdown].
+  final Set<String> _closedDbs = {};
+
+  /// Databases of accounts that are not the active one ([setBackground]). While a foreground database (the active
+  /// account, the shared zone, any database not marked) has work queued or running, background databases together
+  /// start at most [_backgroundSlots] task at a time, and only after the foreground databases of the same pass took
+  /// theirs. A held database starts anyway when its oldest waiting call has waited [backgroundAgingMs] (aging: it never
+  /// starves) or when a call made from inside a running task or transaction waits in it (that task may wait for it).
+  /// Holding only delays the start of a database's next task: the order inside each database never changes. Emptied by
+  /// [initMultiple] and [shutdown]; a database leaves it when it is closed ([detachDatabase]).
+  final Set<String> _backgroundDbs = {};
+
+  /// How many tasks background databases may run together while a foreground database is busy.
+  static const int _backgroundSlots = 1;
+
+  /// Waiting time (ms) after which the oldest call of a held background database starts anyway (see [_backgroundDbs]).
+  @visibleForTesting
+  static int backgroundAgingMs = 2000;
+
+  /// Queued calls made from inside a running task or transaction, by task id -> database: a held background database
+  /// with such a call starts at once (the calling task may wait for it). Removed when the call starts; entries of calls
+  /// that ended otherwise are dropped when looked at ([_hasNestedCall]).
+  final Map<int, String> _nestedCalls = {};
+
+  /// Since when (monotonic ms) each background database is held ([_processNext]); the held time is left out of the
+  /// queue-wait hint of its calls ([FluentAnalyzer.onStart]): that wait is by design.
+  final Map<String, int> _heldSince = {};
+
+  /// The time each database released in the running scheduler pass was held (read by [_dispatchToMain]).
+  final Map<String, int> _passHeldMs = {};
+
+  /// Wakes the scheduler when the oldest call of a held background database reaches [backgroundAgingMs] (nothing else
+  /// may start a pass meanwhile, for example during one long foreground transaction).
+  Timer? _backgroundTimer;
+
+  /// When [_backgroundTimer] fires (monotonic ms).
+  int _backgroundWakeAt = 0;
+
+  /// How often a scheduler pass held a background database (tests).
+  @visibleForTesting
+  int debugBackgroundHolds = 0;
+
+  /// Callers of [detachDatabase] waiting until a database has nothing queued or running (see [_checkDbIdle]).
+  final Map<String, Completer<void>> _dbIdle = {};
 
   /// Incremented by [shutdown]: tasks of an older generation finishing later do not touch the new counters.
   int _generation = 0;
@@ -248,6 +297,7 @@ class FluentEngine {
     final StringBuffer sb = StringBuffer('accepting: $_accepting, generation: $_generation, pending: ${_pendingRequests.keys.toList()}\n');
     sb.writeln('paused: global $_isGlobalPaused, dbs $_pausedDbs, pause waiters: ${_dbPauseCompleters.keys.toList()}${_globalPauseCompleter != null ? ' + global' : ''}');
     sb.writeln('active reads: $_activeReadsPerDb, active writes: $_activeWritesPerDb, held by pause: ${_heldByPause()}');
+    if (_backgroundDbs.isNotEmpty) sb.writeln('background: $_backgroundDbs, held since: $_heldSince, nested calls: $_nestedCalls');
     for (final MapEntry<String, _FluentDbQueue> e in _queues.entries) {
       sb.writeln('queue ${e.key}: ${[for (final FluentTask t in e.value) '#${t.id} ${t.action.name} ${t.table}${_callerZones[t.id] == null ? '' : ' scopes ${FluentTransactionScope._scopesOf(_callerZones[t.id]!).values.map((s) => '${s.dbName}${s.closed ? '(closed)' : ''}').toList()}'}']}');
     }
@@ -298,6 +348,51 @@ class FluentEngine {
   @internal
   int readConnectionCount(String dbName) => _readers[dbName]?.length ?? 0;
 
+  /// Takes the read pool of [dbName] away: reads then run on its main connection. Free connections close now, a
+  /// connection a running read borrows closes when that read ends. Nothing happens without a pool.
+  @internal
+  Future<void> detachReaders(String dbName) async {
+    final List<Database> readers = _readers.remove(dbName) ?? const [];
+    final Set<Database> free = Set.identity()..addAll(_freeReaders.remove(dbName) ?? const []);
+    // Lent ones are marked first: a read that ends while a free one closes must find its connection an orphan.
+    _orphanReaders.addAll(readers.where((r) => !free.contains(r)));
+    for (final Database reader in readers.where(free.contains)) {
+      await _closeReader(reader);
+    }
+    if (readers.isNotEmpty) FluentLog.debug('Read pool closed', tag: 'FluentEngine:readers', context: {'db': dbName, 'connections': readers.length});
+  }
+
+  /// Called with a database's name when it has nothing queued or running after a task (the accounts close idle
+  /// account databases from there), and whether a write ended on it since the last call. A failing callback is
+  /// reported.
+  @internal
+  void Function(String dbName, bool wrote)? onDatabaseIdle;
+
+  /// Databases a write ended on since their last [onDatabaseIdle] call.
+  final Set<String> _wroteSinceIdle = {};
+
+  /// Whether [dbName] has nothing queued or running now.
+  @internal
+  bool isDatabaseIdle(String dbName) => _isIdle(dbName);
+
+  /// Tasks of the library itself (sync bookkeeping and counts) running now, per database.
+  final Map<String, int> _libraryTasks = {};
+
+  /// Runs [call], counted as a task of the library on [dbName]: not one of the app's calls ([libraryTasksOf]).
+  @internal
+  Future<R> asLibraryTask<R>(String dbName, Future<R> Function() call) {
+    _libraryTasks[dbName] = libraryTasksOf(dbName) + 1;
+    return call().whenComplete(() => _libraryTasks[dbName] = libraryTasksOf(dbName) - 1);
+  }
+
+  /// How many of [tasksOf] are the library's own.
+  @internal
+  int libraryTasksOf(String dbName) => _libraryTasks[dbName] ?? 0;
+
+  /// Tasks of [dbName] queued or running now.
+  @internal
+  int tasksOf(String dbName) => (_queues[dbName]?.length ?? 0) + (_activeReadsPerDb[dbName] ?? 0) + (_activeWritesPerDb[dbName] ?? 0);
+
   /// Closes the read pools. A connection a running read still borrows (a shutdown from inside a task does not wait)
   /// is closed by that read when it gives the connection back.
   Future<void> _closeReaders() async {
@@ -305,17 +400,18 @@ class FluentEngine {
     final List<Database> all = [for (final List<Database> list in _readers.values) ...list];
     _readers.clear();
     _freeReaders.clear();
-    for (final Database db in all) {
-      if (free.contains(db)) {
-        await _closeReader(db);
-      } else {
-        _orphanReaders.add(db);
-      }
+    // Lent ones are marked first: a read that ends while a free one closes must find its connection an orphan.
+    _orphanReaders.addAll(all.where((db) => !free.contains(db)));
+    for (final Database db in all.where(free.contains)) {
+      await _closeReader(db);
     }
   }
 
   /// Borrowed read connections whose pool was closed: closed when their read ends.
   final Set<Database> _orphanReaders = Set.identity();
+
+  /// Closes of such connections still running ([detachDatabase] and [shutdown] wait for them).
+  final Set<Future<void>> _readerCloses = Set.identity();
 
   Future<void> _closeReader(Database db) async {
     try {
@@ -374,6 +470,9 @@ class FluentEngine {
     Set<String> persistStats = const {},
   }) async {
     _accepting = true;
+    _closedDbs.clear();
+    _backgroundDbs.clear();
+    _heldSince.clear();
     _configs.clear();
     _dbRelationsCount.clear();
     _databases.clear();
@@ -393,6 +492,162 @@ class FluentEngine {
 
     FluentLog.debug('FluentEngine: initialized', tag: 'FluentEngine:initMultiple', context: {'databases': dbNameWithDb.keys.toList()});
 
+  }
+
+  /// Starts accepting tasks for one more database [dbName] while the others keep running (a database opened at run
+  /// time): its settings [config], relations per table [relationsCount], main connection [db], the measured query
+  /// costs [stats] (rows of its `__fluent_stats` table) and whether they are written back ([persistStats]). The read
+  /// pool follows with [attachReaders]. A database closed before by [detachDatabase] accepts calls again.
+  @internal
+  void attachDatabase(
+    String dbName, {
+    required FluentDbConfig config,
+    required Map<String, int> relationsCount,
+    required Database db,
+    List<Map<String, Object?>> stats = const [],
+    bool persistStats = false,
+  }) {
+    _closedDbs.remove(dbName);
+    _configs[dbName] = config;
+    _dbRelationsCount[dbName] = relationsCount;
+    _databases[dbName] = db;
+    if (persistStats) {
+      _persistStats.add(dbName);
+    } else {
+      _persistStats.remove(dbName);
+    }
+    FluentTableStatsTracker().discard(dbName);
+    FluentTableStatsTracker().load(dbName, stats);
+    FluentLog.debug('Database attached', tag: 'FluentEngine:attach', context: {'db': dbName});
+  }
+
+  /// Makes the settings of one database opened at run time known before its schema sync (like [preloadDbConfigs] for
+  /// `init`), without touching the other databases.
+  @internal
+  void preloadDbConfig(String dbName, FluentDbConfig config) => _configs[dbName] = config;
+
+  /// Forgets the settings [preloadDbConfig] gave [dbName] (its open failed).
+  @internal
+  void forgetDbConfig(String dbName) => _configs.remove(dbName);
+
+  /// Whether [dbName] was closed on its own at run time ([detachDatabase]) and not opened again.
+  @internal
+  bool isClosedDatabase(String dbName) => _closedDbs.contains(dbName);
+
+  /// Marks [dbName] as a background database (an account that is not the active one) or, with [background] `false`,
+  /// as a foreground one again (the default for every database). Background databases start their tasks after the
+  /// foreground ones and, while a foreground database has work, one at a time together; see [_backgroundDbs]. Calls
+  /// already queued keep their order; the change applies from the next scheduler pass, which runs at once.
+  @internal
+  void setBackground(String dbName, {required bool background}) {
+    final bool changed = background ? _backgroundDbs.add(dbName) : _backgroundDbs.remove(dbName);
+    if (!changed) return;
+    if (!background) _heldSince.remove(dbName);
+    FluentLog.debug(background ? 'Database moved to the background' : 'Database moved to the foreground', tag: 'FluentEngine:background', context: {'db': dbName});
+    _processNext();
+  }
+
+  /// Whether [dbName] is a background database ([setBackground]).
+  @internal
+  bool isBackground(String dbName) => _backgroundDbs.contains(dbName);
+
+  /// Stops one database while the others keep running (closing it at run time); the caller closes the connection
+  /// afterwards. Like [shutdown], for that database only:
+  ///
+  /// 1. New calls of [dbName] fail at once with `databaseNotOpen` (until [attachDatabase]).
+  /// 2. Calls already queued run; a started call is never abandoned. Calls that cannot start fail ("nothing of this
+  ///    call was written"): those queued while the database (or the whole engine) is paused, and those still queued
+  ///    after [drainTimeout].
+  /// 3. Its measured query costs are written (when they are kept in the file) and dropped from memory, its read pool
+  ///    is closed, its pause and pause watchdog end, the tuner forgets it.
+  ///
+  /// Must not be called from inside a task or transaction (it would wait for itself): the caller checks
+  /// [isInsideTask].
+  @internal
+  Future<void> detachDatabase(String dbName, {Duration drainTimeout = const Duration(seconds: 5)}) async {
+    _closedDbs.add(dbName);
+    if (_isGlobalPaused || _pausedDbs.contains(dbName)) {
+      final int paused = _cancelQueued({dbName}, 'Database "$dbName" was closed while its queue was paused; this call never started.');
+      if (paused > 0) FluentLog.debug('Database closed while paused: $paused queued call(s) fail without running', tag: 'FluentEngine:detach', context: {'db': dbName});
+    }
+    if (!await _waitDbIdle(dbName, drainTimeout)) {
+      final int queued = _cancelQueued({dbName}, 'Database "$dbName" was closed before this call ran (it waited too long behind other calls).');
+      if (queued > 0) {
+        FluentLog.issue(
+          FluentIssueKind.shutdownTimeout,
+          'Database "$dbName" closed before every queued call ran (${drainTimeout.inSeconds}s): $queued call(s) that had not started fail; running calls are awaited.',
+          database: dbName,
+          tag: 'FluentEngine:detach',
+          hint: 'A long transaction or a slow call held the queue. Await your database calls before closing the database.',
+          context: {'queued': queued},
+        );
+      }
+      await _waitDbIdle(dbName, null); // never abandon a started operation
+    }
+    // Measurements of this database are written now (a running flush first), then forgotten: a later open loads
+    // them from the file again.
+    while (_flushing != null) {
+      await _flushing;
+    }
+    final FluentTableStatsTracker tracker = FluentTableStatsTracker();
+    if (tracker.dirtyDatabases.contains(dbName)) await _writeDbStats(dbName, tracker, onlyIdle: false);
+    tracker.discard(dbName);
+
+    final List<Database> readers = _readers.remove(dbName) ?? const [];
+    final Set<Database> free = Set.identity()..addAll(_freeReaders.remove(dbName) ?? const []);
+    // Only a read of a task that outlived its database (not awaited) can hold one; marked before any await.
+    _orphanReaders.addAll(readers.where((r) => !free.contains(r)));
+    for (final Database reader in readers.where(free.contains)) {
+      await _closeReader(reader);
+    }
+    await Future.wait(List.of(_readerCloses)); // readers of an earlier detachReaders whose read just ended
+
+    _pausedDbs.remove(dbName);
+    _cancelPauseWatchdog(dbName: dbName);
+    final Completer<void>? pause = _dbPauseCompleters.remove(dbName);
+    if (pause != null && !pause.isCompleted) pause.completeError(_cancelled('Database "$dbName" was closed during its pause.'));
+    _databases.remove(dbName);
+    _configs.remove(dbName);
+    _dbRelationsCount.remove(dbName);
+    _persistStats.remove(dbName);
+    _queues.remove(dbName);
+    _writeEpochs.remove(dbName);
+    _seenDataVersions.remove(dbName);
+    _activeReadsPerDb.remove(dbName);
+    _activeWritesPerDb.remove(dbName);
+    _backgroundDbs.remove(dbName);
+    _heldSince.remove(dbName);
+    _nestedCalls.removeWhere((_, db) => db == dbName);
+    _countCache.clear(); // keyed by fingerprint: cheaper to empty than to pick out this database
+    _observe('tunerForget', () => FluentTuner().forget(dbName));
+    _checkPauseState(); // a global pause no longer waits for this database
+    _checkIdle();
+    FluentLog.debug('Database detached', tag: 'FluentEngine:detach', context: {'db': dbName});
+  }
+
+  /// Waits until [dbName] has nothing queued or running, at most [timeout] (no limit when `null`); returns whether it
+  /// did.
+  Future<bool> _waitDbIdle(String dbName, Duration? timeout) async {
+    if (_isIdle(dbName)) return true;
+    final Future<void> idle = (_dbIdle[dbName] ??= Completer<void>()).future;
+    if (timeout == null) {
+      await idle;
+      return true;
+    }
+    try {
+      await idle.timeout(timeout);
+      return true;
+    } on TimeoutException {
+      return false;
+    }
+  }
+
+  /// Completes the [detachDatabase] waiting for [dbName] once it has nothing queued or running.
+  void _checkDbIdle(String dbName) {
+    final Completer<void>? waiter = _dbIdle[dbName];
+    if (waiter == null || !_isIdle(dbName)) return;
+    _dbIdle.remove(dbName);
+    if (!waiter.isCompleted) waiter.complete();
   }
 
   /// Starts the watchdog of a paused queue ([dbName], or all databases): after `FluentConfig.pauseWatchdog` the queue
@@ -631,6 +886,16 @@ class FluentEngine {
         tag: 'FluentEngine:dispatch',
       );
     }
+    if (_closedDbs.contains(task.dbName)) {
+      throw FluentLog.raise(
+        FluentConfigException(
+          'Database "${task.dbName}" is closed: "${task.action.name}" on "${task.table}" was not run.',
+          code: FluentErrorCode.databaseNotOpen,
+          hint: 'The database was closed while the app runs. Open it again before using it; nothing of this call was written.',
+        ),
+        tag: 'FluentEngine:dispatch',
+      );
+    }
     final bool canCollapse =
         (task.policy.cancelIfDuplicate ?? true) &&
         (task.action == FluentDbAction.find || task.action == FluentDbAction.findById || task.action == FluentDbAction.findMaps || task.action == FluentDbAction.count);
@@ -657,6 +922,8 @@ class FluentEngine {
           _queues[head.dbName]?.reclassify(head, filed);
         }
         (_collapsedCallers[head.id] ??= []).add(Zone.current);
+        // A caller inside a running task may wait for it: a held background database starts it at once.
+        if (_calledFromTask(Zone.current)) _nestedCalls[head.id] = head.dbName;
       }
       final Object? shared = await inFlight;
       if (shared is! List) return shared;
@@ -694,6 +961,7 @@ class FluentEngine {
     task = task.copyWith(id: id);
     if (countKey != null) _countKeys[id] = countKey;
     _callerZones[id] = Zone.current;
+    if (_calledFromTask(Zone.current)) _nestedCalls[id] = task.dbName;
     if (collapseKey != null) _collapseHeads[collapseKey] = task;
 
     // Calculate weight for priority ordering in the queue
@@ -746,42 +1014,78 @@ class FluentEngine {
     }
 
     final List<FluentTask> toStart = [];
-    for (final MapEntry<String, _FluentDbQueue> entry in _queues.entries) {
-      final String db = entry.key;
-      final _FluentDbQueue tasks = entry.value;
-      if (tasks.isEmpty || _pausedDbs.contains(db) || (_activeWritesPerDb[db] ?? 0) > 0) continue;
-
-      int activeReads = _activeReadsPerDb[db] ?? 0;
-
-      if (tasks.headIsWrite) {
-        if (activeReads > 0) continue; // the write waits for the running reads
-        final List<FluentTask> parts = _adjacentSaves(tasks.leadingWrites);
-        if (parts.length > 1) {
-          tasks.removeLeadingWrites(parts.length);
-          toStart.add(_mergedSave(parts));
+    // Background databases (accounts that are not the active one) are held while a foreground database is busy: they
+    // share _backgroundSlots, and start after the foreground databases of this pass (see _backgroundDbs).
+    final bool limitBackground = _backgroundDbs.isNotEmpty && _foregroundBusy();
+    int backgroundRunning = limitBackground ? _backgroundRunning() : 0;
+    int? wakeInMs;
+    final int now = _nowMs;
+    for (final bool background in const [false, true]) {
+      if (background && _backgroundDbs.isEmpty) break;
+      for (final MapEntry<String, _FluentDbQueue> entry in _queues.entries) {
+        final String db = entry.key;
+        if (_backgroundDbs.contains(db) != background) continue;
+        final _FluentDbQueue tasks = entry.value;
+        if (tasks.isEmpty) {
+          if (background) _heldSince.remove(db); // its held calls ended without starting
           continue;
         }
-        final List<FluentTask> group = _writeGroup(tasks.leadingWrites);
-        tasks.removeLeadingWrites(group.length);
-        toStart.add(group.length == 1 ? group.single : _groupedWrites(group));
-        continue;
-      }
+        if (_pausedDbs.contains(db) || (_activeWritesPerDb[db] ?? 0) > 0) continue;
 
-      // One read per connection: several only with a read pool (one connection runs its statements in turn).
-      // Checked before the queue is looked at: many waiting reads with full slots cost nothing per finished task.
-      final int maxReads = math.max(1, readConnectionCount(db));
-      // The best reads before the next write, by _readOrder; a lookup takes its whole group (one IN query). The queue
-      // is indexed (_FluentDbQueue): no pass scans every waiting read.
-      while (activeReads < maxReads) {
-        final FluentTask? read = tasks.bestHeadRead(_readOrder);
-        if (read == null) break;
-        final List<FluentTask> group = read.action == FluentDbAction.findById ? [read, for (final FluentTask t in tasks.lookupGroupOf(read)) if (!identical(t, read)) t] : [read];
-        group.forEach(tasks.remove);
-        if (group.length > 1) _batchedLookups += group.length;
-        toStart.add(group.length == 1 ? read : read.copyWith(mergedTasks: group));
-        activeReads++;
+        int activeReads = _activeReadsPerDb[db] ?? 0;
+        if (tasks.headIsWrite && activeReads > 0) continue; // the write waits for the running reads
+
+        // How many tasks this database may start now (null: no limit).
+        int? limit;
+        if (background) {
+          if (limitBackground && now - tasks.first.enqueuedAt < backgroundAgingMs && !_hasNestedCall(db)) {
+            limit = _backgroundSlots - backgroundRunning;
+            if (limit <= 0) {
+              debugBackgroundHolds++;
+              _heldSince.putIfAbsent(db, () => now);
+              final int rest = backgroundAgingMs - (now - tasks.first.enqueuedAt);
+              if (wakeInMs == null || rest < wakeInMs) wakeInMs = rest;
+              continue;
+            }
+          }
+          final int? since = _heldSince.remove(db);
+          if (since != null) _passHeldMs[db] = now - since;
+        }
+
+        if (tasks.headIsWrite) {
+          final List<FluentTask> parts = _adjacentSaves(tasks.leadingWrites);
+          if (parts.length > 1) {
+            tasks.removeLeadingWrites(parts.length);
+            toStart.add(_mergedSave(parts));
+          } else {
+            final List<FluentTask> group = _writeGroup(tasks.leadingWrites);
+            tasks.removeLeadingWrites(group.length);
+            toStart.add(group.length == 1 ? group.single : _groupedWrites(group));
+          }
+          if (background) backgroundRunning++;
+          continue;
+        }
+
+        // One read per connection: several only with a read pool (one connection runs its statements in turn).
+        // Checked before the queue is looked at: many waiting reads with full slots cost nothing per finished task.
+        final int maxReads = math.max(1, readConnectionCount(db));
+        int started = 0;
+        // The best reads before the next write, by _readOrder; a lookup takes its whole group (one IN query). The queue
+        // is indexed (_FluentDbQueue): no pass scans every waiting read.
+        while (activeReads < maxReads && (limit == null || started < limit)) {
+          final FluentTask? read = tasks.bestHeadRead(_readOrder);
+          if (read == null) break;
+          final List<FluentTask> group = read.action == FluentDbAction.findById ? [read, for (final FluentTask t in tasks.lookupGroupOf(read)) if (!identical(t, read)) t] : [read];
+          group.forEach(tasks.remove);
+          if (group.length > 1) _batchedLookups += group.length;
+          toStart.add(group.length == 1 ? read : read.copyWith(mergedTasks: group));
+          activeReads++;
+          started++;
+        }
+        if (background) backgroundRunning += started;
       }
     }
+    if (wakeInMs != null) _wakeBackgroundIn(wakeInMs);
 
     if (toStart.isEmpty) return;
     _starting = true;
@@ -789,6 +1093,7 @@ class FluentEngine {
       toStart.forEach(_dispatchToMain);
     } finally {
       _starting = false;
+      _passHeldMs.clear();
     }
     if (_scheduleAgain) {
       _scheduleAgain = false;
@@ -801,6 +1106,52 @@ class FluentEngine {
 
   /// Whether [_processNext] was called while [_starting]: it runs again right after.
   bool _scheduleAgain = false;
+
+  /// Whether a foreground database (not in [_backgroundDbs]) has calls queued (and not paused) or running.
+  bool _foregroundBusy() {
+    for (final MapEntry<String, _FluentDbQueue> e in _queues.entries) {
+      if (e.value.isNotEmpty && !_backgroundDbs.contains(e.key) && !_pausedDbs.contains(e.key)) return true;
+    }
+    for (final MapEntry<String, int> e in _activeReadsPerDb.entries) {
+      if (e.value > 0 && !_backgroundDbs.contains(e.key)) return true;
+    }
+    for (final MapEntry<String, int> e in _activeWritesPerDb.entries) {
+      if (e.value > 0 && !_backgroundDbs.contains(e.key)) return true;
+    }
+    return false;
+  }
+
+  /// The tasks running now on background databases.
+  int _backgroundRunning() {
+    int running = 0;
+    for (final String db in _backgroundDbs) {
+      running += (_activeReadsPerDb[db] ?? 0) + (_activeWritesPerDb[db] ?? 0);
+    }
+    return running;
+  }
+
+  /// Whether a call made from inside a running task or transaction waits in [db]'s queue ([_nestedCalls]).
+  bool _hasNestedCall(String db) {
+    if (_nestedCalls.isEmpty) return false;
+    _nestedCalls.removeWhere((int id, _) => !_pendingRequests.containsKey(id)); // ended without starting (cancelled)
+    return _nestedCalls.containsValue(db);
+  }
+
+  /// Whether code in [zone] runs inside a running engine task or an open transaction.
+  static bool _calledFromTask(Zone zone) => (zone[_runningTaskKey] as _RunningTask?)?._running != null || FluentTransactionScope._scopesOf(zone).isNotEmpty;
+
+  /// Runs a scheduler pass in [ms] (or earlier, when one is due sooner): the oldest call of a held background database
+  /// then reaches [backgroundAgingMs].
+  void _wakeBackgroundIn(int ms) {
+    final int at = _nowMs + ms;
+    if (_backgroundTimer != null && _backgroundWakeAt <= at) return;
+    _backgroundTimer?.cancel();
+    _backgroundWakeAt = at;
+    _backgroundTimer = Timer(Duration(milliseconds: math.max(1, ms)), () {
+      _backgroundTimer = null;
+      _processNext();
+    });
+  }
 
   /// How often the scheduler compared two waiting reads ([_readOrder]): tests check that picking the next reads does
   /// not grow with the number of waiting reads.
@@ -1202,6 +1553,8 @@ class FluentEngine {
       _activeReadsPerDb[db] = (_activeReadsPerDb[db] ?? 0) + 1;
     }
     final int now = _nowMs;
+    // Time the database was held as a background database: by design, so not part of the queue-wait hint.
+    final int held = _passHeldMs[db] ?? 0;
     Zone? caller;
     final bool group = _writeGroupTasks.contains(task);
     for (final FluentTask part in task.isBatched ? task.mergedTasks! : [task]) {
@@ -1210,11 +1563,12 @@ class FluentEngine {
       if (group) _groupCallers[part.id] = zone ?? Zone.current;
       _raisedPriority.remove(part.id);
       _collapsedCallers.remove(part.id);
+      _nestedCalls.remove(part.id);
       final int waited = now - part.enqueuedAt;
       _startedTasks++;
       _totalWaitMs += waited;
       if (waited > _maxWaitMs) _maxWaitMs = waited;
-      _observe('onStart', () => FluentAnalyzer().onStart(part, waited));
+      _observe('onStart', () => FluentAnalyzer().onStart(part, held > 0 ? math.max(0, waited - held) : waited));
     }
     final int generation = _generation;
     // A read borrows a pooled read-only connection (it never starts before an earlier write committed).
@@ -1226,10 +1580,13 @@ class FluentEngine {
       mark.running = false;
       _observe('onDone', () => FluentAnalyzer().onDone(task, _nowMs - now));
       _completedTasks += task.isBatched ? task.mergedTasks!.length : 1;
-      if (reader != null && (_readers[db]?.contains(reader) ?? false)) {
+        if (reader != null && (_readers[db]?.contains(reader) ?? false)) {
         _freeReaders[db]!.add(reader);
       } else if (reader != null && _orphanReaders.remove(reader)) {
-        unawaited(_closeReader(reader)); // its pool was closed while this read ran
+        // Its pool was closed while this read ran; a database close waits for it (the file must be released).
+        final Future<void> closing = _closeReader(reader);
+        _readerCloses.add(closing);
+        unawaited(closing.whenComplete(() => _readerCloses.remove(closing)));
       }
       _finalizeTaskCompletion(db, task.isWriteOp, generation);
     }
@@ -1282,9 +1639,18 @@ class FluentEngine {
     _checkPauseState();
     _processNext();
     _checkIdle();
+    _checkDbIdle(dbName);
     _observe('flushStats', _maybeFlushStats);
-    if (wasWrite) _observe('tunerWrite', () => FluentTuner().onWrite(dbName));
-    if (_isIdle(dbName)) _observe('tunerIdle', () => FluentTuner().onIdle(dbName));
+    if (wasWrite) {
+      _observe('tunerWrite', () => FluentTuner().onWrite(dbName));
+      _wroteSinceIdle.add(dbName);
+    }
+    if (_isIdle(dbName)) {
+      _observe('tunerIdle', () => FluentTuner().onIdle(dbName));
+      final bool wrote = _wroteSinceIdle.remove(dbName);
+      final void Function(String dbName, bool wrote)? idle = onDatabaseIdle;
+      if (idle != null) _observe('databaseIdle', () => idle(dbName, wrote));
+    }
   }
 
   /// Completes [_idle] when nothing is queued or running.
@@ -1364,32 +1730,38 @@ class FluentEngine {
   Future<void> _writeStats({required bool onlyIdle}) async {
     final FluentTableStatsTracker tracker = FluentTableStatsTracker();
     _lastStatsFlush = _nowMs;
-    for (final String db in tracker.dirtyDatabases) {
-      final Database? database = _databases[db];
-      if (!_persistStats.contains(db) || database == null || !database.isOpen) {
-        tracker.takeChanges(db); // in-memory / read-only: kept in memory only
-        continue;
-      }
-      if (onlyIdle && !_isIdle(db)) continue; // busy: the next flush
-      final ({List<Map<String, Object?>> upserts, List<String> deletes}) changes = tracker.takeChanges(db);
-      await statsWriteGate?.call(db);
-      try {
-        await database.transaction((txn) async {
-          final Batch batch = txn.batch();
-          // Deletes first: a shape forgotten and measured again since the last flush is in both lists, and its
-          // current row must win.
-          for (final String key in changes.deletes) {
-            batch.delete(FluentTableStatsTracker.table, where: 'key = ?', whereArgs: [key]);
-          }
-          for (final Map<String, Object?> row in changes.upserts) {
-            batch.insert(FluentTableStatsTracker.table, row, conflictAlgorithm: ConflictAlgorithm.replace);
-          }
-          await batch.commit(noResult: true);
-        });
-      } catch (e) {
-        tracker.restoreChanges(db, changes);
-        FluentLog.debug('Query stats of "$db" not saved, retried later: $e', tag: 'FluentEngine:stats');
-      }
+    for (final String db in tracker.dirtyDatabases.toList()) {
+      await _writeDbStats(db, tracker, onlyIdle: onlyIdle);
+    }
+  }
+
+  /// Writes the changed query costs of [db] to its `__fluent_stats` table in one small transaction (not while it is
+  /// busy with [onlyIdle]); changes of a database whose costs are not kept in the file are dropped.
+  Future<void> _writeDbStats(String db, FluentTableStatsTracker tracker, {required bool onlyIdle}) async {
+    final Database? database = _databases[db];
+    if (!_persistStats.contains(db) || database == null || !database.isOpen) {
+      tracker.takeChanges(db); // in-memory / read-only: kept in memory only
+      return;
+    }
+    if (onlyIdle && !_isIdle(db)) return; // busy: the next flush
+    final ({List<Map<String, Object?>> upserts, List<String> deletes}) changes = tracker.takeChanges(db);
+    await statsWriteGate?.call(db);
+    try {
+      await database.transaction((txn) async {
+        final Batch batch = txn.batch();
+        // Deletes first: a shape forgotten and measured again since the last flush is in both lists, and its
+        // current row must win.
+        for (final String key in changes.deletes) {
+          batch.delete(FluentTableStatsTracker.table, where: 'key = ?', whereArgs: [key]);
+        }
+        for (final Map<String, Object?> row in changes.upserts) {
+          batch.insert(FluentTableStatsTracker.table, row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        await batch.commit(noResult: true);
+      });
+    } catch (e) {
+      tracker.restoreChanges(db, changes);
+      FluentLog.debug('Query stats of "$db" not saved, retried later: $e', tag: 'FluentEngine:stats');
     }
   }
 
@@ -1780,6 +2152,7 @@ class FluentEngine {
       for (final FluentTask task in entry.value) {
         _countKeys.remove(task.id);
         _callerZones.remove(task.id);
+        _nestedCalls.remove(task.id);
         _raisedPriority.remove(task.id);
         _collapsedCallers.remove(task.id);
         final Completer<dynamic>? completer = _pendingRequests.remove(task.id);
@@ -1791,6 +2164,7 @@ class FluentEngine {
       entry.value.clear();
     }
     _checkIdle();
+    List.of(_dbIdle.keys).forEach(_checkDbIdle);
     return cancelled;
   }
 
@@ -1803,6 +2177,7 @@ class FluentEngine {
     FluentLog.debug('Engine cleanup', tag: 'FluentEngine:lifecycle');
     _observerFailureReported = false;
     await _closeReaders();
+    await Future.wait(List.of(_readerCloses));
 
     _activeReadsPerDb.clear();
     _activeWritesPerDb.clear();
@@ -1837,6 +2212,17 @@ class FluentEngine {
     _configs.clear();
     if (_idle != null && !_idle!.isCompleted) _idle!.complete();
     _idle = null;
+    for (final Completer<void> waiter in _dbIdle.values) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+    _dbIdle.clear();
+    _closedDbs.clear();
+    _backgroundDbs.clear();
+    _heldSince.clear();
+    _nestedCalls.clear();
+    _wroteSinceIdle.clear();
+    _backgroundTimer?.cancel();
+    _backgroundTimer = null;
 
     // Calls that never started fail. Running ones (only when the engine was shut down from inside a task) keep their
     // completers and finish on their own.

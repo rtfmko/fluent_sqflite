@@ -44,6 +44,8 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started.
 - ⬜ Per route `afterSignOut: send | drop`, a deadline, `onDrained(account, report)`.
 - ⬜ The same user signing in again gets the retired database back (default) or starts clean.
 - ⬜ Budget: the active database first, retired ones get the rest.
+- ⬜ Mirror parity gaps (API, before the 2.0 freeze): named parameters missing on `FluentDb` statics and model
+  extensions; details in `TODO.md`.
 
 ### Before 2.0
 
@@ -177,12 +179,12 @@ Nothing in later phases should start before 0.1 – 0.3.
   - Watch out: one job per package (parallel `flutter test` runs in one checkout fight over `sqlite3.dll`); a hard
     job timeout; FVM version from `.fvmrc`; fail when coverage drops, not on an absolute number.
   - Done when: a pull request with a failing test or an analyzer issue is red.
-- ⬜ **0.2 Public API snapshot test** (V1): a test that builds the list of exported names and their public member
+- ✅ **0.2 Public API snapshot test** (V1): a test that builds the list of exported names and their public member
   signatures and compares it with a checked-in file.
   - Watch out: generate from source the same way `docs_test` reads the `hide` list, so the two cannot disagree;
     the failure message must say "update the snapshot and `doc/ai/migrations.md`".
   - Done when: adding a public method to an exported class without updating the snapshot fails.
-- ⬜ **0.3 Mirror parity test** (V2): for every public method of the provider API, the `FluentDb` static (and the model
+- ✅ **0.3 Mirror parity test** (V2): for every public method of the provider API, the `FluentDb` static (and the model
   extension where one exists) has the same named parameters and defaults.
   - Watch out: keep an explicit allow-list for intended differences (`dbKey` on statics, the model itself on
     extensions), so the test does not get switched off the first time it is inconvenient.

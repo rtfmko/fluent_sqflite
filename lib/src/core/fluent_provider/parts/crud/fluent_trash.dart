@@ -20,6 +20,22 @@ enum _TrashScope {
   R run<R>(R Function() body) => runZoned(body, zoneValues: {_key: this});
 }
 
+/// The provider a trash call runs on: of [account] when given (its closed database is opened first).
+typedef _TrashFind<T extends FluentStorable> = FutureOr<FluentProvider<T>> Function(String? account);
+
+/// Makes a trash stream on the provider of its call ([empty]: what it emits when nobody is signed in any more).
+typedef _TrashFollow<T extends FluentStorable> = Stream<R> Function<R>(Stream<R> Function(FluentProvider<T> p) open, R Function()? empty);
+
+/// Runs [op] on what [find] gives: at once when nothing has to open, so the call order is kept.
+Future<R> _onTrashProvider<T extends FluentStorable, R>(_TrashFind<T> find, String? account, Future<R> Function(FluentProvider<T> p) op) => Future.sync(() {
+  final FutureOr<FluentProvider<T>> found = find(account);
+  return found is FluentProvider<T> ? op(found) : found.then(op);
+});
+
+extension _FluentTrashTarget<T extends FluentStorable> on FluentProvider<T> {
+  FutureOr<FluentProvider<T>> _inAccount(String? account) => account == null ? this : FluentDbInternals.providerInAccount(this, account).then((other) => other ?? this);
+}
+
 /// The trash and the trash-inclusive reads of models with [FluentSoftDeletable] — they exist only for such models.
 extension FluentTrashAccess<T extends FluentSoftDeletable> on FluentProvider<T> {
   /// The trash: the soft-deleted rows — list, count, watch, restore, delete for good, empty.
@@ -29,7 +45,7 @@ extension FluentTrashAccess<T extends FluentSoftDeletable> on FluentProvider<T> 
   /// await notes.trash.restore(note);
   /// await notes.trash.empty(olderThan: const Duration(days: 30));
   /// ```
-  FluentTrash<T> get trash => FluentTrash<T>._(() => this);
+  FluentTrash<T> get trash => FluentTrash<T>._(_inAccount, <R>(Stream<R> Function(FluentProvider<T> p) open, R Function()? empty) => open(this));
 
   /// Reads that see the live and the trashed rows: every read method of the provider (`find`, `findById`, `count`,
   /// `watch`, aggregates, ...).
@@ -37,18 +53,19 @@ extension FluentTrashAccess<T extends FluentSoftDeletable> on FluentProvider<T> 
   /// ```dart
   /// final Note? any = await notes.withTrash.findById(id); // also when it is in the trash
   /// ```
-  FluentWithTrash<T> get withTrash => FluentWithTrash<T>._(() => this);
+  FluentWithTrash<T> get withTrash => FluentWithTrash<T>._(_inAccount, <R>(Stream<R> Function(FluentProvider<T> p) open, R Function()? empty) => open(this));
 }
 
 /// The trash of a soft-delete table (see [FluentTrashAccess.trash]).
 class FluentTrash<T extends FluentSoftDeletable> {
-  FluentTrash._(this._resolve);
+  FluentTrash._(this._find, this._follow);
 
   /// The provider, looked up per call: a lookup error (`FluentDb.trash<T>()` of an unregistered model) arrives
   /// through the Future / Stream of the call, never at `trash` itself.
-  final FluentProvider<T> Function() _resolve;
+  final _TrashFind<T> _find;
+  final _TrashFollow<T> _follow;
 
-  FluentProvider<T> get _provider => _resolve();
+  Future<R> _call<R>(Future<R> Function(FluentProvider<T> p) op, [String? account]) => _onTrashProvider<T, R>(_find, account, op);
 
   /// The trashed models matching [where].
   Future<List<T>> find({
@@ -59,14 +76,14 @@ class FluentTrash<T extends FluentSoftDeletable> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
-  }) async => _TrashScope.only.run(() => _provider.find(where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, policy: policy));
+  }) => _call((p) => _TrashScope.only.run(() => p.find(where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, policy: policy)));
 
   /// The number of trashed rows matching [where].
-  Future<int> count({FluentFilter? where, ExecutionPolicy policy = const ExecutionPolicy()}) async => _TrashScope.only.run(() => _provider.count(where: where, policy: policy));
+  Future<int> count({FluentFilter? where, ExecutionPolicy policy = const ExecutionPolicy()}) => _call((p) => _TrashScope.only.run(() => p.count(where: where, policy: policy)));
 
   /// The trashed models now and after every change (a trash screen).
   Stream<List<T>> watch({FluentFilter? where, String? orderBy, int? limit, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) =>
-      _guardedStream(() => _TrashScope.only.run(() => _provider.watch(where: where, orderBy: orderBy, limit: limit, relations: relations, maxDepth: maxDepth, policy: policy)));
+      _guardedStream(() => _follow<List<T>>((p) => _TrashScope.only.run(() => p.watch(where: where, orderBy: orderBy, limit: limit, relations: relations, maxDepth: maxDepth, policy: policy)), () => <T>[]));
 
   /// Brings [item] back from the trash (with the owned rows deleted together with it) and clears `item.deletedAt`;
   /// returns 1 or 0. A row whose owner is still in the trash stays there (0, reported as a `trashStays` issue).
@@ -77,33 +94,34 @@ class FluentTrash<T extends FluentSoftDeletable> {
   /// ```dart
   /// if (await notes.trash.restore(note) == 1) print('back: ${note.isDeleted}'); // false
   /// ```
-  Future<int> restore(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> restore(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) => _call((p) {
     final Object? id = item.primaryKeyValue;
-    if (id == null) return 0;
-    final FluentProvider<T> provider = _provider;
-    return provider._run<int>(FluentDbAction.restore, data: [item], helper: TableHelper(arguments: [id]), policy: policy, tag: tag);
-  }
+    if (id == null) return Future<int>.value(0);
+    return p._run<int>(FluentDbAction.restore, data: [item], helper: TableHelper(arguments: [id]), policy: policy, tag: tag);
+  }, account);
 
   /// Brings the row with key [id] back from the trash (see [restore]); returns 1 or 0.
   Future<int> restoreById(Object? id, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      id == null ? 0 : _provider._run<int>(FluentDbAction.restore, helper: TableHelper(arguments: [id]), policy: policy, tag: tag);
+      id == null ? 0 : await _call((p) => p._run<int>(FluentDbAction.restore, helper: TableHelper(arguments: [id]), policy: policy, tag: tag));
 
   /// Brings the trashed rows matching [where] back (see [restore]); returns their number.
   Future<int> restoreWhere(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _provider._run<int>(FluentDbAction.restore, helper: _provider._helperFor(where), policy: policy, tag: tag);
+      _call((p) => p._run<int>(FluentDbAction.restore, helper: p._helperFor(where), policy: policy, tag: tag));
 
   /// Removes [item] permanently — live or trashed; returns 1 or 0. Follows the relation rules and leaves sync
   /// tombstones like every permanent delete (see [FluentRemove]).
-  Future<int> deleteForever(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _provider._removeItems([item], hard: true, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> deleteForever(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) =>
+      _call((p) => p._removeItems([item], hard: true, tag: tag, policy: policy), account);
 
   /// Removes the row with key [id] permanently; returns 1 or 0.
   Future<int> deleteForeverById(Object? id, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      id == null ? 0 : _provider._remove(TableHelper(arguments: [id]), hard: true, tag: tag, policy: policy);
+      id == null ? 0 : await _call((p) => p._remove(TableHelper(arguments: [id]), hard: true, tag: tag, policy: policy));
 
   /// Removes every row matching [where] permanently (live or trashed); returns their number.
   Future<int> deleteForeverWhere(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _provider._remove(_provider._helperFor(where), hard: true, tag: tag, policy: policy);
+      _call((p) => p._remove(p._helperFor(where), hard: true, tag: tag, policy: policy));
 
   /// Empties the trash: removes rows trashed more than [olderThan] ago for good (default: `trashRetention` of the
   /// table, else of the database, else `FluentConfig.trashRetention`; [Duration.zero] removes all of them). Returns
@@ -112,27 +130,20 @@ class FluentTrash<T extends FluentSoftDeletable> {
   /// Syncable tables: a row whose deletion was not pushed yet stays until `syncWithServer` pushed it; the owned
   /// syncable children removed with the purged rows leave tombstones.
   Future<int> empty({Duration? olderThan, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _provider._purgeTrash(olderThan: olderThan, tag: tag, policy: policy);
+      _call((p) => p._purgeTrash(olderThan: olderThan, tag: tag, policy: policy));
 }
 
 /// Reads of a soft-delete table that see the live and the trashed rows (see [FluentTrashAccess.withTrash]).
 class FluentWithTrash<T extends FluentSoftDeletable> {
-  FluentWithTrash._(this._resolve);
+  FluentWithTrash._(this._find, this._follow);
 
   /// The provider, looked up per call (see [FluentTrash]).
-  final FluentProvider<T> Function() _resolve;
+  final _TrashFind<T> _find;
+  final _TrashFollow<T> _follow;
 
-  /// Runs [read] in the "live and trashed" scope; a provider lookup error becomes the error of the returned Future /
-  /// Stream (every read returns one of the two).
-  R _all<R>(R Function(FluentProvider<T> p) read) {
-    final FluentProvider<T> provider;
-    try {
-      provider = _resolve();
-    } catch (e, s) {
-      return (<R>[] is List<Stream<Object?>> ? Stream<Never>.error(e, s) : Future<Never>.error(e, s)) as R;
-    }
-    return _TrashScope.all.run(() => read(provider));
-  }
+  Future<R> _all<R>(Future<R> Function(FluentProvider<T> p) read) => _onTrashProvider<T, R>(_find, null, (p) => _TrashScope.all.run(() => read(p)));
+
+  Stream<R> _allStream<R>(Stream<R> Function(FluentProvider<T> p) read, R Function()? empty) => _guardedStream(() => _follow<R>((p) => _TrashScope.all.run(() => read(p)), empty));
 
   /// See [FluentRead.findById].
   Future<T?> findById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) =>
@@ -270,11 +281,11 @@ class FluentWithTrash<T extends FluentSoftDeletable> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
-  }) => _all((p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+  }) => _allStream<List<T>>((p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy), () => <T>[]);
 
   /// See [FluentWatch.watchById].
   Stream<T?> watchById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) =>
-      _all((p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+      _allStream<T?>((p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy), () => null);
 }
 
 /// The trash purge for any provider (the library runs it for every soft-delete table).
@@ -297,7 +308,9 @@ Stream<R> _guardedStream<R>(Stream<R> Function() open) {
 }
 
 /// `FluentDb.trash<T>()`: the trash of the provider [resolve] finds when a call runs.
-FluentTrash<T> fluentLazyTrash<T extends FluentSoftDeletable>(FluentProvider<T> Function() resolve) => FluentTrash<T>._(resolve);
+// ignore: library_private_types_in_public_api
+FluentTrash<T> fluentLazyTrash<T extends FluentSoftDeletable>(_TrashFind<T> find, _TrashFollow<T> follow) => FluentTrash<T>._(find, follow);
 
 /// `FluentDb.withTrash<T>()`: reads with trash of the provider [resolve] finds when a call runs.
-FluentWithTrash<T> fluentLazyWithTrash<T extends FluentSoftDeletable>(FluentProvider<T> Function() resolve) => FluentWithTrash<T>._(resolve);
+// ignore: library_private_types_in_public_api
+FluentWithTrash<T> fluentLazyWithTrash<T extends FluentSoftDeletable>(_TrashFind<T> find, _TrashFollow<T> follow) => FluentWithTrash<T>._(find, follow);

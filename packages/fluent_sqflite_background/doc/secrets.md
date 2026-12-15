@@ -95,6 +95,12 @@ while the user signs out gets `null` and the server's new token is dropped (revo
 `session.isCurrent` turns false. The same holds for `remove`, `FluentSecrets.reset()` and a lost key replaced by the
 app, also in another isolate (the epochs of a new store key start above every old one).
 
+With fluent_sqflite accounts (`FluentGroup.account`) use the same id for `FluentSecrets.account(id)`: once
+`FluentSecrets.open()` ran in the app, deleting the account's data (`FluentDb.signOut()` with data, `removeAccount`, the
+end of a retired account's drain, `moveAccount` from it) calls `remove()` for it. A retired account keeps its token
+until its unsent changes are sent, so its routes and a background task can still use it. `FluentSecrets.main` is the
+account `main`: do not use `main` as a user id.
+
 ## In the background task
 
 ```dart
@@ -198,7 +204,8 @@ or `FluentArgumentException` (over `maxValueBytes`).
 from inside a callback of another secrets call (a `fetch` of `refresh`, a `read` of `importOnce`) they would wait for
 themselves, so there they do nothing and report `ignoredCall`; call them after that call returned.
 
-`FluentDb.close()`, `restart` and `deleteDatabases` never touch secrets.
+`FluentDb.close()` and `restart` never touch secrets. Deleting a FluentDb account (also by `deleteDatabases()` without
+`dbKey`) removes `FluentSecrets.account(id)`; `FluentSecrets.main` and the store itself stay.
 
 Your own key store (flutter_secure_storage, a server, MDM) instead of the platform's:
 

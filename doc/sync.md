@@ -284,6 +284,9 @@ closes the databases. The package `fluent_sqflite_background` registers it with 
   starts no telemetry, hints, tuner or read pool, and deletes nothing (no start-up clean-up, trash or archive purge,
   no timers); deletions the server sends are kept and applied by the app on its next start. An app started again
   after being killed takes its old run's claim at once.
+* **Accounts.** With `accountRoutes` a worker syncs the shared routes, then every known account one after another
+  within the budget (the last active one, then signed-out ones still sending, then the others), opening and closing
+  each; it deletes none of them (the app does, after the drain). See [Accounts](accounts.md#background-worker).
 * **`fluent_sqflite_background`** (a separate package) schedules it with `workmanager`: its `handleTasks(syncSetup,
   budget: ...)` runs in the callback dispatcher, with a budget per platform (see its README).
 * **Reports.** Every run that did something is stored (`FluentSyncRunReport`: sent, failed, dead, pulled, errors);
@@ -303,6 +306,10 @@ closes the databases. The package `fluent_sqflite_background` registers it with 
 * **`onError: (FluentSyncError e) => ...`** — every failed call with the **original** error and stack (not redacted:
   for Crashlytics / Sentry), the route, the runner (app / worker) and the entries of the call; refusals too. Each
   entry also keeps its last error (`sync.entries()`), and the log gets one `syncFailed` warning per run and route.
+* **`account`** — `FluentOutboxEntry`, `FluentSyncBatch`, `FluentPullRequest` and `FluentSyncError` say which account's
+  database they come from, so a callback uses the right token: `onPush: (batch) => api.push(batch.changed,
+  token: tokenOf(batch.account))`, `onPull: (request) => api.pull(request.since, token: tokenOf(request.account))`,
+  `entry.account` in a `FluentSend`. It is `null` for a database that is not an account database. Keep it out of logs.
 * **`onSyncStarted: (runner, waiting) => ...`, `onSyncFinished: (report) => ...`** — a run with work starts / ends
   (runs with nothing to do are not announced), in the app and in a worker: `report.waiting`, `sent`, `failed`,
   `dead`, `pulled`, `duration`, `runner`. In a worker this is where a silent notification can be shown.
@@ -332,6 +339,9 @@ closes the databases. The package `fluent_sqflite_background` registers it with 
   It is made only while someone listens (nothing is kept otherwise), and only in the app.
 
 ### Sign-out: `reset`
+
+With account groups ([Accounts](accounts.md)) a sign-out is `FluentDb.signOut()`: each user's sync state lives in their
+own files, and unsent changes are sent before the files go. `reset` is for an app with one shared database.
 
 `await sync.reset()` forgets everything of the sync, so the next user never sends the last one's changes: waiting,
 failed and refused entries, the changes of mirrored tables not sent yet (their rows stay and count as synced; an

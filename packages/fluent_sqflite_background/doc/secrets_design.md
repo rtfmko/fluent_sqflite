@@ -185,7 +185,7 @@ abstract final class FluentSecrets {
 
   /// Deletes the whole store: the provider's key, every account, the file (with its WAL / journal). Nothing is
   /// left on the device; the next call opens a new store (the app makes a new key, a task finds `noKey`).
-  /// For "delete my data" / uninstall-like flows. The app only. `FluentDb.deleteDatabases()` never touches secrets.
+  /// For "delete my data" / uninstall-like flows. The app only. `FluentDb.deleteDatabases()` never deletes the store.
   static Future<void> deleteStore();
 
   // The calls of FluentSecretStore for `main`: read, write, writeAll, update, delete, watch, refresh, session, signOut, ...
@@ -394,7 +394,8 @@ appear in logs, issues or exception texts (also with `showSqlArguments`).
 
 1. Names: `FluentSecrets`, `FluentSecretStore`, `FluentSecretSession`, `FluentKeyProvider`, `fluent_secrets.db`, the
    main account `main`.
-2. `FluentDb.deleteDatabases()` leaves `fluent_secrets.db` alone (secrets are not data). Secrets go with
+2. `FluentDb.deleteDatabases()` leaves `fluent_secrets.db` alone (since dev.6 it removes the values of the FluentDb
+   accounts it deletes, never `main`). Secrets go with
    `FluentSecrets.reset()` (a new empty store) or `FluentSecrets.deleteStore()` (the store, its key and its file
    gone). It lives on `FluentSecrets`, not `FluentDb`: the main package does not know the secrets package. Not
    `delete()`: that name is the main account's `delete(name)`.

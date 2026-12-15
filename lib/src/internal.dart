@@ -5,6 +5,7 @@
 // Everything the library uses itself, including what package:fluent_sqflite/fluent_sqflite.dart keeps private
 // (engine, logging, internal extensions and enums). Code inside lib/ imports this, never the public file.
 
+export 'accounts/accounts.dart';
 export 'core/core.dart';
 export 'core/fluent_sqlite_internal.dart';
 export 'core/utils/utils.dart';

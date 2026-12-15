@@ -4,6 +4,6 @@
 
 part of '../core/fluent_sqlite_internal.dart';
 
-/// The file of the telemetry database of earlier versions, deleted at start (query costs now live in each
-/// database's `__fluent_stats` table).
+/// The file of the telemetry database of earlier versions, deleted at start unless it holds the account registry,
+/// which now uses the name (`FluentAccountRegistry.fileName`); query costs live in each database's `__fluent_stats`.
 const String legacyStatsDbName = 'fluent_system.db';

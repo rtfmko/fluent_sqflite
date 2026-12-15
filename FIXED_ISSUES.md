@@ -4,6 +4,65 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## Accounts follow-ups before dev.6 (2026-12-15)
+
+Each with a test that fails without the fix (`test/accounts/account_fixes_test.dart`, the background package's
+`test/secrets/account_secrets_test.dart`):
+
+* Deleting an account `main` removed `FluentSecrets.main`; secrets of an account deleted before `FluentSecrets.open`
+  stayed for good.
+* `deleteDatabases()` kept account files, the registry and secrets.
+* Writes into a retired (draining) account went through.
+* A background worker used the default `drainFor`; what it sent was missing from `FluentDrainReport.sent`.
+* A retired account without routes waited out `drainFor`.
+* `restart` reopened every account that had been open; `accountStatus` of a closed account was 0 and counted the
+  library's own tasks as queued.
+* `runSync` from the app's isolate closed the app's databases; a background start opened read pools; restoring after
+  a memory warning gave inactive accounts the full page cache.
+* `planMigrations` skipped account files; trash calls with `account:` needed the account open and active; a watch on a
+  held provider of an account failed with `database_closed` after a reopen.
+* A group named `fluent_system` was accepted.
+
+## Account kept open over maxOpen after an idle check during its open (2026-12-15, flaky A13 scenario)
+
+**An account database being opened could be taken for an idle open account and stay open over `maxOpen`.** The
+account was listed as open (`_accountDbs`) before the engine accepted its calls. An idle check that ran in that window
+(an alarm of an earlier idle hook, a memory warning) counted its unsent changes on a database the engine had not
+attached yet (`databaseNotOpen`), reported the error and put the account off for `unsentRecheck` (1 minute). With a test
+clock that stands still it never closed: the "five accounts with maxOpen 2" scenario failed about once in 40 runs. The
+pool now leaves a database that is being opened or closed alone (`_openingDbs`, `_closingDbs`); the end of the open
+arms the next check. Test: `test/accounts/account_pool_test.dart` "an idle check during an open leaves the opening
+account alone" (fails without the fix), plus 80 repeated runs of the scenario.
+
+## Fresh sign-in of a retired account and unsafe moves (2026-12-15)
+
+**`signIn(id, fresh: true)` of a retired account failed with `accountBusy`.** The retired database is now set aside
+under a drain key and keeps sending; the account starts empty. Tests: `test/accounts/sign_out_drain_test.dart`.
+
+**`moveAccount` could leave a source half moved and usable, read it whole into memory, and failed on a UNIQUE clash.**
+Every group is checked first, the source is read in pages, an interrupted move keeps the source blocked until it is
+finished, and a UNIQUE clash on another column is settled like a conflict. Tests:
+`test/accounts/move_account_safety_test.dart`.
+
+## Background runs of other databases not reported (2026-12-14, found in A13)
+
+**`FluentAutoSync.backgroundRuns` missed worker runs stored outside the first database.** A worker stores each run in
+the first database it synced; the app read reports only from its first database. With accounts each account's runs
+live in that account's file, so the app showed only part of what the worker sent. The app now reads every database's
+runs at start and those of a database that joins later. Also from A13: a worker run made only of empty runs now
+reports why it was skipped (`appActive`) instead of `null`. Tests: `test/accounts/account_worker_test.dart` "worker
+reports in the app", `test/accounts/account_scenarios_test.dart` "app and worker at once".
+
+## Read connection left open on a close (2026-12-14, found in A6)
+
+**A read connection could stay open after its pool was closed, so the database file could not be deleted (Windows,
+account deletion).** When a pool closed while one of its connections was lent to a read, the free connections were
+closed one by one with `await`, and only after each the lent one was marked to close when its read ends. A read that
+ended during such an `await` gave its connection back to a pool that no longer existed: nobody closed it. The engine
+now marks lent connections before the first `await` (`detachReaders`, `detachDatabase`, `shutdown`), and a database
+close waits for the closes of such connections. Test: `test/accounts/account_pool_test.dart` "a read that holds a
+reader while its pool closes".
+
 ## iOS simulator run, library bugs (2026-12-09)
 
 From `doc/ios_simulator_report.md` (iOS 27.2, SQLite 3.54.0 with `DQS=3`). Each fix has a test that fails without it.

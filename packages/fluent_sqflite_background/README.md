@@ -67,6 +67,9 @@ within the budget; closes. While the app syncs in the foreground it holds a clai
 (`skipped: appActive`); the app coming back asks a running task to hand over. Deletions the server sends are applied
 by the app. The app reads what the background did: `sync.backgroundRuns()` (once per report).
 
+With fluent_sqflite accounts (`accountRoutes`) a run syncs the shared routes, then every known account one after
+another within the budget: the last active one, then signed-out ones still sending, then the others.
+
 A run the system stops anyway (out of time, app killed) loses nothing: the app or the next run sends what is left, with
 the same idempotency keys (delivery is at least once: let the server drop repeats by `entry.key`).
 
@@ -92,6 +95,8 @@ return FluentSendResult.fromStatus(response.statusCode);
 
 await FluentSecrets.account(user.id).signOut();                    // a running refresh never writes back
 ```
+
+With fluent_sqflite accounts, deleting an account's data also removes its secrets (same id).
 
 A task opens the store when it first reads a secret (one key-store call per run) and never makes a key. Sign-out,
 lost keys (a reinstall), a locked phone, damaged files: see the guide.

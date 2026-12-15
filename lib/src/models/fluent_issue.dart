@@ -256,6 +256,15 @@ enum FluentIssueKind {
   /// `clearTable` emptied a synced table that still had local changes the server never received.
   unsentChangesDiscarded(FluentIssueType.warning, repeats: true),
 
+  /// More accounts are open than `FluentAccountsConfig.maxOpen` (or the library's connection budget) allows, and none of
+  /// the others is idle (calls, unsent changes or watches on them): the next one to become idle is closed.
+  accountsOverLimit(FluentIssueType.warning),
+
+  /// A `FluentDb.moveAccount` call made with `onConflict` rules was interrupted after part of the data moved: the moved
+  /// account stays blocked (calls fail with `accountBusy`) until the app calls `moveAccount` with the same accounts and
+  /// rules again (a move without rules is finished at the start by itself).
+  moveUnfinished(FluentIssueType.warning, repeats: true),
+
   /// A stored value could not be read as the model expects; the field got a fallback.
   mappingValue(FluentIssueType.warning),
 

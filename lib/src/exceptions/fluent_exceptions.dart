@@ -111,6 +111,23 @@ enum FluentErrorCode {
   /// store, a failing key provider). Transient: nothing was lost, a later call tries again.
   secretsUnavailable,
 
+  /// A call to a table of an account group (`FluentGroup.account`) found no account to run in: nobody is signed in and
+  /// the call passed no `account:`.
+  noActiveAccount,
+
+  /// A call names an account id that the library does not know (never signed in, or removed).
+  unknownAccount,
+
+  /// The account cannot do this now: its files are being deleted (a sign-out or removal in progress).
+  accountBusy,
+
+  /// The account a watch was pinned to (`account:`) was deleted (signed out with its data, removed or moved into
+  /// another account): the watch ends with this error.
+  accountRemoved,
+
+  /// A write into a signed-out account that still sends its changes (retired): it takes reads only.
+  accountClosed,
+
   /// An unexpected internal failure.
   engineError,
 }

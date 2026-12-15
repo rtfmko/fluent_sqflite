@@ -16,12 +16,18 @@ extension FluentAggregates<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final num revenue = await orders.sum('total', where: FluentFilter.eq('status', OrderStatus.paid));
   /// ```
-  Future<num> sum(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      (await _single(FluentAggregate.sum(column), where, includeExpired, policy) as num?) ?? 0;
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<num> sum(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).sum(column, where: where, includeExpired: includeExpired, policy: policy));
+    return (await _single(FluentAggregate.sum(column), where, includeExpired, policy) as num?) ?? 0;
+  }
 
   /// Average of the numeric (`int` / `double`) [column] over the rows matching [where]; `null` when no row matches.
-  Future<double?> avg(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      (await _single(FluentAggregate.avg(column), where, includeExpired, policy) as num?)?.toDouble();
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<double?> avg(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).avg(column, where: where, includeExpired: includeExpired, policy: policy));
+    return (await _single(FluentAggregate.avg(column), where, includeExpired, policy) as num?)?.toDouble();
+  }
 
   /// Smallest value of [column] as its Dart value ([V]: `DateTime`, `int`, an enum, ...); `null` when no row matches.
   /// A value that is not a [V] fails with a [FluentArgumentException].
@@ -29,16 +35,25 @@ extension FluentAggregates<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// final DateTime? first = await orders.min<DateTime>('created_at');
   /// ```
-  Future<V?> min<V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _typed<V>(column, 'min', await _single(FluentAggregate.min(column), where, includeExpired, policy));
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<V?> min<V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).min<V>(column, where: where, includeExpired: includeExpired, policy: policy));
+    return _typed<V>(column, 'min', await _single(FluentAggregate.min(column), where, includeExpired, policy));
+  }
 
   /// Largest value of [column] as its Dart value ([V], see [min]); `null` when no row matches.
-  Future<V?> max<V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _typed<V>(column, 'max', await _single(FluentAggregate.max(column), where, includeExpired, policy));
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<V?> max<V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).max<V>(column, where: where, includeExpired: includeExpired, policy: policy));
+    return _typed<V>(column, 'max', await _single(FluentAggregate.max(column), where, includeExpired, policy));
+  }
 
   /// Number of distinct non-null values of [column] in the rows matching [where].
-  Future<int> countDistinct(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      (await _single(FluentAggregate.countDistinct(column), where, includeExpired, policy) as int?) ?? 0;
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> countDistinct(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).countDistinct(column, where: where, includeExpired: includeExpired, policy: policy));
+    return (await _single(FluentAggregate.countDistinct(column), where, includeExpired, policy) as int?) ?? 0;
+  }
 
   /// A grouped report: one map per group of [groupBy] values (one map for all rows without [groupBy]) holding the
   /// group columns and the [values] under their names.
@@ -60,6 +75,7 @@ extension FluentAggregates<T extends FluentStorable> on FluentProvider<T> {
   ///   orderBy: 'revenue DESC',
   /// );
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<Map<String, dynamic>>> aggregate({
     required Map<String, FluentAggregate> values,
     List<String> groupBy = const [],
@@ -69,7 +85,9 @@ extension FluentAggregates<T extends FluentStorable> on FluentProvider<T> {
     int? limit,
     bool includeExpired = false,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).aggregate(values: values, groupBy: groupBy, where: where, having: having, orderBy: orderBy, limit: limit, includeExpired: includeExpired, policy: policy));
     final Object? invalid = _pagingError('aggregate', limit, null);
     if (invalid != null) throw invalid;
     if (values.isEmpty) {

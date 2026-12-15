@@ -113,6 +113,7 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
   /// await user.save();
   /// await user.save(strategy: FluentSaveStrategy.patch, tag: 'profile-edit');
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<FluentSaveResult> save({
     FluentSaveStrategy strategy = FluentSaveStrategy.upsert,
     List<String>? conflictOn,
@@ -120,24 +121,30 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
-  }) => FluentDb.save<T>(this, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy, dbKey: dbKey);
+    String? account,
+  }) => FluentDb.save<T>(this, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy, dbKey: dbKey, account: account);
 
   /// Updates the stored row of this model, never inserts (see [FluentWrite.updateAll]); returns 1 or 0.
   ///
   /// ```dart
   /// await article.update(withRelations: true, syncMode: FluentRelationSyncMode.replace);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<int> update({
     bool withRelations = false,
     FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal,
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
-  }) => FluentDb.update<T>(this, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy, dbKey: dbKey);
+    String? account,
+  }) => FluentDb.update<T>(this, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy, dbKey: dbKey, account: account);
 
   /// Whether this model's row is stored and visible (not in the trash; not expired unless [includeExpired]).
-  Future<bool> exists({bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey}) =>
-      Future.sync(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey).exists(primaryKeyValue, includeExpired: includeExpired, policy: policy));
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<bool> exists({bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) {
+    if (account != null) return FluentDb.exists<T>(primaryKeyValue, includeExpired: includeExpired, policy: policy, dbKey: dbKey, account: account);
+    return Future.sync(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey).exists(primaryKeyValue, includeExpired: includeExpired, policy: policy));
+  }
 
   /// Deletes this model (see [FluentRemove.delete]): to the trash for [FluentSoftDeletable] models (then `deletedAt`
   /// holds the stored stamp), for good otherwise. Returns 1 or 0.
@@ -146,13 +153,17 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
   /// await note.delete();
   /// await note.restore();
   /// ```
-  Future<int> delete({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey}) =>
-      FluentDb.delete<T>(this, tag: tag, policy: policy, dbKey: dbKey);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> delete({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
+      FluentDb.delete<T>(this, tag: tag, policy: policy, dbKey: dbKey, account: account);
 
   /// A fresh copy of this model from the database, or `null` when it is gone (or in the trash, or expired);
   /// [relations] says which relations load.
-  Future<T?> refresh({FluentLoad relations = FluentLoad.eager, int maxDepth = 1, FluentDbKey? dbKey}) =>
-      Future.sync(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey).findById(primaryKeyValue, relations: relations, maxDepth: maxDepth));
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T?> refresh({FluentLoad relations = FluentLoad.eager, int maxDepth = 1, FluentDbKey? dbKey, String? account}) {
+    if (account != null) return FluentDb.findById<T>(primaryKeyValue, relations: relations, maxDepth: maxDepth, dbKey: dbKey, account: account);
+    return Future.sync(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey).findById(primaryKeyValue, relations: relations, maxDepth: maxDepth));
+  }
 
   /// The models [P] whose relation points to this model (see [FluentDb.findParents]): the article of a comment, the
   /// articles of a tag. [via] names the relation when [P] has several to this model.
@@ -160,6 +171,7 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
   /// ```dart
   /// final Article? article = (await comment.findParents<Article>()).firstOrNull;
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<P>> findParents<P extends FluentRelations>({
     String? via,
     FluentFilter? where,
@@ -169,20 +181,23 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     FluentDbKey? dbKey,
-  }) => FluentDb.findParents<P>(this, via: via, where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, dbKey: dbKey);
+    String? account,
+  }) => FluentDb.findParents<P>(this, via: via, where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, dbKey: dbKey, account: account);
 }
 
 /// Calls on a model with [FluentSoftDeletable]: `await note.restore()`, `await note.deleteForever()`.
 extension FluentTrashRecords<T extends FluentSoftDeletable> on T {
   /// Brings this model back from the trash and clears `deletedAt` (see [FluentTrash.restore]); returns 1 or 0.
-  Future<int> restore({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey}) => _trash(dbKey).restore(this, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> restore({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) => _trash(dbKey).restore(this, tag: tag, policy: policy, account: account);
 
   /// Removes this model permanently, live or trashed (see [FluentTrash.deleteForever]); returns 1 or 0.
-  Future<int> deleteForever({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey}) =>
-      _trash(dbKey).deleteForever(this, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> deleteForever({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
+      _trash(dbKey).deleteForever(this, tag: tag, policy: policy, account: account);
 
   /// The trash of this model's table, found like `delete` finds it (by the runtime type first).
-  FluentTrash<T> _trash(FluentDbKey? dbKey) => fluentLazyTrash<T>(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey));
+  FluentTrash<T> _trash(FluentDbKey? dbKey) => FluentDbInternals.lazyTrash<T>(dbKey: dbKey, item: this);
 }
 
 /// Calls on a model with [FluentRelations]: load its relations later, query or count them, add and remove links.
@@ -195,9 +210,11 @@ extension FluentTrashRecords<T extends FluentSoftDeletable> on T {
 extension FluentRelationRecords<T extends FluentRelations> on T {
   /// A copy of this model with its relations loaded (see [FluentDb.loadRelations]); [names]: only these besides the
   /// eager ones, empty: all of them.
-  Future<T> loadRelations({List<String> names = const [], int maxDepth = 1, FluentDbKey? dbKey}) => FluentDb.loadRelations<T>(this, names: names, maxDepth: maxDepth, dbKey: dbKey);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T> loadRelations({List<String> names = const [], int maxDepth = 1, FluentDbKey? dbKey, String? account}) => FluentDb.loadRelations<T>(this, names: names, maxDepth: maxDepth, dbKey: dbKey, account: account);
 
   /// The models of relation [name], queried with a filter, order and paging (see [FluentDb.findRelated]).
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<R>> findRelated<R extends FluentStorable>(
     String name, {
     FluentFilter? where,
@@ -207,17 +224,21 @@ extension FluentRelationRecords<T extends FluentRelations> on T {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     FluentDbKey? dbKey,
-  }) => FluentDb.findRelated<T, R>(this, name, where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, dbKey: dbKey);
+    String? account,
+  }) => FluentDb.findRelated<T, R>(this, name, where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, dbKey: dbKey, account: account);
 
   /// Number of models of relation [name], without loading them (see [FluentDb.countRelated]).
-  Future<int> countRelated(String name, {FluentDbKey? dbKey}) => FluentDb.countRelated<T>(this, name, dbKey: dbKey);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> countRelated(String name, {FluentDbKey? dbKey, String? account}) => FluentDb.countRelated<T>(this, name, dbKey: dbKey, account: account);
 
   /// Adds [related] to relation [name] (see [FluentDb.attach]).
-  Future<void> attach(String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable related)? link, FluentDbKey? dbKey}) =>
-      FluentDb.attach<T>(this, name, related, link: link, dbKey: dbKey);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<void> attach(String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable related)? link, FluentDbKey? dbKey, String? account}) =>
+      FluentDb.attach<T>(this, name, related, link: link, dbKey: dbKey, account: account);
 
   /// Removes [related] from relation [name] (see [FluentDb.detach]).
-  Future<void> detach(String name, List<FluentStorable> related, {FluentDbKey? dbKey}) => FluentDb.detach<T>(this, name, related, dbKey: dbKey);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<void> detach(String name, List<FluentStorable> related, {FluentDbKey? dbKey, String? account}) => FluentDb.detach<T>(this, name, related, dbKey: dbKey, account: account);
 }
 
 /// Calls on collections of models: `await users.saveAll()`.
@@ -227,6 +248,7 @@ extension FluentStorableCollectionX<T extends FluentStorable> on Iterable<T> {
   /// ```dart
   /// final FluentSaveResult r = await fromServer.saveAll(conflictOn: ['server_id']);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<FluentSaveResult> saveAll({
     FluentSaveStrategy strategy = FluentSaveStrategy.upsert,
     List<String>? conflictOn,
@@ -234,18 +256,22 @@ extension FluentStorableCollectionX<T extends FluentStorable> on Iterable<T> {
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
-  }) => FluentDb.saveAll<T>(this, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy, dbKey: dbKey);
+    String? account,
+  }) => FluentDb.saveAll<T>(this, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy, dbKey: dbKey, account: account);
 
   /// Updates the stored rows of the models, never inserts (see [FluentWrite.updateAll]); returns the number updated.
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<int> updateAll({
     bool withRelations = false,
     FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal,
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
-  }) => FluentDb.updateAll<T>(this, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy, dbKey: dbKey);
+    String? account,
+  }) => FluentDb.updateAll<T>(this, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy, dbKey: dbKey, account: account);
 
   /// Deletes the models (see [FluentRemove.delete]); returns the number of deleted rows.
-  Future<int> deleteAll({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey}) =>
-      FluentDb.deleteAll<T>(this, tag: tag, policy: policy, dbKey: dbKey);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> deleteAll({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
+      FluentDb.deleteAll<T>(this, tag: tag, policy: policy, dbKey: dbKey, account: account);
 }

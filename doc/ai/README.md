@@ -20,6 +20,7 @@ The skills are copied into the project's `.agents/skills/` and picked up automat
 | [fluent-sqflite-relations](../../skills/fluent-sqflite-relations/SKILL.md) | relations (also `through`, `oneOf`, found in `buildJson`), loading, saving graphs |
 | [fluent-sqflite-schema](../../skills/fluent-sqflite-schema/SKILL.md) | schema changes between app versions, migration steps, migration plans |
 | [fluent-sqflite-sync](../../skills/fluent-sqflite-sync/SKILL.md) | `watchRemote`, push / pull sync |
+| [fluent-sqflite-accounts](../../skills/fluent-sqflite-accounts/SKILL.md) | several users: account groups, sign-in / switch / sign-out, per-account sync and status |
 | [fluent-sqflite-testing](../../skills/fluent-sqflite-testing/SKILL.md) | tests: `FluentTestDb`, moving time, waiting for streams |
 | [fluent-sqflite-troubleshooting](../../skills/fluent-sqflite-troubleshooting/SKILL.md) | errors, warnings, hints, performance |
 | [fluent-sqflite-upgrade](../../skills/fluent-sqflite-upgrade/SKILL.md) | code that broke after an update |

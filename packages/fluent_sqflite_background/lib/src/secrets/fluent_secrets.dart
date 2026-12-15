@@ -10,7 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 
 // ignore: implementation_imports
-import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClock, FluentClockTimer, FluentException, FluentIssueKind, FluentLog, FluentQueryException;
+import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClock, FluentDbInternals, FluentClockTimer, FluentException, FluentIssueKind, FluentLifecycleHooks, FluentLog, FluentQueryException;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:sqflite/sqflite.dart';
@@ -72,8 +72,8 @@ final class FluentSecretEntry {
 ///
 /// Open it in `main` ([open]: the app makes the key on the first start); a background task opens it itself through
 /// `FluentBackgroundSync.handleTasks` and never makes a key. Every value belongs to an account ([account]; the static
-/// calls use [main]). The store lives apart from the app's databases: `FluentDb.close` / `deleteDatabases` never touch
-/// it; [reset] and [deleteStore] do.
+/// calls use [main]). The store lives apart from the app's databases: `FluentDb.close` / `restart` never touch it;
+/// deleting a FluentDb account removes its values (never [main]); [reset] and [deleteStore] clear the whole store.
 ///
 /// ```dart
 /// await FluentSecrets.open();
@@ -124,19 +124,48 @@ abstract final class FluentSecrets {
     _config = config;
     _directory = directory;
     _opened = true;
+    if (!_background) _linkAccounts();
     if (reopen) {
       await close();
     } else if (timer) {
       _stopWatchTimer();
       _startWatchTimer();
     }
-    return _use((SecretStoreCore c) async {
+    final FluentSecretsState state = await _use((SecretStoreCore c) async {
       if (!c.app && !_background) {
         c.app = true; // opened before by a call: now it may make the key
         await c.check();
       }
       return c.state;
     });
+    // Accounts FluentDb deleted before the store was open (e.g. a drain that ran out at start) lose their secrets now.
+    if (!_background) await FluentDbInternals.runPendingAccountRemovals();
+    return state;
+  }
+
+  /// Whether [_accountDeleted] is hooked into `FluentDb`'s account deletions.
+  static bool _linked = false;
+
+  /// From [open] in the app: when `FluentDb` deletes an account (signed out with its data, removed, drained, moved
+  /// into another), the secrets of the same id ([account]) are removed too ([FluentSecretStore.remove]).
+  static void _linkAccounts() {
+    if (_linked) return;
+    _linked = true;
+    FluentLifecycleHooks.accountDeleted.add(_accountDeleted);
+  }
+
+  static Future<void> _accountDeleted(String id) async {
+    // `main` is the app-wide store ([FluentSecrets.main]); an account of that id must not take it along.
+    if (id == 'main') {
+      FluentLog.issue(
+        FluentIssueKind.ignoredCall,
+        'The FluentDb account "main" was deleted; its secrets were kept, since "main" is the app-wide store (FluentSecrets.main).',
+        tag: 'FluentSecrets',
+        hint: 'Use another account id for a user. To remove the app-wide secrets yourself: FluentSecrets.main.remove().',
+      );
+      return;
+    }
+    await account(id).remove();
   }
 
   static bool _sameProvider(FluentKeyProvider? a, FluentKeyProvider? b) =>
@@ -161,6 +190,11 @@ abstract final class FluentSecrets {
   }
 
   /// The store of the account [id] (any string: a user id, an email hash, ...). Made on its first write.
+  ///
+  /// Use the `FluentDb` account id for a signed-in user's tokens: once [open] ran in the app, deleting that account
+  /// (`FluentDb.signOut()` with its data, `removeAccount`, the end of a drain, `moveAccount` from it) removes its
+  /// secrets too. A signed-out account that still sends its changes keeps them until its drain ends, so its routes (and
+  /// a background task) can still read its token.
   static FluentSecretStore account(String id) => FluentSecretStore._(id);
 
   /// The account the static calls use: `account('main')`.
@@ -207,7 +241,7 @@ abstract final class FluentSecrets {
 
   /// Deletes the whole store: every account, the file (with its WAL and journal) and the provider's key. The next
   /// call opens a new store (the app makes a new key). For "delete my data" flows. `FluentDb.deleteDatabases()` never
-  /// touches secrets. The app only: in a background task it does nothing (a warning).
+  /// deletes the store (only the values of the accounts it deletes). The app only: in a background task it does nothing (a warning).
   static Future<void> deleteStore() async {
     if (_ignoredInBackground('deleteStore') || _ignoredInCall('deleteStore')) return;
     try {
@@ -599,6 +633,8 @@ Future<void> secretsResetForTests() async {
   FluentSecrets._watchers = 0;
   FluentSecrets._appPaused = false;
   FluentSecrets._busy = null;
+  FluentLifecycleHooks.accountDeleted.remove(FluentSecrets._accountDeleted);
+  FluentSecrets._linked = false;
   _backgroundRuns = 0;
   _restoreApp = null;
 }

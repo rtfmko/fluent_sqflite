@@ -1,6 +1,6 @@
 name: fluent_sqflite
 description: "A powerful, developer-friendly DAO-based database engine for Flutter. Features automated schema synchronization, smart migrations, and built-in relation management for sqflite."
-version: 2.0.0-dev.5.2
+version: 2.0.0-dev.6
 homepage: https://github.com/rtfmko/fluent_sqflite
 
 environment:
@@ -22,3 +22,5 @@ dev_dependencies:
   # The test helpers the library's own tests use (the same ones apps use).
   fluent_sqflite_test:
     path: packages/fluent_sqflite_test
+  # The API snapshot and mirror parity tests read the public surface of lib/ (test/helpers/api_surface.dart).
+  analyzer: ^14.7.0

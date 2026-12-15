@@ -131,13 +131,14 @@ void main() {
   });
 
   group('DB-3 the legacy telemetry clean-up', () {
-    test('keeps the file of a group named fluent_system (and its data)', () async {
-      final DynamicProvider p = items('sys_items');
-      await FluentDb.init([FluentGroup(dbKey: FluentDbKey('fluent_system'), providerList: [p])]);
-      await p.save(p.row({'t': 'kept'}));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(File(await fileOf('fluent_system')).existsSync(), isTrue);
-      expect(await p.count(), 1);
+    test('a group cannot be named fluent_system (the library\'s own file)', () async {
+      for (final String name in ['fluent_system', 'Fluent_System']) {
+        await expectLater(
+          FluentDb.init([FluentGroup(dbKey: FluentDbKey(name), providerList: [items('sys_items')])]),
+          throwsA(isA<FluentConfigException>().having((e) => e.code, 'code', FluentErrorCode.invalidDatabaseName).having((e) => e.hint, 'hint', isNotNull)),
+        );
+        expect(FluentDb.isOpen(), isFalse);
+      }
     });
 
     test('still deletes the legacy file when no group uses it', () async {

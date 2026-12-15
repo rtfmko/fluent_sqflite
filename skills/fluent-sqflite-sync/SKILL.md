@@ -161,6 +161,8 @@ isolates, `null` after a sign-out). Own HTTP client: `return FluentSendResult.fr
 (2xx sent, 408/429/5xx retry, 401/403 pause the route, other 4xx rejected). `FluentSend.ok(fn)` / `okBatch(fn, max:)` for a server that answers "200";
 throw `FluentSyncException(statusCode:)` for HTTP errors. `FluentPushResult.accepted()` / `accepted(updated: echo)`.
 `onError: (FluentSyncError e) => crashlytics.recordError(e.error, e.stackTrace)` (original error, entries, runner);
+`account` on `FluentOutboxEntry` / `FluentSyncBatch` / `FluentPullRequest` / `FluentSyncError`: the account whose
+database it is (`null`: not an account database) — pick the token by it, never log it.
 `onSyncStarted(runner, waiting)` / `onSyncFinished(report)` (sent, failed, dead, pulled, duration); `logEntries: true`.
 App at once + background every 30 min: `window: FluentWindow.immediate` on the routes and
 `FluentBackgroundSync.schedule(every: Duration(minutes: 30))`.

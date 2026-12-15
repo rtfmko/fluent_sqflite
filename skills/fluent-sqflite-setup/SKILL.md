@@ -141,7 +141,7 @@ try {
 ```dart
 FluentDb.isOpen();                              // init completed (or isOpen(dbKey: ...))
 await FluentDb.restart(update: (groups) => [...groups, FluentGroup(dbKey: extra, providerList: [notes])]);
-await FluentDb.deleteDatabases(dbKey: AppDb.main); // sign-out: delete the file, reopen empty (reopen: false keeps it closed)
+await FluentDb.deleteDatabases(dbKey: AppDb.main); // delete this file, reopen empty (reopen: false keeps it closed)
 await FluentDb.close();                         // running calls finish; queued ones of a paused queue (or still
                                                 // queued after drainTimeout) fail; later calls fail with engineClosed
 await FluentDb.clearExpired<Session>();          // delete rows past timeToLive now (reads hide them anyway; done at start)

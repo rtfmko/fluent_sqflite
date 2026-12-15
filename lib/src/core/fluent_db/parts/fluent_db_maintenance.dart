@@ -128,17 +128,21 @@ extension _FluentDbMaintenance on FluentDb {
       FluentDb._lastConfig?.any((g) => g.dbKey.dbName == dbName && g.readOnly && !g.inMemory) ?? false;
 
   /// Deletes the trashed rows past their retention in every [FluentSoftDeletable] table (after `init` and on the
-  /// `trashPurgeInterval` timer). Databases the tuner keeps busy are skipped; a failing table does not stop the others.
-  Future<void> _purgeSoftDeletedGlobal() async {
+  /// `trashPurgeInterval` timer), or only in those of database [only] (after it was opened at run time). Databases the
+  /// tuner keeps busy are skipped; a failing table does not stop the others.
+  Future<void> _purgeSoftDeletedGlobal({String? only}) async {
     FluentLog.debug('Starting global soft-delete purge procedure', tag: 'FluentDb:purge');
 
     // A copy: close / init may change the registry while a purge waits.
     for (final MapEntry<String, _FluentProviderIndex> group in List.of(_groupedRegistry.entries)) {
-      if (group.value.all.isEmpty || _isReadOnly(group.key) || FluentTuner().defersMaintenance(group.key)) continue;
+      if ((only != null && group.key != only) || group.value.all.isEmpty || _isReadOnly(group.key) || FluentTuner().defersMaintenance(group.key)) continue;
+      if (_retiredAccounts.containsKey(FluentOutboxCore.accountsByDb[group.key])) continue; // deleted once drained
       for (final FluentProvider provider in group.value.all) {
         try {
           await provider.purgeTrash(); // nothing (no call queued) for tables without soft delete
         } catch (e, s) {
+          // The database was closed meanwhile (at run time): its trash is purged after it opens again.
+          if (e is FluentException && e.code == FluentErrorCode.databaseNotOpen) break;
           // Already logged by the failed call, unless it failed before running; the rows stay for the next run.
           FluentLog.report(e, stackTrace: s, tag: 'FluentDb:purge');
         }

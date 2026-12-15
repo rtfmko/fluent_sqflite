@@ -96,6 +96,8 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `serverKeyIgnored` | warning | — | once per run | `FluentTableConfig.serverKey` names unknown columns; the primary key is used. |
 | `tombstoneWithoutKey` | warning | — | every time | A permanently deleted row has no server key yet, so the server cannot be told about the deletion. |
 | `unsentChangesDiscarded` | warning | — | every time | `clearTable` emptied a synced table that still had local changes the server never received (run `syncWithServer` first). |
+| `accountsOverLimit` | warning | — | once per run | More accounts are open than `FluentAccountsConfig.maxOpen` (or the library's connection budget) allows and none of the others is idle; the next one to become idle is closed. Cancel watches of accounts you no longer show, or raise `maxOpen`. |
+| `moveUnfinished` | warning | — | every time | A `moveAccount` call with `onConflict` rules was interrupted after part of the data moved. The moved account stays blocked (`accountBusy`) until the app calls `moveAccount` with the same accounts and rules again; a move without rules is finished at the next start by itself. |
 | `initFailed` | warning | — | every time | A database could not be opened. |
 | `syncFailed` | warning | — | every time | A synchronization failed. |
 | `apiFailed` | warning | — | every time | `fetch` of `watchRemote` failed. |

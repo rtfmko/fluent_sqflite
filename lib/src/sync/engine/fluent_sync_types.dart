@@ -8,6 +8,7 @@
 import 'dart:async';
 import 'dart:io' show HttpDate, Socket;
 
+import '../../accounts/fluent_account.dart';
 import '../../core/core.dart';
 import '../../core/fluent_sqlite_internal.dart';
 import '../../exceptions/exceptions.dart';
@@ -309,6 +310,8 @@ class FluentSyncSetup {
   FluentSyncSetup({
     required this.groups,
     required this.routes,
+    this.accountRoutes,
+    this.onDrained,
     this.config,
     this.reachability,
     this.ready,
@@ -332,8 +335,34 @@ class FluentSyncSetup {
   /// The databases to open (`FluentDb.init`); every route's model must have a provider in them.
   final List<FluentGroup> groups;
 
-  /// What to send and fetch, in this order (parents before children: the server checks its references).
+  /// What to send and fetch, in this order (parents before children: the server checks its references). Routes of the
+  /// shared zone: models of an account group (`FluentGroup.account`) belong in [accountRoutes].
   final List<FluentRoute> routes;
+
+  /// The routes of one account, for every account whose database is open (signed in, or used with `account:`): the
+  /// models of account groups, each sent and fetched in that account's own database. Called when the account's
+  /// database opens (`account.meta` tells roles apart); `null` or an empty list: that account is not synced. Route
+  /// names are unique within one account's list. Accounts join and leave sync by themselves when their databases open
+  /// and close; the active account's routes run first.
+  ///
+  /// ```dart
+  /// accountRoutes: (account) => switch (account.meta['role']) {
+  ///   'admin' => [ordersRoute, cartRoute, analyticsRoute],
+  ///   'guest' => [analyticsRoute],
+  ///   _ => [ordersRoute, cartRoute],
+  /// },
+  /// ```
+  final List<FluentRoute>? Function(FluentAccount account)? accountRoutes;
+
+  /// An account signed out with unsent changes (`FluentDb.signOut()`) has sent them all ([FluentDrainReport.expired]
+  /// `false`), or its drain ran out (`FluentAccountsConfig.drainFor`, `true`): its data is deleted right after this
+  /// returns, e.g. to revoke the old token on the server. Called in the app only. An exception thrown here is reported
+  /// and ignored.
+  ///
+  /// ```dart
+  /// onDrained: (account, report) async => api.revokeToken(await tokenOf(account.id)),
+  /// ```
+  final FutureOr<void> Function(FluentAccount account, FluentDrainReport report)? onDrained;
 
   /// Global settings for `FluentDb.init`; a worker turns maintenance and the tuner off on top of them.
   final FluentConfig? config;
@@ -416,7 +445,7 @@ class FluentRunRetention {
 /// One thing to sync: a table mirrored with the server ([FluentRoute.state]) or changes sent as events
 /// ([FluentRoute.event]).
 sealed class FluentRoute {
-  FluentRoute._(this.name, this.window, this.dbKey);
+  FluentRoute._(this.name, this.window, this.dbKey, {this.afterSignOut = FluentAfterSignOut.send});
 
   /// Mirrors the table of [T] with the server: what changed locally is pushed ([onPush], the latest state of each row),
   /// what changed on the server is pulled ([onPull]) — `syncWithServer` on the triggers of the engine.
@@ -431,10 +460,12 @@ sealed class FluentRoute {
     FluentRelationSyncMode? relationSync,
     FluentWindow window = const FluentWindow(maxItems: 500, quiet: Duration(seconds: 2)),
     FluentDbKey? dbKey,
+    FluentAfterSignOut afterSignOut = FluentAfterSignOut.send,
   }) => FluentStateRoute<T>._(
     name ?? 'state:${T.toString()}',
     window,
     dbKey,
+    afterSignOut: afterSignOut,
     onPush: onPush,
     onPull: onPull,
     where: where,
@@ -460,7 +491,8 @@ sealed class FluentRoute {
     bool coalesce = false,
     int concurrency = 1,
     FluentDbKey? dbKey,
-  }) => FluentEventRoute<T>._(name, window, dbKey, when: when, send: send, after: after, maxAttempts: maxAttempts, coalesce: coalesce, concurrency: concurrency);
+    FluentAfterSignOut afterSignOut = FluentAfterSignOut.send,
+  }) => FluentEventRoute<T>._(name, window, dbKey, afterSignOut: afterSignOut, when: when, send: send, after: after, maxAttempts: maxAttempts, coalesce: coalesce, concurrency: concurrency);
 
   /// The route's name (entries, stats and reports use it); unique in a setup.
   final String name;
@@ -471,13 +503,53 @@ sealed class FluentRoute {
   /// The database of the model's provider when several have one.
   final FluentDbKey? dbKey;
 
+  /// What happens to this route's unsent changes when its account signs out with `FluentDb.signOut()` (an account
+  /// route, [FluentSyncSetup.accountRoutes]): sent first ([FluentAfterSignOut.send], the default) or dropped.
+  final FluentAfterSignOut afterSignOut;
+
   /// The provider of the route's model (by the library).
   FluentProvider<FluentStorable> resolveProvider();
+
+  /// The route's model type (by the library).
+  Type get modelType;
+
+  /// The same route on the database [dbKey]: one account's copy of an account route (by the library).
+  FluentRoute bindTo(FluentDbKey dbKey);
+}
+
+/// What a route does with the unsent changes of an account that signs out ([FluentRoute.afterSignOut]).
+enum FluentAfterSignOut {
+  /// They are sent first, push only, before the account's data is deleted (the account is retired meanwhile).
+  send,
+
+  /// They are dropped at the sign-out (e.g. analytics that no longer matter).
+  drop,
+}
+
+/// What the drain of a signed-out account did ([FluentSyncSetup.onDrained]).
+class FluentDrainReport {
+  /// A report (by the library).
+  const FluentDrainReport({this.sent = 0, this.dead = 0, this.left = 0, this.expired = false});
+
+  /// Changes sent since the sign-out, by the app and by background workers.
+  final int sent;
+
+  /// Entries the server refused for good: they are deleted with the account.
+  final int dead;
+
+  /// Changes still waiting when the drain ran out ([expired]); 0 when drained.
+  final int left;
+
+  /// The drain ran out (`FluentAccountsConfig.drainFor`) before everything was sent.
+  final bool expired;
+
+  @override
+  String toString() => 'FluentDrainReport(sent: $sent, dead: $dead, left: $left${expired ? ', expired' : ''})';
 }
 
 /// A [FluentRoute.state] (by the library).
 final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
-  FluentStateRoute._(super.name, super.window, super.dbKey, {this.onPush, this.onPull, this.where, this.batchSize, required this.conflicts, required this.remoteDeletes, this.relationSync}) : super._();
+  FluentStateRoute._(super.name, super.window, super.dbKey, {super.afterSignOut, this.onPush, this.onPull, this.where, this.batchSize, required this.conflicts, required this.remoteDeletes, this.relationSync}) : super._();
 
   /// See [FluentRoute.state].
   final Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush;
@@ -502,6 +574,24 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
 
   @override
   FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey);
+
+  @override
+  Type get modelType => T;
+
+  @override
+  FluentStateRoute<T> bindTo(FluentDbKey dbKey) => FluentStateRoute<T>._(
+    name,
+    window,
+    dbKey,
+    afterSignOut: afterSignOut,
+    onPush: onPush,
+    onPull: onPull,
+    where: where,
+    batchSize: batchSize,
+    conflicts: conflicts,
+    remoteDeletes: remoteDeletes,
+    relationSync: relationSync,
+  );
 
   /// Whether the route pushes ([onPush] given; by the library).
   bool get pushes => onPush != null;
@@ -544,7 +634,7 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
 
 /// A [FluentRoute.event] (by the library).
 final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
-  FluentEventRoute._(super.name, super.window, super.dbKey, {required this.when, required this.send, required this.after, required this.maxAttempts, required this.coalesce, this.concurrency = 1})
+  FluentEventRoute._(super.name, super.window, super.dbKey, {super.afterSignOut, required this.when, required this.send, required this.after, required this.maxAttempts, required this.coalesce, this.concurrency = 1})
     : super._();
 
   /// See [FluentRoute.event].
@@ -568,6 +658,13 @@ final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
   @override
   FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey);
 
+  @override
+  Type get modelType => T;
+
+  @override
+  FluentEventRoute<T> bindTo(FluentDbKey dbKey) =>
+      FluentEventRoute<T>._(name, window, dbKey, afterSignOut: afterSignOut, when: when, send: send, after: after, maxAttempts: maxAttempts, coalesce: coalesce, concurrency: concurrency);
+
   /// Calls [when] with untyped models (by the library).
   bool test(Object? old, Object? now) => when(old as T?, now as T?);
 
@@ -579,13 +676,16 @@ final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
 /// A failed call of a sync ([FluentSyncSetup.onError]).
 class FluentSyncError {
   /// An error (by the library).
-  const FluentSyncError({required this.route, required this.table, required this.runner, required this.error, this.stackTrace, this.entries = const []});
+  const FluentSyncError({required this.route, required this.table, required this.runner, required this.error, this.stackTrace, this.entries = const [], this.account});
 
   /// The route.
   final String route;
 
   /// Its table.
   final String table;
+
+  /// The id of the account whose database failed to sync; `null` when it is no account database.
+  final String? account;
 
   /// App or worker.
   final FluentSyncRunner runner;
@@ -691,6 +791,10 @@ enum FluentOutboxKind {
   event,
 }
 
+/// The database an entry read from the outbox lives in (ids are per database): the sync engine finds its book by it,
+/// also when two databases of one user drain at once (an earlier sign-in's and the current one).
+final Expando<String> fluentOutboxEntryDb = Expando<String>('fluentOutboxEntryDb');
+
 /// One row, deletion or event the engine sent or will send, with everything it knows about it.
 class FluentOutboxEntry<T> {
   /// An entry (by the library).
@@ -711,13 +815,14 @@ class FluentOutboxEntry<T> {
     this.sentAt,
     this.waited,
     this.lastError,
+    this.account,
   });
 
   /// An entry from its stored record (by the library).
   factory FluentOutboxEntry.fromRecord(Map<String, Object?> r, FluentProvider<FluentStorable> provider) {
     DateTime? at(String c) => r[c] == null || r[c] == 0 ? null : DateTime.fromMillisecondsSinceEpoch(r[c]! as int);
     final String kind = r['kind']! as String;
-    return FluentOutboxEntry<T>(
+    final FluentOutboxEntry<T> entry = FluentOutboxEntry<T>(
       id: r['id']! as int,
       key: (r['entry_key'] as String?) ?? '${r['tbl']}:${r['row_key']}:${r['version'] ?? r['created_at']}',
       route: r['route']! as String,
@@ -734,7 +839,10 @@ class FluentOutboxEntry<T> {
       sentAt: at('sent_at'),
       waited: r['waited_ms'] == null ? null : Duration(milliseconds: r['waited_ms']! as int),
       lastError: r['last_error'] as String?,
+      account: provider.account,
     );
+    fluentOutboxEntryDb[entry] = provider.dbName;
+    return entry;
   }
 
   /// Stored id (order of creation).
@@ -749,6 +857,10 @@ class FluentOutboxEntry<T> {
 
   /// The table.
   final String table;
+
+  /// The id of the account whose database holds the entry, e.g. to send it with that account's token; `null` when it
+  /// is no account database.
+  final String? account;
 
   /// Row, deletion or event.
   final FluentOutboxKind kind;
@@ -795,6 +907,7 @@ class FluentRouteStats {
   /// Stats (by the library).
   const FluentRouteStats({
     required this.route,
+    this.account,
     this.total = 0,
     this.pending = 0,
     this.sending = 0,
@@ -813,6 +926,9 @@ class FluentRouteStats {
 
   /// The route.
   final String route;
+
+  /// The account whose copy of the route this is ([FluentSyncSetup.accountRoutes]); `null` for a shared route.
+  final String? account;
 
   /// Entries listed (sent ones until `keepSent`).
   final int total;

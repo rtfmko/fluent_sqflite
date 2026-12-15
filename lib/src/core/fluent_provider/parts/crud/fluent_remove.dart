@@ -26,27 +26,44 @@ extension FluentRemove<T extends FluentStorable> on FluentProvider<T> {
   /// await notes.delete(note); // note.isDeleted == true
   /// await notes.trash.restore(note);
   /// ```
-  Future<int> delete(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) => deleteAll([item], tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> delete(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).delete(item, tag: tag, policy: policy));
+    return deleteAll([item], tag: tag, policy: policy);
+  }
 
   /// Deletes the rows of [items] (see [delete], also for `deletedAt`); returns the number of deleted rows.
-  Future<int> deleteAll(Iterable<T> items, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) =>
-      _removeItems(items.toList(growable: false), hard: false, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> deleteAll(Iterable<T> items, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).deleteAll(items, tag: tag, policy: policy));
+    return _removeItems(items.toList(growable: false), hard: false, tag: tag, policy: policy);
+  }
 
   /// Deletes the row with key [id] (see [delete]); returns 1 when a row was deleted, 0 otherwise.
-  Future<int> deleteById(Object? id, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      id == null ? 0 : _remove(TableHelper(arguments: [id]), hard: false, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> deleteById(Object? id, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).deleteById(id, tag: tag, policy: policy));
+    return id == null ? 0 : _remove(TableHelper(arguments: [id]), hard: false, tag: tag, policy: policy);
+  }
 
   /// Deletes the rows matching [where] (see [delete]); returns the number of deleted rows.
   ///
   /// ```dart
   /// await notes.deleteWhere(FluentFilter.eq('archived', true));
   /// ```
-  Future<int> deleteWhere(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async =>
-      _remove(_helperFor(where), hard: false, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> deleteWhere(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).deleteWhere(where, tag: tag, policy: policy));
+    return _remove(_helperFor(where), hard: false, tag: tag, policy: policy);
+  }
 
   /// Permanently removes rows whose time to live (`FluentStorable.timeToLive`) has passed; returns their number.
   /// Reads hide them anyway; this frees the space (it also runs at start). Local clean-up: no sync tombstones.
-  Future<int> clearExpired({Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) => _run<int>(FluentDbAction.clearExpired, policy: policy, tag: tag);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> clearExpired({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).clearExpired(tag: tag, policy: policy));
+    return _run<int>(FluentDbAction.clearExpired, policy: policy, tag: tag);
+  }
 
   /// Permanently removes all rows of the table (trashed ones too); returns their number.
   ///
@@ -55,7 +72,11 @@ extension FluentRemove<T extends FluentStorable> on FluentProvider<T> {
   ///
   /// Syncable tables: rows with local changes the server never received are discarded too, and a warning
   /// (`unsentChangesDiscarded`) names how many. Run `syncWithServer` first to keep those changes.
-  Future<int> clearTable({Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) => _run<int>(FluentDbAction.clearTable, policy: policy, tag: tag);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> clearTable({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).clearTable(tag: tag, policy: policy));
+    return _run<int>(FluentDbAction.clearTable, policy: policy, tag: tag);
+  }
 }
 
 /// Deleting by keys / filter, to the trash or for good (shared by [FluentRemove] and the trash view).

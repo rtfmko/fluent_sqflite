@@ -106,6 +106,30 @@ class FluentGroup {
     _validateTableNames();
   }
 
+  /// Declares tables that every signed-in account has on its own (a [FluentAccountGroup]): one database file per
+  /// account, `<name>_<short hash of the id>.db`, opened (created, migrated) the first time that account is used, not
+  /// at `init`. [providers] lists provider constructors, so each account's database gets its own instances.
+  ///
+  /// ```dart
+  /// await FluentDb.init([
+  ///   FluentGroup.account(name: 'user', providers: [OrderProvider.new, CartItemProvider.new]),
+  ///   FluentGroup(dbKey: AppDatabases.catalog, providerList: [ProductProvider()]), // shared by every account
+  /// ]);
+  /// ```
+  factory FluentGroup.account({
+    required String name,
+    required Iterable<FluentProviderFactory> providers,
+    FluentDbConfig config,
+    String? directory,
+    FluentColumnRemoval removedColumns,
+    Duration? archiveRetention,
+    int historyLimit,
+    bool resetOnSchemaError,
+    FluentRelationType autoRelationFallback,
+    bool inMemory,
+    MigrationPlanCallback? onMigrationPlan,
+  }) = FluentAccountGroup;
+
   /// Creates a copy of this [FluentGroup] with the given fields replaced (same [dbKey] and providers). An argument
   /// left out keeps the current value; the nullable [directory], [archiveRetention] and [onMigrationPlan] can be
   /// cleared by passing `null`:

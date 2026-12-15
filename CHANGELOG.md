@@ -1,5 +1,44 @@
-## Unreleased
+## 2.0.0-dev.6 (pre-release for testing)
 
+* New: accounts, several signed-in users in one app, each with its own database files (guide: `doc/accounts.md`,
+  skill: `fluent-sqflite-accounts`):
+  * `FluentGroup.account(name:, providers: [Ctor.new])` declares per-user tables once; shared groups stay as they are.
+    Files are named by a hash of the id; ids never reach logs.
+  * `FluentDb.signIn` / `switchTo` / `signOut` / `removeAccount` / `accounts()`, `FluentDb.account`,
+    `accountChanges`; `FluentAccountsConfig` (`startAccount`, `drainFor`, `maxOpen`, `closeIdleAfter`) on `init`.
+  * `account:` on every call and `FluentDb.of(id)` (`FluentAccountDb`) to work in another account without switching;
+    `watch` follows the active account (empty on sign-out), `watch(account:)` is pinned.
+  * Sign-out with unsent changes retires the account: it keeps sending (push only), then is deleted
+    (`FluentSyncSetup.onDrained`, `FluentDrainReport`); `FluentAfterSignOut.drop` per route; deletions survive a crash.
+  * `FluentDb.moveAccount` (guest → user, `FluentMoveConflicts`, `FluentMoveReport`): every account group is checked
+    before the first write, the source is read in pages, a UNIQUE clash on another column is settled like a conflict,
+    and a move interrupted between groups keeps the source blocked until the next call or start finishes it (new issue
+    `moveUnfinished` for a move with rules).
+  * `signIn(id, fresh: true)` of a signed-out account that still sends its changes starts empty; the old database
+    keeps sending on its own and is deleted when done.
+  * `FluentDb.accountStatus` / `accountStatusChanges` (`FluentAccountStatus`: queued, pending, sending, failed, sent,
+    dead, last sync) for badges per user.
+  * Sync: `FluentSyncSetup.accountRoutes`; `account` on `FluentOutboxEntry`, `FluentSyncBatch`, `FluentPullRequest` and
+    `FluentSyncError` (`null` outside account databases). `FluentDb.runSync` syncs the shared routes, then every known
+    account in turn (last active, retired, others) within the budget; a start leaves files a worker is syncing.
+  * New error codes `noActiveAccount`, `unknownAccount`, `accountBusy`, `accountRemoved`, `accountClosed`; new issue `accountsOverLimit`.
+* Accounts, before release:
+  * `deleteDatabases()` without `dbKey` also deletes every account, the registry and their secrets (not
+    `FluentSecrets.main`); `restart` reopens the shared databases, the active and the sending accounts only.
+  * A retired account is read-only (`accountClosed`); one without routes is deleted at once; a background worker uses
+    the app's `drainFor`, and what it sent is in `FluentDrainReport.sent`.
+  * `accountStatus` counts closed accounts from their files and no longer counts the library's own tasks as `queued`.
+  * `planMigrations` includes account files; `FluentDb.trash(account:)` / restore / deleteForever open a closed
+    account; a watch on a held provider of an account follows its database after a close and reopen.
+  * `runSync` in the app's isolate keeps the databases open (skipped `appActive` while auto sync runs); a start in the
+    background opens no read pools; a memory warning keeps the small cache of inactive accounts.
+  * A shared group named `fluent_system` is refused. Tests: `test/accounts/account_fixes_test.dart`.
+* Fix: an account database being opened could be taken for an idle open account by the account pool and stay open
+  over `maxOpen` for a minute (the flaky "five accounts with maxOpen 2" scenario). Test:
+  `test/accounts/account_pool_test.dart`.
+* Fix: `FluentAutoSync.backgroundRuns` read worker runs only from the first database; runs stored in other databases
+  (with accounts: every account's) are now read too, also when the database opens later. Test:
+  `test/accounts/account_worker_test.dart` "worker reports in the app".
 * Fix (iOS, Android): a column the table lost while the model still declares it (dropped outside the library, an
   older file) was read as a string by the `DQS=3` SQLite of phones, so filters on it matched nothing without an error.
   The column-name check now uses the table's real columns and fails such a call with `no such column` and a hint.

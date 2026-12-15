@@ -19,7 +19,9 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
   /// final Article full = await articles.loadRelations(bare);
   /// final Article withComments = await articles.loadRelations(bare, names: ['comments']);
   /// ```
-  Future<T> loadRelations(T model, {List<String> names = const [], int maxDepth = 1}) {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T> loadRelations(T model, {List<String> names = const [], int maxDepth = 1, String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).loadRelations(model, names: names, maxDepth: maxDepth));
     return _run<T>(FluentDbAction.relationRead, data: () async {
       final Set<String> known = {for (final FluentRelationLink l in _links) l.name};
       final List<String> unknown = names.where((n) => !known.contains(n)).toList();
@@ -62,7 +64,9 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
   /// ```dart
   /// final int comments = await articles.countRelated(article, 'comments');
   /// ```
-  Future<int> countRelated(T model, String name) {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> countRelated(T model, String name, {String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).countRelated(model, name));
     return _run<int>(FluentDbAction.relationRead, data: () async {
       final FluentRelationLink? link = _linkNamed(name, 'countRelated');
       final Object? id = model.primaryKeyValue;
@@ -118,9 +122,12 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
   /// await articles.attach(article, 'tags', [dart, flutter]);
   /// await users.attach(user, 'groups', [admins], link: (group) => Membership(role: 'admin'));
   /// ```
-  Future<void> attach(T model, String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable related)? link}) {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<void> attach(T model, String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable related)? link, String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).attach(model, name, related, link: link));
     final FluentStorable Function(FluentStorable related)? buildLink = link;
     return _run<void>(FluentDbAction.relationWrite, data: () async {
+      FluentDbInternals.refuseRetiredWrite(dbName);
       final FluentRelationLink? link = _linkNamed(name, 'attach');
       final Object? id = model.primaryKeyValue;
       if (link == null || related.isEmpty) return;
@@ -216,8 +223,11 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
   /// ```dart
   /// await articles.detach(article, 'tags', [dart]);
   /// ```
-  Future<void> detach(T model, String name, List<FluentStorable> related) {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<void> detach(T model, String name, List<FluentStorable> related, {String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).detach(model, name, related));
     return _run<void>(FluentDbAction.relationWrite, data: () async {
+      FluentDbInternals.refuseRetiredWrite(dbName);
       final FluentRelationLink? link = _linkNamed(name, 'detach');
       final Object? id = model.primaryKeyValue;
       if (link == null || id == null || related.isEmpty) return;
@@ -266,6 +276,7 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
   /// ```dart
   /// final List<Comment> liked = await articles.findRelated<Comment>(article, 'comments', where: FluentFilter.gt('likes', 10), limit: 20);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<R>> findRelated<R extends FluentStorable>(
     T model,
     String name, {
@@ -277,7 +288,9 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findRelated<R>(model, name, where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final FluentRelationLink link = _relationFor(name, 'findRelated');
     if (link.type == FluentRelationType.oneOf) {
       throw FluentLog.raise(
@@ -368,6 +381,7 @@ extension FluentParentOps<T extends FluentStorable> on FluentProvider<T> {
   /// final Article? article = (await comments.findParents<Article>(comment)).firstOrNull;
   /// final List<Article> edited = await people.findParents<Article>(ann, via: 'editor', orderBy: 'title');
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<P>> findParents<P extends FluentRelations>(
     T model, {
     String? via,
@@ -379,7 +393,9 @@ extension FluentParentOps<T extends FluentStorable> on FluentProvider<T> {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findParents<P>(model, via: via, where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final FluentProvider owner = FluentDbInternals.providerForType(P, dbName: dbName);
     // A `oneOf` reference points here when this table is one of its types (its `target` is only the first one).
     bool pointsHere(FluentRelationLink l) => l.type == FluentRelationType.oneOf ? l.targets.values.any((p) => identical(p, this)) : identical(l.target, this);

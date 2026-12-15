@@ -51,6 +51,8 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
   ///   builder: (context, s) => PostList(s.data?.items ?? const [], refreshing: s.data?.isFetching ?? true),
   /// );
   /// ```
+  /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
+  /// `accountRemoved` error when it is deleted); ignored for shared tables.
   Stream<FluentRemoteEvent<T>> watchRemote({
     Future<FluentRemoteResponse<T>> Function()? fetch,
     Future<FluentRemoteResponse<T>> Function(FluentRemoteRequest request)? fetchPage,
@@ -69,7 +71,10 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
     int maxDepth = 1,
     FluentRelationSyncMode? relationSync,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) {
+    final Stream<FluentRemoteEvent<T>>? elsewhere = otherAccountStream(account, (p) => p.watchRemote(fetch: fetch, fetchPage: fetchPage, where: where, orderBy: orderBy, limit: limit, store: store, source: source, maxAge: maxAge, retries: retries, retryDelay: retryDelay, clearCacheOn: clearCacheOn, keepWatching: keepWatching, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, relationSync: relationSync, policy: policy));
+    if (elsewhere != null) return elsewhere;
     if (fetch == null && fetchPage == null && source != FluentRemoteSource.cacheOnly) {
       return Stream<FluentRemoteEvent<T>>.error(
         FluentLog.raise(

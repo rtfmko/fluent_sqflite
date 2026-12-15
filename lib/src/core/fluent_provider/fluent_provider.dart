@@ -11,6 +11,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../../accounts/fluent_account_ids.dart';
+import '../../accounts/fluent_account_move.dart';
 import '../../exceptions/exceptions.dart';
 import '../../interfaces/interfaces.dart';
 import '../../models/models.dart';
@@ -31,6 +33,7 @@ part 'parts/crud/fluent_remove.dart';
 part 'parts/crud/fluent_trash.dart';
 part 'parts/crud/fluent_watch.dart';
 part 'parts/crud/fluent_write.dart';
+part 'parts/fluent_account_move.dart';
 part 'parts/fluent_crud_helper.dart';
 part 'parts/fluent_mapper.dart';
 part 'parts/fluent_name_check.dart';
@@ -138,6 +141,9 @@ abstract class FluentProvider<T extends FluentStorable> {
 
   /// The unique identifier for the database instance this provider belongs to.
   String? _dbName;
+
+  /// The account whose database this provider belongs to; kept after it closed, so a stream follows a reopened one.
+  String? _ownerAccount;
 
   /// The underlying SQLite [Database] connection.
   Database? _db;
@@ -448,6 +454,19 @@ abstract class FluentProvider<T extends FluentStorable> {
 
 /// Members the library itself uses (database binding, keys, task execution); not part of the public API.
 extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T> {
+  /// Set when the database of [account] claims its file.
+  set ownerAccount(String account) => _ownerAccount = account;
+
+  /// A stream of this table that belongs to an account: of [account], else of the account this provider's database
+  /// belongs to (also after that database closed and opened again, with new provider objects). [open] makes the stream
+  /// on one provider. `null` when the caller's own stream is the one (a shared table, or already inside this).
+  Stream<R>? otherAccountStream<R>(String? account, Stream<R> Function(FluentProvider<T> p) open) {
+    final String? target = account ?? (Zone.current[FluentDbInternals.followedKey] == true ? null : _ownerAccount);
+    if (target == null) return null;
+    final _TrashScope scope = _TrashScope.current; // the inner stream is made later, outside the zone of this call
+    return FluentDbInternals.accountStream(this, target, (FluentProvider<T>? other) => scope.run(() => open(other ?? this)));
+  }
+
   /// Whether reads that may return many rows are fetched through a cursor in pages (`_FluentPagedReads`); `null`
   /// (default): on Android and iOS, where sqflite sends a query result as one platform-channel message. Tests set it.
   static bool? pagedReads;
@@ -628,6 +647,9 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
   ///
   /// Used by lifecycle code (close/drop) that must not fail for half-initialized registries.
   Database? get dbOrNull => _db;
+
+  /// The name of the provider's database, or `null` before `FluentDb.init` registered it (an account group's template).
+  String? get dbNameOrNull => _dbName;
 
   /// Returns the underlying [Database] instance.
   ///

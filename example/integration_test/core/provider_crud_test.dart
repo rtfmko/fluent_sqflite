@@ -35,13 +35,14 @@ import '../../../test/provider/crud/row_flags_other_connection_test.dart' as t27
 import '../../../test/provider/crud/row_flags_test.dart' as t28;
 import '../../../test/provider/crud/soft_delete_test.dart' as t29;
 import '../../../test/provider/crud/trash_view_test.dart' as t30;
-import '../../../test/provider/crud/unknown_names_test.dart' as t31;
-import '../../../test/provider/crud/watch_depth_mutation_test.dart' as t32;
-import '../../../test/provider/crud/watch_edges_test.dart' as t33;
-import '../../../test/provider/crud/watch_mutation_test.dart' as t34;
-import '../../../test/provider/crud/write_api_test.dart' as t35;
-import '../../../test/provider/crud/write_fixes_test.dart' as t36;
-import '../../../test/provider/crud/write_rows_mutation_test.dart' as t37;
+import '../../../test/provider/crud/unknown_names_dropped_test.dart' as t31;
+import '../../../test/provider/crud/unknown_names_test.dart' as t32;
+import '../../../test/provider/crud/watch_depth_mutation_test.dart' as t33;
+import '../../../test/provider/crud/watch_edges_test.dart' as t34;
+import '../../../test/provider/crud/watch_mutation_test.dart' as t35;
+import '../../../test/provider/crud/write_api_test.dart' as t36;
+import '../../../test/provider/crud/write_fixes_test.dart' as t37;
+import '../../../test/provider/crud/write_rows_mutation_test.dart' as t38;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -76,11 +77,12 @@ void main() {
   group('provider/crud/row_flags_test.dart', t28.main);
   group('provider/crud/soft_delete_test.dart', t29.main);
   group('provider/crud/trash_view_test.dart', t30.main);
-  group('provider/crud/unknown_names_test.dart', t31.main);
-  group('provider/crud/watch_depth_mutation_test.dart', t32.main);
-  group('provider/crud/watch_edges_test.dart', t33.main);
-  group('provider/crud/watch_mutation_test.dart', t34.main);
-  group('provider/crud/write_api_test.dart', t35.main);
-  group('provider/crud/write_fixes_test.dart', t36.main);
-  group('provider/crud/write_rows_mutation_test.dart', t37.main);
+  group('provider/crud/unknown_names_dropped_test.dart', t31.main);
+  group('provider/crud/unknown_names_test.dart', t32.main);
+  group('provider/crud/watch_depth_mutation_test.dart', t33.main);
+  group('provider/crud/watch_edges_test.dart', t34.main);
+  group('provider/crud/watch_mutation_test.dart', t35.main);
+  group('provider/crud/write_api_test.dart', t36.main);
+  group('provider/crud/write_fixes_test.dart', t37.main);
+  group('provider/crud/write_rows_mutation_test.dart', t38.main);
 }

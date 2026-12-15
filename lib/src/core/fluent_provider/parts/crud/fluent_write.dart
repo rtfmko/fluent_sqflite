@@ -16,6 +16,7 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
   /// final FluentSaveResult r = await users.save(user); // user.id now holds the generated key
   /// await users.save(user, strategy: FluentSaveStrategy.patch); // null fields keep their stored values
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<FluentSaveResult> save(
     T item, {
     FluentSaveStrategy strategy = FluentSaveStrategy.upsert,
@@ -23,7 +24,11 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
     FluentRelationSyncMode? relationSync,
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
-  }) => saveAll([item], strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy);
+    String? account,
+  }) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).save(item, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy));
+    return saveAll([item], strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy);
+  }
 
   /// Saves [items] with their relations in one transaction; returns what happened to each item.
   ///
@@ -52,6 +57,7 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
   /// final FluentSaveResult r = await users.saveAll(fromServer, conflictOn: ['server_id']);
   /// print('${r.inserted} new, ${r.updated} updated, ${r.skipped} skipped');
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<FluentSaveResult> saveAll(
     Iterable<T> items, {
     FluentSaveStrategy strategy = FluentSaveStrategy.upsert,
@@ -59,7 +65,9 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
     FluentRelationSyncMode? relationSync,
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).saveAll(items, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy));
     final List<T> list = items.toList(growable: false);
     if (list.isEmpty) return FluentSaveResult.empty;
     _checkConflictOn(conflictOn);
@@ -81,8 +89,11 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
   /// user.name = 'Ann';
   /// if (await users.update(user) == 0) print('not stored (or in the trash)');
   /// ```
-  Future<int> update(T item, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) =>
-      updateAll([item], withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy);
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> update(T item, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).update(item, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy));
+    return updateAll([item], withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy);
+  }
 
   /// Updates the stored rows of [items] (strategy `updateOnly`, never inserts); items without a stored row, with
   /// their row in the trash or with an expired row (`timeToLive` passed: reads no longer see it) are skipped. Returns
@@ -94,13 +105,16 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// await articles.updateAll(edited, withRelations: true, syncMode: FluentRelationSyncMode.replace);
   /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<int> updateAll(
     Iterable<T> items, {
     bool withRelations = false,
     FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal,
     Object? tag,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    String? account,
   }) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).updateAll(items, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy));
     final List<T> list = items.toList(growable: false);
     if (list.isEmpty) return 0;
     final List<FluentRowOutcome> outcomes = await _run<List<FluentRowOutcome>>(
@@ -133,7 +147,9 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
   /// await users.updateById(42, {'last_login': DateTime.now(), 'active': true});
   /// await posts.updateById(7, {'views': FluentUpdate.increment(1)});
   /// ```
-  Future<int> updateById(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> updateById(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).updateById(id, fields, includeExpired: includeExpired, tag: tag, policy: policy));
     if (id == null || fields.isEmpty) return 0;
     return _run<int>(FluentDbAction.updateFields, helper: _helperFor(_updatable(keyFilter(id), includeExpired), dataMap: fields), policy: policy, tag: tag);
   }
@@ -144,7 +160,9 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// await orders.updateWhere(FluentFilter.eq('status', 'new'), {'status': 'cancelled'});
   /// ```
-  Future<int> updateWhere(FluentFilter where, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()}) async {
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<int> updateWhere(FluentFilter where, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).updateWhere(where, fields, includeExpired: includeExpired, tag: tag, policy: policy));
     if (fields.isEmpty) return 0;
     return _run<int>(FluentDbAction.updateFields, helper: _helperFor(_updatable(where, includeExpired), dataMap: fields), policy: policy, tag: tag);
   }
