@@ -48,7 +48,7 @@ class ArticleProvider extends FluentProvider<Article> {
   Article get modelSample => Article(title: '');
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) => Article(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<Comment>());
+  Article fromJson(Map<String, dynamic> json) => Article(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<Comment>());
 }
 
 class CommentProvider extends FluentProvider<Comment> {
@@ -59,7 +59,7 @@ class CommentProvider extends FluentProvider<Comment> {
   Comment get modelSample => Comment(text: '');
 
   @override
-  Comment fromCacheJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String, article: json['article'] as Article?, featured: json['featured'] as Article?);
+  Comment fromJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String, article: json['article'] as Article?, featured: json['featured'] as Article?);
 }
 
 // ---- RG-1 ambiguous: two references, none named like the owner ----
@@ -104,7 +104,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, notes: (json['notes'] as List?)?.cast<Note>());
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, notes: (json['notes'] as List?)?.cast<Note>());
 }
 
 class NoteProvider extends FluentProvider<Note> {
@@ -115,7 +115,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, draft: json['draft'] as Doc?, finalDoc: json['finalDoc'] as Doc?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, draft: json['draft'] as Doc?, finalDoc: json['finalDoc'] as Doc?);
 }
 
 // ---- RG-3: a RESTRICT list ----
@@ -152,7 +152,7 @@ class ParentProvider extends FluentProvider<Parent> {
   Parent get modelSample => Parent(name: '');
 
   @override
-  Parent fromCacheJson(Map<String, dynamic> json) => Parent(id: json['id'] as int?, name: json['name'] as String, kids: (json['kids'] as List?)?.cast<Kid>());
+  Parent fromJson(Map<String, dynamic> json) => Parent(id: json['id'] as int?, name: json['name'] as String, kids: (json['kids'] as List?)?.cast<Kid>());
 }
 
 class KidProvider extends FluentProvider<Kid> {
@@ -163,7 +163,7 @@ class KidProvider extends FluentProvider<Kid> {
   Kid get modelSample => Kid(label: '');
 
   @override
-  Kid fromCacheJson(Map<String, dynamic> json) => Kid(id: json['id'] as int?, label: json['label'] as String);
+  Kid fromJson(Map<String, dynamic> json) => Kid(id: json['id'] as int?, label: json['label'] as String);
 }
 
 // ---- RG-2: a oneOf reference ----
@@ -209,7 +209,7 @@ class PicProvider extends FluentProvider<Pic> {
   Pic get modelSample => Pic();
 
   @override
-  Pic fromCacheJson(Map<String, dynamic> json) => Pic(id: json['id'] as int?);
+  Pic fromJson(Map<String, dynamic> json) => Pic(id: json['id'] as int?);
 }
 
 class VidProvider extends FluentProvider<Vid> {
@@ -220,7 +220,7 @@ class VidProvider extends FluentProvider<Vid> {
   Vid get modelSample => Vid();
 
   @override
-  Vid fromCacheJson(Map<String, dynamic> json) => Vid(id: json['id'] as int?);
+  Vid fromJson(Map<String, dynamic> json) => Vid(id: json['id'] as int?);
 }
 
 class TagProvider extends FluentProvider<Tag> {
@@ -231,7 +231,7 @@ class TagProvider extends FluentProvider<Tag> {
   Tag get modelSample => Tag();
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?);
+  Tag fromJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?);
 }
 
 // ---- RG-4: many-to-many becomes an owned list ----
@@ -287,7 +287,7 @@ class UserProvider extends FluentProvider<User> {
   User get modelSample => User(name: '');
 
   @override
-  User fromCacheJson(Map<String, dynamic> json) => User(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<Post>() ?? const []);
+  User fromJson(Map<String, dynamic> json) => User(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<Post>() ?? const []);
 }
 
 class PostProvider extends FluentProvider<Post> {
@@ -298,7 +298,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '');
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String);
+  Post fromJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class OwnedUserProvider extends FluentProvider<OwnedUser> {
@@ -309,7 +309,7 @@ class OwnedUserProvider extends FluentProvider<OwnedUser> {
   OwnedUser get modelSample => OwnedUser(name: '');
 
   @override
-  OwnedUser fromCacheJson(Map<String, dynamic> json) => OwnedUser(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<OwnedPost>() ?? const []);
+  OwnedUser fromJson(Map<String, dynamic> json) => OwnedUser(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<OwnedPost>() ?? const []);
 }
 
 class OwnedPostProvider extends FluentProvider<OwnedPost> {
@@ -320,7 +320,7 @@ class OwnedPostProvider extends FluentProvider<OwnedPost> {
   OwnedPost get modelSample => OwnedPost(title: '', author: OwnedUser(name: ''));
 
   @override
-  OwnedPost fromCacheJson(Map<String, dynamic> json) => OwnedPost(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as OwnedUser?);
+  OwnedPost fromJson(Map<String, dynamic> json) => OwnedPost(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as OwnedUser?);
 }
 
 Future<Map<String, String>> foreignKeys(FluentProvider p) async => {

@@ -53,7 +53,7 @@ class FluentConfig {
 
   /// Whether big lists are turned into models in a background isolate (keeps the UI smooth). Default
   /// [FluentIsolateMapping.smart]: the library measures the mapping cost per table and moves lists that would take
-  /// longer than half a frame. Needs `FluentProvider.isolateFactory`; without it the library suggests adding one.
+  /// longer than half a frame. Needs `FluentProvider.isolateFromJson`; without it the library suggests adding one.
   /// A table may override it (`FluentTableConfig.isolateMapping`).
   final FluentIsolateMapping isolateMapping;
 
@@ -102,7 +102,7 @@ class FluentConfig {
 
   /// Where the keys of rows come from when several `findById` / `findByIds` lookups are answered by one query:
   /// [FluentBatchKeys.fromRows] (default, fast: the stored rows) or [FluentBatchKeys.fromModels] (exact even when
-  /// `fromCacheJson` changes the key, but `buildJson` runs per returned model, so throughput drops). A database or a
+  /// `fromJson` changes the key, but `buildJson` runs per returned model, so throughput drops). A database or a
   /// table may override it.
   final FluentBatchKeys batchKeys;
 

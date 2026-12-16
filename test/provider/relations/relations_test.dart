@@ -288,7 +288,7 @@ class _RenamedArticleProvider extends ArticleProvider {
   Article get modelSample => _RenamedArticle(title: '');
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) => super.fromCacheJson({...json, 'title': json['headline']});
+  Article fromJson(Map<String, dynamic> json) => super.fromJson({...json, 'title': json['headline']});
 }
 
 class _RenamedArticle extends Article {
@@ -334,7 +334,7 @@ class _BrokenProvider extends FluentProvider<_Note> {
   _Note get modelSample => _Note(text: '');
 
   @override
-  _Note fromCacheJson(Map<String, dynamic> json) => _Note(id: json['id'] as int?, text: json['text'] as String, owner: json['ok'] as Person?);
+  _Note fromJson(Map<String, dynamic> json) => _Note(id: json['id'] as int?, text: json['text'] as String, owner: json['ok'] as Person?);
 }
 
 Object? _none(FluentStorable _) => null;

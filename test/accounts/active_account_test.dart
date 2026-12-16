@@ -29,7 +29,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item(title: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, title: json['title'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class Product extends FluentStorable {
@@ -50,7 +50,7 @@ class ProductProvider extends FluentProvider<Product> {
   Product get modelSample => Product(name: '');
 
   @override
-  Product fromCacheJson(Map<String, dynamic> json) => Product(id: json['id'] as int?, name: json['name'] as String);
+  Product fromJson(Map<String, dynamic> json) => Product(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// New instances for the template and the first account, then the template again: the second account's database

@@ -37,7 +37,7 @@ class RowProvider extends FluentProvider<Row> {
   Row get modelSample => Row();
 
   @override
-  Row fromCacheJson(Map<String, dynamic> json) => Row(id: json['id'] as int?, grp: json['grp'] as int? ?? 0, title: json['title'] as String? ?? '', qty: json['qty'] as int? ?? 0, score: (json['score'] as num?)?.toDouble() ?? 0);
+  Row fromJson(Map<String, dynamic> json) => Row(id: json['id'] as int?, grp: json['grp'] as int? ?? 0, title: json['title'] as String? ?? '', qty: json['qty'] as int? ?? 0, score: (json['score'] as num?)?.toDouble() ?? 0);
 }
 
 class Cell extends FluentStorable {
@@ -64,7 +64,7 @@ class CellProvider extends FluentProvider<Cell> {
   Cell get modelSample => Cell(0, '');
 
   @override
-  Cell fromCacheJson(Map<String, dynamic> json) => Cell(json['a'] as int, json['b'] as String);
+  Cell fromJson(Map<String, dynamic> json) => Cell(json['a'] as int, json['b'] as String);
 }
 
 void main() {

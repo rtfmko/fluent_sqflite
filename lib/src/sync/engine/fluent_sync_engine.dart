@@ -759,9 +759,11 @@ class FluentSyncEngine with WidgetsBindingObserver {
     _checkingDrains = true;
     try {
       // A retired account the app gives no route has nothing that could send it: it does not wait for drainFor.
+      // Without accountRoutes the app may send it itself, so it waits only while something is still unsent.
       final Set<String> unroutable = {};
       for (final String id in FluentDbInternals.retiredAccountIds) {
-        if (!retired.contains(id) && await _hasNoRoutes(id)) unroutable.add(id);
+        if (retired.contains(id)) continue;
+        if (setup.accountRoutes == null ? await FluentDbInternals.hasNothingUnsent(id) : await _hasNoRoutes(id)) unroutable.add(id);
       }
       retired.addAll(unroutable);
       for (final String id in retired) {

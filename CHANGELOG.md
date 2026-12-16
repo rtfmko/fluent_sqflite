@@ -1,3 +1,23 @@
+## 2.0.0-dev.7 (in work)
+
+* **Breaking:** the public API is split. `fluent_sqflite.dart` keeps models, providers, `FluentDb`, reads / writes,
+  relations and exceptions; the rest is in `accounts.dart`, `sync.dart`, `schema.dart` and `diagnostics.dart`.
+* **Breaking:** `SQLiteJournalMode` / `SQLiteSynchronous` / `SQLiteCacheSize` are `FluentJournalMode` /
+  `FluentSynchronous` / `FluentCacheSize`, the types of `FluentDbConfig`.
+* **Breaking:** no longer exported: `FluentValueKind`, `FluentUpdateOperation`,
+  `FluentRedactedError` (see `doc/ai/migrations.md`).
+* New: typed columns (`FluentColumn`, `FluentTextColumn`, `FluentOrder`); filters `not`, `allOf`, `anyOf`,
+  `compareColumns`, `jsonPath`, `ignoreCase:` (new hint `asciiCaseOnly`); `findOne(where)`.
+* New: `FluentProvider.table` (no subclass); `FluentDb.providerOf<T>(table:)`; `FluentGroup` without `dbKey`
+  (`fluent.db`).
+* New: `FluentDb.syncWithServer(cancel:)`, `coalesce:` on `FluentDb.watch` / `watchById` / `watchSyncStatus` /
+  `watchValue`, `FluentDb.watchRemote(fetchPage:)` with `fetch:` optional, `includeExpired:` / `policy:` on the model
+  `refresh` / `findParents` / `findRelated`; `findPage` accepts a direction inside `orderBy`.
+* Deprecated: `MigrationPlanCallback` (now `FluentMigrationPlanCallback`).
+* Deprecated: `FluentProvider.fromCacheJson` (now `fromJson`) and `isolateFactory` (now `isolateFromJson`); old
+  overrides keep working.
+* Accounts: without `accountRoutes` a retired account is deleted once nothing is left unsent.
+
 ## 2.0.0-dev.6 (pre-release for testing)
 
 * New: accounts, several signed-in users in one app, each with its own database files (guide: `doc/accounts.md`,

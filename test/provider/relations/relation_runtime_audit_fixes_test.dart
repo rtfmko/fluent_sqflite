@@ -46,7 +46,7 @@ class OwnerProvider extends FluentProvider<Owner> {
   Owner get modelSample => Owner(name: '');
 
   @override
-  Owner fromCacheJson(Map<String, dynamic> json) => Owner(
+  Owner fromJson(Map<String, dynamic> json) => Owner(
     id: json['id'] as int?,
     name: json['name'] as String,
     firstTwo: (json['firstTwo'] as List?)?.cast<Row>(),
@@ -63,7 +63,7 @@ class RowProvider extends FluentProvider<Row> {
   Row get modelSample => Row(text: '');
 
   @override
-  Row fromCacheJson(Map<String, dynamic> json) => Row(id: json['id'] as int?, text: json['text'] as String);
+  Row fromJson(Map<String, dynamic> json) => Row(id: json['id'] as int?, text: json['text'] as String);
 }
 
 // WITHOUT ROWID children (text key, supplied by the app).
@@ -111,7 +111,7 @@ class KOwnerProvider extends FluentProvider<KOwner> {
   KOwner get modelSample => KOwner(id: '');
 
   @override
-  KOwner fromCacheJson(Map<String, dynamic> json) =>
+  KOwner fromJson(Map<String, dynamic> json) =>
       KOwner(id: json['id'] as String, noOrder: (json['noOrder'] as List?)?.cast<KRow>(), ordered: (json['ordered'] as List?)?.cast<KRow>());
 }
 
@@ -123,7 +123,7 @@ class KRowProvider extends FluentProvider<KRow> {
   KRow get modelSample => KRow(code: '', label: '');
 
   @override
-  KRow fromCacheJson(Map<String, dynamic> json) => KRow(code: json['code'] as String, label: json['label'] as String);
+  KRow fromJson(Map<String, dynamic> json) => KRow(code: json['code'] as String, label: json['label'] as String);
 }
 
 // Composite owner key.
@@ -171,7 +171,7 @@ class COwnerProvider extends FluentProvider<COwner> {
   COwner get modelSample => COwner(region: '', code: 0, ordered_: ordered);
 
   @override
-  COwner fromCacheJson(Map<String, dynamic> json) => COwner(
+  COwner fromJson(Map<String, dynamic> json) => COwner(
     region: json['region'] as String,
     code: json['code'] as int,
     noOrder: (json['noOrder'] as List?)?.cast<CRow>(),
@@ -187,7 +187,7 @@ class CRowProvider extends FluentProvider<CRow> {
   CRow get modelSample => CRow(text: '');
 
   @override
-  CRow fromCacheJson(Map<String, dynamic> json) => CRow(id: json['id'] as int?, text: json['text'] as String);
+  CRow fromJson(Map<String, dynamic> json) => CRow(id: json['id'] as int?, text: json['text'] as String);
 }
 
 // ---- PC-2: many-to-many between soft-deletable models ----------------------------------------------------------
@@ -224,7 +224,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, labels: (json['labels'] as List?)?.cast<Label>());
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, labels: (json['labels'] as List?)?.cast<Label>());
 }
 
 class LabelProvider extends FluentProvider<Label> {
@@ -235,7 +235,7 @@ class LabelProvider extends FluentProvider<Label> {
   Label get modelSample => Label(name: '');
 
   @override
-  Label fromCacheJson(Map<String, dynamic> json) => Label(id: json['id'] as int?, name: json['name'] as String);
+  Label fromJson(Map<String, dynamic> json) => Label(id: json['id'] as int?, name: json['name'] as String);
 }
 
 void main() {

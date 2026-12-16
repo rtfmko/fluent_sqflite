@@ -97,8 +97,8 @@ void main() {
     });
 
     test('highIntegrity uses the rollback journal with full synchronous writes', () {
-      expect(FluentDbConfig.highIntegrity.journalMode, SQLiteJournalMode.delete);
-      expect(FluentDbConfig.highIntegrity.synchronous, SQLiteSynchronous.full);
+      expect(FluentDbConfig.highIntegrity.journalMode, FluentJournalMode.delete);
+      expect(FluentDbConfig.highIntegrity.synchronous, FluentSynchronous.full);
       expect(FluentDbConfig.highIntegrity.tempStoreInMemory, isFalse);
     });
 
@@ -114,19 +114,19 @@ void main() {
     });
   });
 
-  group('SQLiteCacheSize', () {
+  group('FluentCacheSize', () {
     test('kilobytes and megabytes are stored negative, pages positive', () {
-      expect(SQLiteCacheSize.kiloBytes(100).rawValue, -100);
-      expect(SQLiteCacheSize.kiloBytes(-100).rawValue, -100);
-      expect(SQLiteCacheSize.megaBytes(2).rawValue, -2048);
-      expect(SQLiteCacheSize.pages(50).rawValue, 50);
-      expect(SQLiteCacheSize.pages(-50).rawValue, 50);
-      expect(SQLiteCacheSize.defaultSize.rawValue, -10000);
+      expect(FluentCacheSize.kiloBytes(100).rawValue, -100);
+      expect(FluentCacheSize.kiloBytes(-100).rawValue, -100);
+      expect(FluentCacheSize.megaBytes(2).rawValue, -2048);
+      expect(FluentCacheSize.pages(50).rawValue, 50);
+      expect(FluentCacheSize.pages(-50).rawValue, 50);
+      expect(FluentCacheSize.defaultSize.rawValue, -10000);
     });
 
     test('toString names the unit', () {
-      expect(SQLiteCacheSize.kiloBytes(64).toString(), 'SQLiteCacheSize(64 KB)');
-      expect(SQLiteCacheSize.pages(10).toString(), 'SQLiteCacheSize(10 pages)');
+      expect(FluentCacheSize.kiloBytes(64).toString(), 'FluentCacheSize(64 KB)');
+      expect(FluentCacheSize.pages(10).toString(), 'FluentCacheSize(10 pages)');
     });
   });
 

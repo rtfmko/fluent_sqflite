@@ -33,7 +33,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item();
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, code: json['code'] as String?);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, code: json['code'] as String?);
 }
 
 /// The text the iOS plugin gives for a SQLite error with [code] and [message].

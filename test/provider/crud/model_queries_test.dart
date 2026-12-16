@@ -30,7 +30,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: OrderStatus.open, total: 0, placedAt: DateTime(2000), tags: const [''], note: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(
+  Order fromJson(Map<String, dynamic> json) => Order(
     id: json['id'] as int?,
     status: json['status'] as OrderStatus,
     total: (json['total'] as num).toDouble(),

@@ -4,7 +4,7 @@ description: >-
   Use when the user is modeling or using relations between fluent_sqflite models: FluentRelations on the model and
   FluentRelation (one, oneOwned, many, manyToMany, through with a link model, oneOf polymorphic references, auto),
   relations found from buildJson fields without declarations (autoRelations), reading related models in
-  fromCacheJson, FluentLoad / maxDepth and lazy relations, loadRelations, findRelated, findParents, countRelated,
+  fromJson, FluentLoad / maxDepth and lazy relations, loadRelations, findRelated, findParents, countRelated,
   saving model graphs, attach / detach (link: for through), keepMissing and delete rules.
 license: Apache-2.0
 metadata:
@@ -31,7 +31,7 @@ metadata:
   declarations to copy; declare a relation when the guess is wrong (a declaration always wins).
   `FluentConfig(autoRelations: false)` turns the search off.
 - Always pass both generic types: `FluentRelation.many<Article, Comment>(...)`.
-- Read the relation in `fromCacheJson` under its name: `json['author'] as Person?`,
+- Read the relation in `fromJson` under its name: `json['author'] as Person?`,
   `(json['comments'] as List?)?.cast<Comment>()`. Keep the field nullable: `null` means "not loaded".
 - A `null` relation on save means "not loaded": stored data is untouched. A list replaces the stored one — removed
   `many` children are deleted, removed `manyToMany` links are unlinked (an empty list only on a read model or with
@@ -91,7 +91,7 @@ class ArticleProvider extends FluentProvider<Article> {
   Article get modelSample => Article(title: '');
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) => Article(
+  Article fromJson(Map<String, dynamic> json) => Article(
     id: json['id'] as int?,
     title: json['title'] as String,
     author: json['author'] as Person?,

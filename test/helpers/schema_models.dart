@@ -78,7 +78,7 @@ class DynamicProvider extends FluentProvider<DynamicModel> {
   DynamicModel get modelSample => DynamicModel(spec);
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) => DynamicModel(spec, values: json);
+  DynamicModel fromJson(Map<String, dynamic> json) => DynamicModel(spec, values: json);
 
   /// Builds a row instance for saving.
   DynamicModel row(Map<String, dynamic> values) => DynamicModel(spec, values: values);

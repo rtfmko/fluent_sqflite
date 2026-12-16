@@ -38,7 +38,7 @@ class GKProvider extends FluentProvider<GK> {
   GK get modelSample => GK();
 
   @override
-  GK fromCacheJson(Map<String, dynamic> json) => GK(region: json['region'] as String, code: json['code'] as int, bs: (json['bs'] as List?)?.cast<GB>());
+  GK fromJson(Map<String, dynamic> json) => GK(region: json['region'] as String, code: json['code'] as int, bs: (json['bs'] as List?)?.cast<GB>());
 }
 
 Future<void> _dropColumn(DatabaseExecutor db, String table, String column) async {

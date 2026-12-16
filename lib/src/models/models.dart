@@ -1,8 +1,8 @@
+export 'configs/fluent_cache_size.dart';
 export 'configs/fluent_config.dart';
 export 'configs/fluent_db_config.dart';
 export 'configs/fluent_diagnostics.dart';
 export 'configs/fluent_table_config.dart';
-export 'configs/sqlite_cache_size.dart';
 export 'db/fluent_converter.dart';
 export 'db/fluent_db_column.dart';
 export 'db/fluent_db_migration.dart';

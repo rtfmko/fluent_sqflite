@@ -4,7 +4,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fluent_sqflite/accounts.dart';
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/schema.dart';
+import 'package:fluent_sqflite/src/internal.dart' show FluentRedactedError;
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -47,10 +52,26 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '', tags: const [''], rating: 0);
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post.fromJson(json);
+  Post fromJson(Map<String, dynamic> json) => Post.fromJson(json);
 
   @override
-  Post Function(Map<String, dynamic> json)? get isolateFactory => Post.fromJson;
+  Post Function(Map<String, dynamic> json)? get isolateFromJson => Post.fromJson;
+}
+
+class Todo extends FluentStorable {
+  Todo({this.id, required this.title, this.done = false});
+
+  static const FluentColumn<String> titleColumn = FluentColumn('title');
+  static const FluentColumn<bool> doneColumn = FluentColumn('done');
+
+  final int? id;
+  final String title;
+  final bool done;
+
+  @override
+  Map<String, dynamic> buildJson() => {'id': id, 'title': title, 'done': done};
+
+  static Todo fromJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String, done: json['done'] as bool);
 }
 
 // --- skills/fluent-sqflite-relations ---------------------------------------------------------------------------------
@@ -113,7 +134,7 @@ class PersonProvider extends FluentProvider<Person> {
   Person get modelSample => Person(name: '');
 
   @override
-  Person fromCacheJson(Map<String, dynamic> json) => Person(id: json['id'] as int?, name: json['name'] as String);
+  Person fromJson(Map<String, dynamic> json) => Person(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class CommentProvider extends FluentProvider<Comment> {
@@ -124,7 +145,7 @@ class CommentProvider extends FluentProvider<Comment> {
   Comment get modelSample => Comment(text: '');
 
   @override
-  Comment fromCacheJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String);
+  Comment fromJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class TagProvider extends FluentProvider<Tag> {
@@ -135,7 +156,7 @@ class TagProvider extends FluentProvider<Tag> {
   Tag get modelSample => Tag(label: '');
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String);
+  Tag fromJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String);
 }
 
 class ArticleProvider extends FluentProvider<Article> {
@@ -146,7 +167,7 @@ class ArticleProvider extends FluentProvider<Article> {
   Article get modelSample => Article(title: '');
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) => Article(
+  Article fromJson(Map<String, dynamic> json) => Article(
     id: json['id'] as int?,
     title: json['title'] as String,
     author: json['author'] as Person?,
@@ -245,7 +266,7 @@ class MemberProvider extends FluentProvider<Member> {
   Member get modelSample => Member(name: '', card: Card(number: ''));
 
   @override
-  Member fromCacheJson(Map<String, dynamic> json) =>
+  Member fromJson(Map<String, dynamic> json) =>
       Member(id: json['id'] as int?, name: json['name'] as String, notes: (json['notes'] as List?)?.cast<Note>() ?? const [], card: json['card'] as Card?);
 }
 
@@ -257,7 +278,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '', author: Member(name: ''));
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, author: json['author'] as Member?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, author: json['author'] as Member?);
 }
 
 class CardProvider extends FluentProvider<Card> {
@@ -268,7 +289,7 @@ class CardProvider extends FluentProvider<Card> {
   Card get modelSample => Card(number: '', member: Member(name: ''));
 
   @override
-  Card fromCacheJson(Map<String, dynamic> json) => Card(id: json['id'] as int?, number: json['number'] as String, member: json['member'] as Member?);
+  Card fromJson(Map<String, dynamic> json) => Card(id: json['id'] as int?, number: json['number'] as String, member: json['member'] as Member?);
 }
 
 class TeamProvider extends FluentProvider<Team> {
@@ -279,7 +300,7 @@ class TeamProvider extends FluentProvider<Team> {
   Team get modelSample => Team(title: '');
 
   @override
-  Team fromCacheJson(Map<String, dynamic> json) =>
+  Team fromJson(Map<String, dynamic> json) =>
       Team(id: json['id'] as int?, title: json['title'] as String, seats: (json['seats'] as List?)?.cast<Seat>() ?? const [], members: (json['members'] as List?)?.cast<Member>() ?? const []);
 }
 
@@ -291,7 +312,7 @@ class SeatProvider extends FluentProvider<Seat> {
   Seat get modelSample => Seat(role: '', team: Team(title: ''), member: Member(name: ''));
 
   @override
-  Seat fromCacheJson(Map<String, dynamic> json) => Seat(id: json['id'] as int?, role: json['role'] as String);
+  Seat fromJson(Map<String, dynamic> json) => Seat(id: json['id'] as int?, role: json['role'] as String);
 }
 
 class LikeProvider extends FluentProvider<Like> {
@@ -302,7 +323,7 @@ class LikeProvider extends FluentProvider<Like> {
   Like get modelSample => Like();
 
   @override
-  Like fromCacheJson(Map<String, dynamic> json) => Like(id: json['id'] as int?, target: json['target'] as FluentStorable?);
+  Like fromJson(Map<String, dynamic> json) => Like(id: json['id'] as int?, target: json['target'] as FluentStorable?);
 }
 
 void main() {
@@ -444,7 +465,7 @@ void main() {
   test('settings examples (models guide and skill, performance guide)', () async {
     const FluentConfig global = FluentConfig(trashRetention: Duration(days: 30));
     expect(global.indexReferences, isTrue);
-    expect(FluentDbConfig.highIntegrity.journalMode, SQLiteJournalMode.delete);
+    expect(FluentDbConfig.highIntegrity.journalMode, FluentJournalMode.delete);
     expect(const FluentTableConfig(trashRetention: Duration(days: 90)).fullText, isNull, reason: 'null = follow the database');
     await posts.findAll();
     final FluentQueryStats stats = FluentDb.queryStats(table: 'posts');
@@ -577,7 +598,7 @@ void main() {
     final List<Object> settings = [
       const FluentConfig(diagnostics: FluentDiagnostics.recommend, isolateMapping: FluentIsolateMapping.smart, sliceAfterRows: 300, fullText: FluentFullText.auto),
       FluentDbConfig.highIntegrity,
-      FluentDbConfig(journalMode: SQLiteJournalMode.wal, synchronous: SQLiteSynchronous.normal, cacheSize: SQLiteCacheSize.megaBytes(20), busyTimeout: const Duration(seconds: 5)),
+      FluentDbConfig(journalMode: FluentJournalMode.wal, synchronous: FluentSynchronous.normal, cacheSize: FluentCacheSize.megaBytes(20), busyTimeout: const Duration(seconds: 5)),
       const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.iso8601, isolateMapping: FluentIsolateMapping.always, trashRetention: Duration(days: 90)),
       FluentDiagnostics(tuning: FluentTuning.full.copyWith(indexes: false)),
       FluentGroup(dbKey: FluentDbKey('docs_setup'), providerList: [PostProvider()], removedColumns: FluentColumnRemoval.archive, onMigrationPlan: (plan) => !plan.losesData),
@@ -828,5 +849,25 @@ void main() {
     await FluentDb.removeAccount('u42');
     expect(await FluentDb.accounts(), isEmpty);
     await FluentDb.close();
+  });
+
+  test('typed columns, filters, findOne, FluentProvider.table and the default dbKey (models / reading guide, skills)', () async {
+    await db.close();
+    final FluentProvider<Todo> todos = FluentProvider<Todo>.table('todos', sample: Todo(title: ''), fromJson: Todo.fromJson);
+    await FluentDb.init([
+      FluentGroup(providerList: [todos], inMemory: true),
+    ]);
+    addTearDown(FluentDb.close);
+    expect(FluentDb.isOpen(dbKey: FluentDbKey(FluentGroup.defaultDbName)), isTrue);
+    expect(FluentDb.providerOf<Todo>(table: 'todos'), same(todos));
+
+    await todos.saveAll([Todo(title: 'milk'), Todo(title: 'bread', done: true)]);
+    final List<Todo> open = await todos.find(where: Todo.doneColumn.eq(false).and(Todo.titleColumn.contains('il')), orderBy: Todo.doneColumn.desc.then(Todo.titleColumn.asc));
+    expect(open.single.title, 'milk');
+    expect((await todos.findOne(FluentFilter.eq('title', 'BREAD', ignoreCase: true)))?.done, isTrue);
+    expect((await todos.find(where: FluentFilter.not(Todo.doneColumn.eq(true)))).single.title, 'milk');
+    expect(await todos.count(where: FluentFilter.anyOf([Todo.doneColumn.eq(true), Todo.titleColumn.eq('milk')])), 2);
+    expect(await todos.count(where: FluentFilter.allOf(const [])), 2);
+    expect(await todos.count(where: FluentFilter.compareColumns('title', '!=', 'done')), 2);
   });
 }

@@ -80,9 +80,9 @@ void main() {
     test('withLimits replaces the two limits and keeps every other field', () {
       final FluentDbConfig c = FluentDbConfig(
         enableForeignKeys: false,
-        journalMode: SQLiteJournalMode.delete,
-        synchronous: SQLiteSynchronous.full,
-        cacheSize: SQLiteCacheSize.megaBytes(4),
+        journalMode: FluentJournalMode.delete,
+        synchronous: FluentSynchronous.full,
+        cacheSize: FluentCacheSize.megaBytes(4),
         tempStoreInMemory: false,
         busyTimeout: const Duration(seconds: 1),
         readConnections: 2,

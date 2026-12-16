@@ -160,9 +160,9 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
   /// A fresh copy of this model from the database, or `null` when it is gone (or in the trash, or expired);
   /// [relations] says which relations load.
   /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
-  Future<T?> refresh({FluentLoad relations = FluentLoad.eager, int maxDepth = 1, FluentDbKey? dbKey, String? account}) {
-    if (account != null) return FluentDb.findById<T>(primaryKeyValue, relations: relations, maxDepth: maxDepth, dbKey: dbKey, account: account);
-    return Future.sync(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey).findById(primaryKeyValue, relations: relations, maxDepth: maxDepth));
+  Future<T?> refresh({bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) {
+    if (account != null) return FluentDb.findById<T>(primaryKeyValue, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, dbKey: dbKey, account: account);
+    return Future.sync(() => FluentDbInternals.providerForItem<T>(this, dbKey: dbKey).findById(primaryKeyValue, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
   }
 
   /// The models [P] whose relation points to this model (see [FluentDb.findParents]): the article of a comment, the
@@ -178,11 +178,13 @@ extension FluentActiveRecords<T extends FluentStorable> on T {
     String? orderBy,
     int? limit,
     int? offset,
+    bool includeExpired = false,
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
+    ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => FluentDb.findParents<P>(this, via: via, where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, dbKey: dbKey, account: account);
+  }) => FluentDb.findParents<P>(this, via: via, where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, dbKey: dbKey, account: account);
 }
 
 /// Calls on a model with [FluentSoftDeletable]: `await note.restore()`, `await note.deleteForever()`.
@@ -221,11 +223,13 @@ extension FluentRelationRecords<T extends FluentRelations> on T {
     String? orderBy,
     int? limit,
     int? offset,
+    bool includeExpired = false,
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
+    ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => FluentDb.findRelated<T, R>(this, name, where: where, orderBy: orderBy, limit: limit, offset: offset, relations: relations, maxDepth: maxDepth, dbKey: dbKey, account: account);
+  }) => FluentDb.findRelated<T, R>(this, name, where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, dbKey: dbKey, account: account);
 
   /// Number of models of relation [name], without loading them (see [FluentDb.countRelated]).
   /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.

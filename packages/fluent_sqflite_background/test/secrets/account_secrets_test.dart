@@ -7,8 +7,11 @@ library;
 
 import 'dart:io';
 
+import 'package:fluent_sqflite/accounts.dart';
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:fluent_sqflite/src/internal.dart' show FluentAccountRegistry, FluentDbInternals;
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:fluent_sqflite_background/src/secrets/fluent_secrets.dart' show secretsResetForTests;
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -35,7 +38,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
 }
 
 final List<String> sentWith = [];

@@ -23,7 +23,7 @@ class A2Notes extends FluentProvider<A2Note> with FluentSyncable<A2Note> {
   A2Note get modelSample => A2Note(text: '');
 
   @override
-  A2Note fromCacheJson(Map<String, dynamic> json) => A2Note(id: json['id'] as int?, text: json['text'] as String);
+  A2Note fromJson(Map<String, dynamic> json) => A2Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// The server key is a column of its own, filled in by the server.
@@ -52,7 +52,7 @@ class A2Tickets extends FluentProvider<A2Ticket> with FluentSyncable<A2Ticket> {
   A2Ticket get modelSample => A2Ticket(title: '');
 
   @override
-  A2Ticket fromCacheJson(Map<String, dynamic> json) => A2Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
+  A2Ticket fromJson(Map<String, dynamic> json) => A2Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
 }
 
 /// Composite server key.
@@ -82,7 +82,7 @@ class A2Docs extends FluentProvider<A2Doc> with FluentSyncable<A2Doc> {
   A2Doc get modelSample => A2Doc(title: '');
 
   @override
-  A2Doc fromCacheJson(Map<String, dynamic> json) => A2Doc(id: json['id'] as int?, org: json['org'] as String?, ref: json['ref'] as String?, title: json['title'] as String);
+  A2Doc fromJson(Map<String, dynamic> json) => A2Doc(id: json['id'] as int?, org: json['org'] as String?, ref: json['ref'] as String?, title: json['title'] as String);
 }
 
 class A2Folder extends FluentStorable with FluentRelations {
@@ -119,7 +119,7 @@ class A2Folders extends FluentProvider<A2Folder> {
   A2Folder get modelSample => A2Folder(name: '');
 
   @override
-  A2Folder fromCacheJson(Map<String, dynamic> json) => _folder(json);
+  A2Folder fromJson(Map<String, dynamic> json) => _folder(json);
 }
 
 class A2SyncFolders extends FluentProvider<A2Folder> with FluentSyncable<A2Folder> {
@@ -130,7 +130,7 @@ class A2SyncFolders extends FluentProvider<A2Folder> with FluentSyncable<A2Folde
   A2Folder get modelSample => A2Folder(name: '');
 
   @override
-  A2Folder fromCacheJson(Map<String, dynamic> json) => _folder(json);
+  A2Folder fromJson(Map<String, dynamic> json) => _folder(json);
 }
 
 class A2Pages extends FluentProvider<A2Page> with FluentSyncable<A2Page> {
@@ -141,7 +141,7 @@ class A2Pages extends FluentProvider<A2Page> with FluentSyncable<A2Page> {
   A2Page get modelSample => A2Page(text: '');
 
   @override
-  A2Page fromCacheJson(Map<String, dynamic> json) => A2Page(id: json['id'] as int?, text: json['text'] as String);
+  A2Page fromJson(Map<String, dynamic> json) => A2Page(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// Polymorphic: a comment on a post (owned, deleted with it) or on a video (the reference is cleared).
@@ -195,7 +195,7 @@ class A2Comments extends FluentProvider<A2Comment> with FluentSyncable<A2Comment
   A2Comment get modelSample => A2Comment(text: '');
 
   @override
-  A2Comment fromCacheJson(Map<String, dynamic> json) => A2Comment(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
+  A2Comment fromJson(Map<String, dynamic> json) => A2Comment(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
 }
 
 class A2Posts extends FluentProvider<A2Post> {
@@ -206,7 +206,7 @@ class A2Posts extends FluentProvider<A2Post> {
   A2Post get modelSample => A2Post(title: '');
 
   @override
-  A2Post fromCacheJson(Map<String, dynamic> json) => A2Post(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<A2Comment>() ?? const []);
+  A2Post fromJson(Map<String, dynamic> json) => A2Post(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<A2Comment>() ?? const []);
 }
 
 class A2Videos extends FluentProvider<A2Video> {
@@ -217,7 +217,7 @@ class A2Videos extends FluentProvider<A2Video> {
   A2Video get modelSample => A2Video(title: '');
 
   @override
-  A2Video fromCacheJson(Map<String, dynamic> json) => A2Video(id: json['id'] as int?, title: json['title'] as String);
+  A2Video fromJson(Map<String, dynamic> json) => A2Video(id: json['id'] as int?, title: json['title'] as String);
 }
 
 void main() {

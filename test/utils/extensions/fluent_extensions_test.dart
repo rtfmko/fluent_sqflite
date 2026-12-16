@@ -28,7 +28,7 @@ class StampedProvider extends FluentProvider<Stamped> {
   Stamped get modelSample => Stamped(title: '');
 
   @override
-  Stamped fromCacheJson(Map<String, dynamic> json) => Stamped(id: json['id'] as int?, title: json['title'] as String)
+  Stamped fromJson(Map<String, dynamic> json) => Stamped(id: json['id'] as int?, title: json['title'] as String)
     ..createdAt = json['created_at'] as DateTime?
     ..updatedAt = json['updated_at'] as DateTime?
     ..deletedAt = json['deleted_at'] as DateTime?;

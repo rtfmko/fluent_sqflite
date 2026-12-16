@@ -111,7 +111,7 @@ class ShelfProvider extends FluentProvider<Shelf> {
   Shelf get modelSample => Shelf(id: '');
 
   @override
-  Shelf fromCacheJson(Map<String, dynamic> json) =>
+  Shelf fromJson(Map<String, dynamic> json) =>
       Shelf(id: json['id'] as String, name: json['name'] as String, books: (json['books'] as List?)?.cast<Book>(), labels: (json['labels'] as List?)?.cast<ShelfLabel>());
 }
 
@@ -123,7 +123,7 @@ class BookProvider extends FluentProvider<Book> {
   Book get modelSample => Book(title: '');
 
   @override
-  Book fromCacheJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String);
+  Book fromJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class ShelfLabelProvider extends FluentProvider<ShelfLabel> {
@@ -134,7 +134,7 @@ class ShelfLabelProvider extends FluentProvider<ShelfLabel> {
   ShelfLabel get modelSample => ShelfLabel(id: '', title: '');
 
   @override
-  ShelfLabel fromCacheJson(Map<String, dynamic> json) => ShelfLabel(id: json['id'] as String, title: json['title'] as String);
+  ShelfLabel fromJson(Map<String, dynamic> json) => ShelfLabel(id: json['id'] as String, title: json['title'] as String);
 }
 
 class PinProvider extends FluentProvider<Pin> {
@@ -145,7 +145,7 @@ class PinProvider extends FluentProvider<Pin> {
   Pin get modelSample => Pin(text: '');
 
   @override
-  Pin fromCacheJson(Map<String, dynamic> json) => Pin(id: json['id'] as int?, text: json['text'] as String, shelf: json['shelf'] as Shelf?);
+  Pin fromJson(Map<String, dynamic> json) => Pin(id: json['id'] as int?, text: json['text'] as String, shelf: json['shelf'] as Shelf?);
 }
 
 void main() {
@@ -542,7 +542,7 @@ void main() {
     });
 
     for (final FluentBatchKeys mode in FluentBatchKeys.values) {
-      test('${mode.name}: a model whose fromCacheJson changes the key is still found by the requested key', () async {
+      test('${mode.name}: a model whose fromJson changes the key is still found by the requested key', () async {
         final ShiftedProvider p = ShiftedProvider(mode);
         await db.open([p]);
         await p.saveAll([Shifted(id: 1, name: 'a'), Shifted(id: 2, name: 'b'), Shifted(id: 3, name: 'c'), Shifted(id: 4, name: 'd')]);
@@ -586,7 +586,7 @@ class EncDocProvider extends FluentProvider<EncDoc> with FluentSyncable<EncDoc> 
   EncDoc get modelSample => EncDoc(id: '', name: '');
 
   @override
-  EncDoc fromCacheJson(Map<String, dynamic> json) => EncDoc(id: json['id'] as String, name: json['name'] as String);
+  EncDoc fromJson(Map<String, dynamic> json) => EncDoc(id: json['id'] as String, name: json['name'] as String);
 }
 
 class EncNote extends FluentStorable {
@@ -610,7 +610,7 @@ class EncNoteProvider extends FluentProvider<EncNote> with FluentSyncable<EncNot
   EncNote get modelSample => EncNote(id: '', text: '');
 
   @override
-  EncNote fromCacheJson(Map<String, dynamic> json) => EncNote(id: json['id'] as String, text: json['text'] as String);
+  EncNote fromJson(Map<String, dynamic> json) => EncNote(id: json['id'] as String, text: json['text'] as String);
 }
 
 class Rec extends FluentStorable {
@@ -645,10 +645,10 @@ class RecProvider extends FluentProvider<Rec> {
   Rec get modelSample => Rec(id: 0, name: '', batchKeys: mode);
 
   @override
-  Rec fromCacheJson(Map<String, dynamic> json) => Rec(id: json['id'] as int, name: json['name'] as String, batchKeys: mode);
+  Rec fromJson(Map<String, dynamic> json) => Rec(id: json['id'] as int, name: json['name'] as String, batchKeys: mode);
 }
 
-/// The loaded model reports another key than the stored row (`fromCacheJson` adds 1000).
+/// The loaded model reports another key than the stored row (`fromJson` adds 1000).
 class Shifted extends FluentStorable {
   Shifted({required this.id, required this.name, this.batchKeys});
 
@@ -675,7 +675,7 @@ class ShiftedProvider extends FluentProvider<Shifted> {
   Shifted get modelSample => Shifted(id: 0, name: '', batchKeys: mode);
 
   @override
-  Shifted fromCacheJson(Map<String, dynamic> json) => Shifted(id: (json['id'] as int) + 1000, name: json['name'] as String, batchKeys: mode);
+  Shifted fromJson(Map<String, dynamic> json) => Shifted(id: (json['id'] as int) + 1000, name: json['name'] as String, batchKeys: mode);
 }
 
 class NoCase extends FluentStorable {
@@ -707,5 +707,5 @@ class NoCaseProvider extends FluentProvider<NoCase> {
   NoCase get modelSample => NoCase(id: '', name: '', batchKeys: mode);
 
   @override
-  NoCase fromCacheJson(Map<String, dynamic> json) => NoCase(id: json['id'] as String, name: json['name'] as String, batchKeys: mode);
+  NoCase fromJson(Map<String, dynamic> json) => NoCase(id: json['id'] as String, name: json['name'] as String, batchKeys: mode);
 }

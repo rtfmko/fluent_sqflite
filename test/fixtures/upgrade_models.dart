@@ -2,6 +2,7 @@
 // `dev2.db` (2.0.0-dev.2) — see `generator/upgrade_fixture_writer.dart` — and the current code opens them.
 // Public API only, so the writer also compiles in the old worktrees.
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/schema.dart';
 
 class FxTag extends FluentStorable {
   FxTag({this.id, required this.label});
@@ -89,7 +90,7 @@ class FxTagProvider extends FluentProvider<FxTag> {
   FxTag get modelSample => FxTag(label: '');
 
   @override
-  FxTag fromCacheJson(Map<String, dynamic> json) => FxTag(id: json['id'] as int?, label: json['label'] as String);
+  FxTag fromJson(Map<String, dynamic> json) => FxTag(id: json['id'] as int?, label: json['label'] as String);
 }
 
 class FxBookProvider extends FluentProvider<FxBook> {
@@ -100,7 +101,7 @@ class FxBookProvider extends FluentProvider<FxBook> {
   FxBook get modelSample => FxBook(title: '');
 
   @override
-  FxBook fromCacheJson(Map<String, dynamic> json) => FxBook(id: json['id'] as int?, title: json['title'] as String, pages: json['pages'] as int? ?? 0);
+  FxBook fromJson(Map<String, dynamic> json) => FxBook(id: json['id'] as int?, title: json['title'] as String, pages: json['pages'] as int? ?? 0);
 }
 
 class FxAuthorProvider extends FluentProvider<FxAuthor> {
@@ -111,7 +112,7 @@ class FxAuthorProvider extends FluentProvider<FxAuthor> {
   FxAuthor get modelSample => FxAuthor(name: '', born: DateTime.utc(2000));
 
   @override
-  FxAuthor fromCacheJson(Map<String, dynamic> json) => FxAuthor(
+  FxAuthor fromJson(Map<String, dynamic> json) => FxAuthor(
     id: json['id'] as int?,
     name: json['name'] as String,
     born: json['born'] as DateTime,
@@ -130,7 +131,7 @@ class FxEventProvider extends FluentProvider<FxEvent> {
   FxEvent get modelSample => FxEvent(at: DateTime.utc(2000), note: '');
 
   @override
-  FxEvent fromCacheJson(Map<String, dynamic> json) => FxEvent(id: json['id'] as int?, at: json['at'] as DateTime, note: json['note'] as String);
+  FxEvent fromJson(Map<String, dynamic> json) => FxEvent(id: json['id'] as int?, at: json['at'] as DateTime, note: json['note'] as String);
 }
 
 class FxTodoProvider extends FluentProvider<FxTodo> with FluentSyncable<FxTodo> {
@@ -141,7 +142,7 @@ class FxTodoProvider extends FluentProvider<FxTodo> with FluentSyncable<FxTodo> 
   FxTodo get modelSample => FxTodo(text: '');
 
   @override
-  FxTodo fromCacheJson(Map<String, dynamic> json) => FxTodo(id: json['id'] as int?, text: json['text'] as String, done: json['done'] as bool);
+  FxTodo fromJson(Map<String, dynamic> json) => FxTodo(id: json['id'] as int?, text: json['text'] as String, done: json['done'] as bool);
 }
 
 class FxCachedProvider extends FluentProvider<FxCached> {
@@ -152,7 +153,7 @@ class FxCachedProvider extends FluentProvider<FxCached> {
   FxCached get modelSample => FxCached(value: '');
 
   @override
-  FxCached fromCacheJson(Map<String, dynamic> json) => FxCached(id: json['id'] as int?, value: json['value'] as String);
+  FxCached fromJson(Map<String, dynamic> json) => FxCached(id: json['id'] as int?, value: json['value'] as String);
 }
 
 /// The providers of the fixture databases (a fresh list each call): tags, books, authors, events, todos, cached.

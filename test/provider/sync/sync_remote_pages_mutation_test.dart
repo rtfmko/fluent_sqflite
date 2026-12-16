@@ -25,7 +25,7 @@ class PostProvider extends FluentProvider<Post> with FluentSyncable<Post> {
   Post get modelSample => Post(owner: 0, title: '');
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, owner: json['owner'] as int, title: json['title'] as String);
+  Post fromJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, owner: json['owner'] as int, title: json['title'] as String);
 }
 
 

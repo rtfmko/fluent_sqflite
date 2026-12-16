@@ -38,7 +38,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc();
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(
+  Doc fromJson(Map<String, dynamic> json) => Doc(
     id: json['id'] as int?,
     title: json['title'] as String,
     qty: json['qty'] as int? ?? 0,
@@ -75,7 +75,7 @@ class LeaseProvider extends FluentProvider<Lease> {
   Lease get modelSample => Lease();
 
   @override
-  Lease fromCacheJson(Map<String, dynamic> json) => Lease(id: json['id'] as int?, val: json['val'] as String);
+  Lease fromJson(Map<String, dynamic> json) => Lease(id: json['id'] as int?, val: json['val'] as String);
 }
 
 /// A table that stores DateTime values as ISO text, ordered by a DateTime column.
@@ -105,5 +105,5 @@ class StampProvider extends FluentProvider<Stamp> {
   Stamp get modelSample => Stamp(at: DateTime.utc(2000));
 
   @override
-  Stamp fromCacheJson(Map<String, dynamic> json) => Stamp(id: json['id'] as int?, at: json['at'] as DateTime, label: json['label'] as String? ?? '');
+  Stamp fromJson(Map<String, dynamic> json) => Stamp(id: json['id'] as int?, at: json['at'] as DateTime, label: json['label'] as String? ?? '');
 }

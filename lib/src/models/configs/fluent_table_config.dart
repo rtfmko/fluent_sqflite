@@ -44,7 +44,7 @@ class FluentTableConfig {
   final List<String>? serverKey;
 
   /// Where the keys of batched `findById` / `findByIds` lookups of this table come from (`fromModels` when the
-  /// model's `fromCacheJson` changes the key); `null` follows the database / global setting.
+  /// model's `fromJson` changes the key); `null` follows the database / global setting.
   final FluentBatchKeys? batchKeys;
 
   /// Creates the settings of a table.

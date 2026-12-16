@@ -1,4 +1,4 @@
-part of '../core/fluent_sqlite_internal.dart';
+part of '../core/fluent_sqflite_internal.dart';
 
 /// Dart values → SQLite values for columns without a converter, through the built-in codecs ([FluentTypeCodecs])
 /// with the table's [FluentTableConfig]. Type special cases belong in the codecs, never here.

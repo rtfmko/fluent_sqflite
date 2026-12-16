@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../fluent_sqlite_internal.dart';
+part of '../fluent_sqflite_internal.dart';
 
 /// A sliding count of events (calls of one kind on one table) within [FluentAnalyzer.window].
 class _Burst {
@@ -304,7 +304,7 @@ class FluentAnalyzer {
           table: table,
           title: 'Declare the values of the enum field "$table.${c.name}"',
           details: '$model stores an enum in "${c.name}" but enumValues does not list its values, so reads return the stored String '
-              '(fromCacheJson casting it to the enum fails) and filters compare names by hand.',
+              '(fromJson casting it to the enum fails) and filters compare names by hand.',
           fix: 'Add the enum to enumValues of $model: {"column": EnumType.values}.',
           code: 'class $model extends FluentStorable {\n'
               '  @override\n'

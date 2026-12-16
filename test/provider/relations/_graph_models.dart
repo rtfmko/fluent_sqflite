@@ -163,7 +163,7 @@ class OwnerProvider extends FluentProvider<Owner> {
   Owner get modelSample => Owner(name: '');
 
   @override
-  Owner fromCacheJson(Map<String, dynamic> json) => Owner(
+  Owner fromJson(Map<String, dynamic> json) => Owner(
     id: json['id'] as int?,
     name: json['name'] as String,
     boss: json['boss'] as Person?,
@@ -180,7 +180,7 @@ class OwnerProvider extends FluentProvider<Owner> {
 }
 
 /// Owners whose lists are never null: a relation the read did not load gets an empty list (a growable `[]`, or the
-/// shared `const []` with [constDefaults]), like most apps write `fromCacheJson`.
+/// shared `const []` with [constDefaults]), like most apps write `fromJson`.
 class DenseOwnerProvider extends OwnerProvider {
   DenseOwnerProvider({this.constDefaults = false});
 
@@ -189,8 +189,8 @@ class DenseOwnerProvider extends OwnerProvider {
   List<M> _or<M>(List<M>? v) => v ?? (constDefaults ? const [] : <M>[]);
 
   @override
-  Owner fromCacheJson(Map<String, dynamic> json) {
-    final Owner o = super.fromCacheJson(json);
+  Owner fromJson(Map<String, dynamic> json) {
+    final Owner o = super.fromJson(json);
     return Owner(
       id: o.id,
       name: o.name,
@@ -216,7 +216,7 @@ class PersonProvider extends FluentProvider<Person> {
   Person get modelSample => Person(name: '');
 
   @override
-  Person fromCacheJson(Map<String, dynamic> json) => Person(id: json['id'] as int?, name: json['name'] as String);
+  Person fromJson(Map<String, dynamic> json) => Person(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class ProfileProvider extends FluentProvider<Profile> {
@@ -227,7 +227,7 @@ class ProfileProvider extends FluentProvider<Profile> {
   Profile get modelSample => Profile(bio: '');
 
   @override
-  Profile fromCacheJson(Map<String, dynamic> json) => Profile(id: json['id'] as int?, bio: json['bio'] as String);
+  Profile fromJson(Map<String, dynamic> json) => Profile(id: json['id'] as int?, bio: json['bio'] as String);
 }
 
 class KidProvider extends FluentProvider<Kid> {
@@ -238,7 +238,7 @@ class KidProvider extends FluentProvider<Kid> {
   Kid get modelSample => Kid(text: '');
 
   @override
-  Kid fromCacheJson(Map<String, dynamic> json) => Kid(id: json['id'] as int?, text: json['text'] as String, n: json['n'] as int);
+  Kid fromJson(Map<String, dynamic> json) => Kid(id: json['id'] as int?, text: json['text'] as String, n: json['n'] as int);
 }
 
 class TagProvider extends FluentProvider<Tag> {
@@ -249,7 +249,7 @@ class TagProvider extends FluentProvider<Tag> {
   Tag get modelSample => Tag(ns: '', label: '');
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) => Tag(ns: json['ns'] as String, label: json['label'] as String, title: json['title'] as String);
+  Tag fromJson(Map<String, dynamic> json) => Tag(ns: json['ns'] as String, label: json['label'] as String, title: json['title'] as String);
 }
 
 class NoteProvider extends FluentProvider<Note> {
@@ -260,7 +260,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
 }
 
 class GroupProvider extends FluentProvider<Group> {
@@ -271,7 +271,7 @@ class GroupProvider extends FluentProvider<Group> {
   Group get modelSample => Group(title: '');
 
   @override
-  Group fromCacheJson(Map<String, dynamic> json) => Group(id: json['id'] as int?, title: json['title'] as String);
+  Group fromJson(Map<String, dynamic> json) => Group(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class MembershipProvider extends FluentProvider<Membership> {
@@ -282,7 +282,7 @@ class MembershipProvider extends FluentProvider<Membership> {
   Membership get modelSample => Membership(role: '');
 
   @override
-  Membership fromCacheJson(Map<String, dynamic> json) =>
+  Membership fromJson(Map<String, dynamic> json) =>
       Membership(id: json['id'] as int?, role: json['role'] as String, owner: json['owner'] as Owner?, group: json['group'] as Group?);
 }
 

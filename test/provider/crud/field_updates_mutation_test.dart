@@ -40,7 +40,7 @@ class FlexProvider extends FluentProvider<Flex> {
   Flex get modelSample => Flex();
 
   @override
-  Flex fromCacheJson(Map<String, dynamic> json) => Flex(id: json['id'] as int?, v: json['v'], w: json['w'], qty: json['qty'] as int? ?? 0, flag: json['flag'] as bool? ?? false, label: json['label'] as String? ?? '');
+  Flex fromJson(Map<String, dynamic> json) => Flex(id: json['id'] as int?, v: json['v'], w: json['w'], qty: json['qty'] as int? ?? 0, flag: json['flag'] as bool? ?? false, label: json['label'] as String? ?? '');
 }
 
 void main() {

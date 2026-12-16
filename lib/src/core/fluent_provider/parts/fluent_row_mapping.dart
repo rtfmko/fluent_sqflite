@@ -73,7 +73,7 @@ class _FluentRowPlan<T extends FluentStorable> {
 
   /// Builds the model of [row] (relation values already typed); problems that do not stop it go to [warnings].
   T build(Map<String, dynamic> row, List<_MappingWarning> warnings) {
-    // The reader's bookkeeping of unloaded relations is applied after the factory: fromCacheJson never sees it.
+    // The reader's bookkeeping of unloaded relations is applied after the factory: fromJson never sees it.
     final Object? unloaded = row['_unloaded_relations'];
     // One pass drops the internal, hidden and bookkeeping columns (no extra copy of every row).
     final Map<String, dynamic> json = decodeRow(row, warnings, drop: hidden, dropUnloaded: unloaded != null);
@@ -92,7 +92,7 @@ class _FluentRowPlan<T extends FluentStorable> {
         hint: e is TypeError
             ? 'Read values with the types listed above. JSON lists/maps arrive as List<dynamic> / Map<String, dynamic>: use '
                   '(json["tags"] as List?)?.cast<String>(). Enums without enumValues arrive as their stored value (String, or int with storeEnumsAsNames: false). Nullable columns need `as T?`.'
-            : 'fromCacheJson of the provider (or its isolateFactory) threw for this row; the values it received are listed above.',
+            : 'fromJson of the provider (or its isolateFromJson) threw for this row; the values it received are listed above.',
         cause: e,
         stackTrace: st,
       );
@@ -288,7 +288,7 @@ class _FluentRowPlan<T extends FluentStorable> {
 }
 
 /// Turning query results into models without blocking the UI: big lists are sliced across frames on the UI isolate,
-/// or mapped in a background isolate (see `FluentConfig.isolateMapping` and [FluentProvider.isolateFactory]).
+/// or mapped in a background isolate (see `FluentConfig.isolateMapping` and [FluentProvider.isolateFromJson]).
 extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
   /// Pads ISO-8601 text written by earlier versions (three-digit fraction, `...:00.123Z`) to the six digits the library
   /// writes now, in every column that holds library ISO text (columns of a `FluentIsoDateTimeConverter`; date columns
@@ -378,7 +378,7 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
   bool _useIsolate(int rows, FluentConfig config) {
     final FluentIsolateMapping mode = _isolateMapping(config);
     if (mode == FluentIsolateMapping.never) return false;
-    final T Function(Map<String, dynamic> json)? factory = isolateFactory;
+    final T Function(Map<String, dynamic> json)? factory = isolateFromJson;
     if (mode == FluentIsolateMapping.always) {
       if (factory == null) _suggestIsolateFactory(null, rows);
       return factory != null;
@@ -413,7 +413,7 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
     }
     if (rows.length >= 50) {
       FluentTableStatsTracker().recordMapping(dbName, tableName, work.elapsedMicroseconds / rows.length);
-      if (_isolateMapping(config) == FluentIsolateMapping.smart && isolateFactory == null && rows.length >= _isolateMinRows && work.elapsedMicroseconds >= _isolateAboveMicros) {
+      if (_isolateMapping(config) == FluentIsolateMapping.smart && isolateFromJson == null && rows.length >= _isolateMinRows && work.elapsedMicroseconds >= _isolateAboveMicros) {
         _suggestIsolateFactory(work.elapsedMicroseconds / 1000, rows.length);
       }
     }
@@ -462,7 +462,7 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
         'Rows of "$tableName" cannot be mapped in a background isolate; the next $_isolateBackoff batch(es) are mapped on the UI isolate, then it is tried again.',
         table: tableName,
         tag: '$tableName:isolate',
-        hint: 'isolateFactory must be a static or top-level function (e.g. $modelType.fromJson), not a closure over the provider, and '
+        hint: 'isolateFromJson must be a static or top-level function (e.g. $modelType.fromJson), not a closure over the provider, and '
             'converters must not hold non-sendable objects (database handles, streams, ports).',
         error: e,
         stackTrace: s,
@@ -480,15 +480,15 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
         table: tableName,
         title: 'Map big lists of "$tableName" in the background',
         details: millis == null
-            ? 'isolateMapping is "always", but $runtimeType has no isolateFactory, so its lists are mapped on the UI isolate.'
+            ? 'isolateMapping is "always", but $runtimeType has no isolateFromJson, so its lists are mapped on the UI isolate.'
             : 'Turning $rows rows into $model takes ~${millis.round()} ms on the UI isolate (sliced across frames). '
-                'With an isolateFactory the library maps such lists in a background isolate.',
-        fix: 'Give $runtimeType an isolateFactory (a static function of $model, no access to the provider).',
+                'With an isolateFromJson the library maps such lists in a background isolate.',
+        fix: 'Give $runtimeType an isolateFromJson (a static function of $model, no access to the provider).',
         code: 'class $runtimeType extends FluentProvider<$model> {\n'
             '  @override\n'
-            '  $model Function(Map<String, dynamic> json)? get isolateFactory => $model.fromJson;\n'
+            '  $model Function(Map<String, dynamic> json)? get isolateFromJson => $model.fromJson;\n'
             '}\n'
-            '// In $model: a static factory with the body of fromCacheJson (no access to the provider):\n'
+            '// In $model: a static factory with the body of fromJson (no access to the provider):\n'
             '// static $model fromJson(Map<String, dynamic> json) => $model(...);',
       ),
     );

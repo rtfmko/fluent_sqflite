@@ -10,7 +10,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

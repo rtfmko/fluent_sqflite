@@ -57,7 +57,7 @@ class ProjProvider extends FluentProvider<Proj> {
   Proj get modelSample => Proj();
 
   @override
-  Proj fromCacheJson(Map<String, dynamic> json) => Proj(id: json['id'] as int?, name: json['name'] as String? ?? '', tasks: (json['tasks'] as List?)?.cast<Task>());
+  Proj fromJson(Map<String, dynamic> json) => Proj(id: json['id'] as int?, name: json['name'] as String? ?? '', tasks: (json['tasks'] as List?)?.cast<Task>());
 }
 
 class TeamProvider extends FluentProvider<Team> {
@@ -68,7 +68,7 @@ class TeamProvider extends FluentProvider<Team> {
   Team get modelSample => Team();
 
   @override
-  Team fromCacheJson(Map<String, dynamic> json) => Team(id: json['id'] as int?, name: json['name'] as String? ?? '', tasks: (json['tasks'] as List?)?.cast<Task>());
+  Team fromJson(Map<String, dynamic> json) => Team(id: json['id'] as int?, name: json['name'] as String? ?? '', tasks: (json['tasks'] as List?)?.cast<Task>());
 }
 
 class TaskProvider extends FluentProvider<Task> {
@@ -79,7 +79,7 @@ class TaskProvider extends FluentProvider<Task> {
   Task get modelSample => Task();
 
   @override
-  Task fromCacheJson(Map<String, dynamic> json) => Task(id: json['id'] as int?, title: json['title'] as String? ?? '');
+  Task fromJson(Map<String, dynamic> json) => Task(id: json['id'] as int?, title: json['title'] as String? ?? '');
 }
 
 // --- Three levels without soft delete, with a many-to-many and a reference ----------------------------------------------
@@ -158,7 +158,7 @@ class FolderProvider extends FluentProvider<Folder> {
   Folder get modelSample => Folder();
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String? ?? '', pages: (json['pages'] as List?)?.cast<Page>(), labels: (json['labels'] as List?)?.cast<Label>());
+  Folder fromJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String? ?? '', pages: (json['pages'] as List?)?.cast<Page>(), labels: (json['labels'] as List?)?.cast<Label>());
 }
 
 class PageProvider extends FluentProvider<Page> {
@@ -169,7 +169,7 @@ class PageProvider extends FluentProvider<Page> {
   Page get modelSample => Page();
 
   @override
-  Page fromCacheJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String? ?? '', lines: (json['lines'] as List?)?.cast<Line>(), editor: json['editor'] as Editor?);
+  Page fromJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String? ?? '', lines: (json['lines'] as List?)?.cast<Line>(), editor: json['editor'] as Editor?);
 }
 
 class LineProvider extends FluentProvider<Line> {
@@ -180,7 +180,7 @@ class LineProvider extends FluentProvider<Line> {
   Line get modelSample => Line();
 
   @override
-  Line fromCacheJson(Map<String, dynamic> json) => Line(id: json['id'] as int?, text: json['text'] as String? ?? '');
+  Line fromJson(Map<String, dynamic> json) => Line(id: json['id'] as int?, text: json['text'] as String? ?? '');
 }
 
 class LabelProvider extends FluentProvider<Label> {
@@ -191,7 +191,7 @@ class LabelProvider extends FluentProvider<Label> {
   Label get modelSample => Label();
 
   @override
-  Label fromCacheJson(Map<String, dynamic> json) => Label(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Label fromJson(Map<String, dynamic> json) => Label(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 class EditorProvider extends FluentProvider<Editor> {
@@ -202,7 +202,7 @@ class EditorProvider extends FluentProvider<Editor> {
   Editor get modelSample => Editor();
 
   @override
-  Editor fromCacheJson(Map<String, dynamic> json) => Editor(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Editor fromJson(Map<String, dynamic> json) => Editor(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 // --- A polymorphic reference that is cleared, not deleted -----------------------------------------------------------------
@@ -241,7 +241,7 @@ class ClipProvider extends FluentProvider<Clip> {
   Clip get modelSample => Clip();
 
   @override
-  Clip fromCacheJson(Map<String, dynamic> json) => Clip(id: json['id'] as int?, title: json['title'] as String? ?? '');
+  Clip fromJson(Map<String, dynamic> json) => Clip(id: json['id'] as int?, title: json['title'] as String? ?? '');
 }
 
 class RemarkProvider extends FluentProvider<Remark> {
@@ -252,7 +252,7 @@ class RemarkProvider extends FluentProvider<Remark> {
   Remark get modelSample => Remark();
 
   @override
-  Remark fromCacheJson(Map<String, dynamic> json) => Remark(id: json['id'] as int?, text: json['text'] as String? ?? '', target: json['target'] as FluentStorable?);
+  Remark fromJson(Map<String, dynamic> json) => Remark(id: json['id'] as int?, text: json['text'] as String? ?? '', target: json['target'] as FluentStorable?);
 }
 
 void main() {

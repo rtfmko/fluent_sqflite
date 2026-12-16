@@ -7,9 +7,11 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_benchmark/fluent_sqflite_benchmark.dart';
+import 'package:flutter/material.dart';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Model and provider
@@ -39,10 +41,10 @@ class ArticleProvider extends FluentProvider<Article> {
   Article get modelSample => Article(title: '', likes: 0);
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) => Article.fromJson(json);
+  Article fromJson(Map<String, dynamic> json) => Article.fromJson(json);
 
   @override
-  Article Function(Map<String, dynamic> json)? get isolateFactory => Article.fromJson;
+  Article Function(Map<String, dynamic> json)? get isolateFromJson => Article.fromJson;
 }
 
 enum AppDb implements FluentDbKey {

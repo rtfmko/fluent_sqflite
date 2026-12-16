@@ -70,7 +70,7 @@ class ShelfProvider extends FluentProvider<Shelf> {
   Shelf get modelSample => Shelf();
 
   @override
-  Shelf fromCacheJson(Map<String, dynamic> json) => Shelf(
+  Shelf fromJson(Map<String, dynamic> json) => Shelf(
     id: json['id'] as int?,
     name: json['name'] as String? ?? '',
     books: (json['books'] as List?)?.cast<Book>(),
@@ -87,7 +87,7 @@ class BookProvider extends FluentProvider<Book> {
   Book get modelSample => Book();
 
   @override
-  Book fromCacheJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String? ?? '', rank: json['rank'] as int? ?? 0);
+  Book fromJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String? ?? '', rank: json['rank'] as int? ?? 0);
 }
 
 class TopicProvider extends FluentProvider<Topic> {
@@ -98,7 +98,7 @@ class TopicProvider extends FluentProvider<Topic> {
   Topic get modelSample => Topic();
 
   @override
-  Topic fromCacheJson(Map<String, dynamic> json) => Topic(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Topic fromJson(Map<String, dynamic> json) => Topic(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 class CardProvider extends FluentProvider<Card> {
@@ -109,7 +109,7 @@ class CardProvider extends FluentProvider<Card> {
   Card get modelSample => Card();
 
   @override
-  Card fromCacheJson(Map<String, dynamic> json) => Card(id: json['id'] as int?, label: json['label'] as String? ?? '', shelf: json['shelf'] as Shelf?);
+  Card fromJson(Map<String, dynamic> json) => Card(id: json['id'] as int?, label: json['label'] as String? ?? '', shelf: json['shelf'] as Shelf?);
 }
 
 void main() {

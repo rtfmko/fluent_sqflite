@@ -29,7 +29,7 @@ class _ItemProvider extends FluentProvider<_Item> {
   _Item get modelSample => _Item(title: '');
 
   @override
-  _Item fromCacheJson(Map<String, dynamic> json) => _Item(id: json['id'] as int?, title: json['title'] as String);
+  _Item fromJson(Map<String, dynamic> json) => _Item(id: json['id'] as int?, title: json['title'] as String);
 }
 
 // --- MAP-2 / MAP-3: RegExp ----------------------------------------------------------------------------------------
@@ -52,7 +52,7 @@ class _PatternProvider extends FluentProvider<_Pattern> {
   _Pattern get modelSample => _Pattern(regex: RegExp('x'));
 
   @override
-  _Pattern fromCacheJson(Map<String, dynamic> json) => _Pattern(id: json['id'] as int?, regex: json['regex'] as RegExp);
+  _Pattern fromJson(Map<String, dynamic> json) => _Pattern(id: json['id'] as int?, regex: json['regex'] as RegExp);
 }
 
 // --- MAP-4: explicit converter whose stored form is not a plain SQLite value -----------------------------------------
@@ -92,7 +92,7 @@ class _StampedProvider extends FluentProvider<_Stamped> {
   List<FluentDbColumn> get missingColumns => [FluentDbColumn.converted('stamp', const _UtcConverter())];
 
   @override
-  _Stamped fromCacheJson(Map<String, dynamic> json) => _Stamped(id: json['id'] as int?, stamp: json['stamp'] as DateTime);
+  _Stamped fromJson(Map<String, dynamic> json) => _Stamped(id: json['id'] as int?, stamp: json['stamp'] as DateTime);
 }
 
 // --- MAP-5: an enum value that no longer exists in enumValues --------------------------------------------------------
@@ -118,7 +118,7 @@ class _TaskProvider extends FluentProvider<_Task> {
   _Task get modelSample => _Task(mood: _Mood.on);
 
   @override
-  _Task fromCacheJson(Map<String, dynamic> json) => _Task(id: json['id'] as int?, mood: json['mood'] as _Mood?);
+  _Task fromJson(Map<String, dynamic> json) => _Task(id: json['id'] as int?, mood: json['mood'] as _Mood?);
 }
 
 // --- MAP-6 / MAP-7: precision of DateTime and double ------------------------------------------------------------------
@@ -142,7 +142,7 @@ class _ReadingProvider extends FluentProvider<_Reading> {
   _Reading get modelSample => _Reading(value: 1, at: DateTime(2000));
 
   @override
-  _Reading fromCacheJson(Map<String, dynamic> json) => _Reading(id: json['id'] as int?, value: json['value'] as double?, at: json['at'] as DateTime?);
+  _Reading fromJson(Map<String, dynamic> json) => _Reading(id: json['id'] as int?, value: json['value'] as double?, at: json['at'] as DateTime?);
 }
 
 // --- Built-in types that must round-trip --------------------------------------------------------------------------
@@ -170,7 +170,7 @@ class _MixedProvider extends FluentProvider<_Mixed> {
   _Mixed get modelSample => _Mixed(locale: const Locale('en'), color: const Color(0xFF000000), time: const TimeOfDay(hour: 0, minute: 0), spent: Duration.zero, big: BigInt.zero, uri: Uri());
 
   @override
-  _Mixed fromCacheJson(Map<String, dynamic> json) => _Mixed(
+  _Mixed fromJson(Map<String, dynamic> json) => _Mixed(
     id: json['id'] as int?,
     locale: json['locale'] as Locale,
     color: json['color'] as Color,

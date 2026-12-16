@@ -75,7 +75,7 @@ enum FluentIssueKind {
   bigRead(FluentIssueType.hint),
 
   /// Batched `findById` lookups read the keys of the stored rows (`FluentBatchKeys.fromRows`), but a returned model has
-  /// another key than its row (its `fromCacheJson` changes the key). The library took the key from the model for those
+  /// another key than its row (its `fromJson` changes the key). The library took the key from the model for those
   /// rows; `FluentTableConfig.batchKeys: FluentBatchKeys.fromModels` does it for every row.
   batchKeysMismatch(FluentIssueType.hint),
 
@@ -91,7 +91,7 @@ enum FluentIssueKind {
   /// A single write took long.
   slowWrite(FluentIssueType.hint),
 
-  /// Big lists would map faster in a background isolate (`isolateFactory`).
+  /// Big lists would map faster in a background isolate (`isolateFromJson`).
   isolate(FluentIssueType.hint),
 
   /// A relation filter needs an index on the reference column (`indexReferences` is off).
@@ -189,6 +189,9 @@ enum FluentIssueKind {
 
   /// One model type is stored in several tables: calls by type cannot choose.
   sharedModelType(FluentIssueType.warning),
+
+  /// A case-insensitive condition got letters outside ASCII, whose case SQLite does not ignore.
+  asciiCaseOnly(FluentIssueType.hint),
 
   /// Tables reference each other in a cycle.
   circularReference(FluentIssueType.warning),

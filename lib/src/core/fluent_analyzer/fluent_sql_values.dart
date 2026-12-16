@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../fluent_sqlite_internal.dart';
+part of '../fluent_sqflite_internal.dart';
 
 /// The string literals of a raw SQL text, found by a scan that skips quoted identifiers and comments.
 class _SqlText {

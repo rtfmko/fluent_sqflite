@@ -53,7 +53,7 @@ class V1AuthorProvider extends FluentProvider<V1Author> {
   V1Author get modelSample => V1Author(name: '');
 
   @override
-  V1Author fromCacheJson(Map<String, dynamic> json) =>
+  V1Author fromJson(Map<String, dynamic> json) =>
       V1Author(id: json['id'] as int?, name: json['name'] as String, born: json['born'] as DateTime?, rating: (json['rating'] as num).toDouble(), active: json['active'] as bool);
 }
 
@@ -62,7 +62,7 @@ class V1BookProvider extends FluentProvider<V1Book> {
   V1Book get modelSample => V1Book(title: '');
 
   @override
-  V1Book fromCacheJson(Map<String, dynamic> json) => V1Book(id: json['id'] as int?, title: json['title'] as String, pages: json['pages'] as int, authorId: json['author_id'] as int?);
+  V1Book fromJson(Map<String, dynamic> json) => V1Book(id: json['id'] as int?, title: json['title'] as String, pages: json['pages'] as int, authorId: json['author_id'] as int?);
 }
 
 void main() {

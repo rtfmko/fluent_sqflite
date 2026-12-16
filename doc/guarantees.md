@@ -78,7 +78,7 @@ row count; the schema fuzz.
 
 **G29. Exactly what was asked.** A read returns exactly the requested rows and fields (no `_fs_metadata`,
 `sync_version`, `synced_version`, `sync_changed_at`, `expiry_date` or archives unless asked, also for `findMaps()` without columns and for
-`fromCacheJson`); a save stores exactly the model's fields; an update or patch changes only the given fields;
+`fromJson`); a save stores exactly the model's fields; an update or patch changes only the given fields;
 `updateAll` returns the number of distinct rows it updated. *Tested by:* byte-for-byte comparisons of untouched rows
 and columns.
 
@@ -174,7 +174,7 @@ beyond int64, into an `INTEGER` / `REAL` column is refused (`unsupportedValue`; 
 database or stop the library. *Tested by:* a catalogue of settings, random settings between restarts.
 
 **G28. Wrong models never cost data.** Misdeclared models, relations and keys (duplicate or missing columns, a key that
-changes type, relations to unregistered or ambiguous models, cycles, `buildJson` / `fromCacheJson` that disagree or
+changes type, relations to unregistered or ambiguous models, cycles, `buildJson` / `fromJson` that disagree or
 throw, an empty table name) are refused with a typed error or handled with a warning (duplicate column names:
 `schemaFallback`), never data loss, never a broken file. `missingColumns` may override a `buildJson` field (a
 converter) without a warning. *Tested by:* a catalogue of bad models.

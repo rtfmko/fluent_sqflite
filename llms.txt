@@ -5,6 +5,9 @@
 > trash, streams live queries, pages with cursors, syncs with servers and explains every error with a code and a hint.
 > Version 2.0.0. Never write SQL for model tables; raw SQL (rawQuery / execute) is only an escape hatch.
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` (models, reads, writes) plus, when needed, `accounts.dart`,
+`sync.dart`, `schema.dart` (migrations, converters, column types) and `diagnostics.dart` (logging, issues, tuner).
+
 ## Start here
 
 - [README](README.md): install, quick start (model → provider → FluentDb.init → save / find / watch / findPage)
@@ -13,9 +16,9 @@
 
 ## Agent skills (install: dart run skills@ get -p fluent_sqflite)
 
-- [Models](skills/fluent-sqflite-models/SKILL.md): FluentStorable, FluentProvider, keys, column types and options, enums, converters, expiry, mixins
-- [Setup and lifecycle](skills/fluent-sqflite-setup/SKILL.md): FluentDb.init, FluentGroup, FluentConfig / FluentDbConfig (pragmas) / FluentTableConfig, diagnostics and tuner, ExecutionPolicy, pauseQueue, close / restart / deleteDatabases
-- [Reading](skills/fluent-sqflite-queries/SKILL.md): find, FluentFilter, relation filters, search, aggregates, findPage / FluentCursor, watch, rawQuery
+- [Models](skills/fluent-sqflite-models/SKILL.md): FluentStorable, FluentProvider, FluentProvider.table, keys, column types and options, enums, converters, expiry, mixins
+- [Setup and lifecycle](skills/fluent-sqflite-setup/SKILL.md): FluentDb.init, FluentGroup (dbKey optional: fluent.db), FluentConfig / FluentDbConfig (pragmas) / FluentTableConfig, diagnostics and tuner, ExecutionPolicy, pauseQueue, close / restart / deleteDatabases
+- [Reading](skills/fluent-sqflite-queries/SKILL.md): find, findOne, FluentFilter, typed columns (FluentColumn, FluentTextColumn, FluentOrder), relation filters, search, aggregates, findPage / FluentCursor, watch, rawQuery
 - [Writing](skills/fluent-sqflite-writes/SKILL.md): save strategies, FluentSaveResult, conflictOn, updates, soft delete, transactions, clear
 - [Relations](skills/fluent-sqflite-relations/SKILL.md): one, oneOwned, many, manyToMany, through, oneOf, auto, relations found in buildJson, loading, attach / detach
 - [Schema changes](skills/fluent-sqflite-schema/SKILL.md): automatic sync, FluentDbMigration, archive, quarantine, planMigrations / onMigrationPlan, schemaReport

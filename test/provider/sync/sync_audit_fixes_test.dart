@@ -23,7 +23,7 @@ class FNoteProvider extends FluentProvider<FNote> with FluentSyncable<FNote> {
   FNote get modelSample => FNote(text: '');
 
   @override
-  FNote fromCacheJson(Map<String, dynamic> json) => FNote(id: json['id'] as int?, text: json['text'] as String);
+  FNote fromJson(Map<String, dynamic> json) => FNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class FStamped extends FluentStorable with FluentTimestamps {
@@ -47,7 +47,7 @@ class FStampedProvider extends FluentProvider<FStamped> with FluentSyncable<FSta
   FStamped get modelSample => FStamped(text: '');
 
   @override
-  FStamped fromCacheJson(Map<String, dynamic> json) => FStamped(id: json['id'] as int?, text: json['text'] as String);
+  FStamped fromJson(Map<String, dynamic> json) => FStamped(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

@@ -33,7 +33,7 @@ class ConfiguredProvider extends DynamicProvider {
   DynamicModel get modelSample => ConfiguredModel(spec, config);
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) => ConfiguredModel(spec, config, values: json);
+  DynamicModel fromJson(Map<String, dynamic> json) => ConfiguredModel(spec, config, values: json);
 }
 
 Future<List<String>> names(Database db, {String? like}) async =>

@@ -53,7 +53,7 @@ void main() {
   });
 
   test('FluentDb statics mirror the provider', () {
-    final List<String> gaps = parityGaps(statics, provider, extra: {'dbKey'}, mirrorOnly: _staticsOnly, sourceOnly: _providerOnly, ignore: _staticsKnown);
+    final List<String> gaps = parityGaps(statics, provider, extra: {'dbKey'}, mirrorOnly: _staticsOnly, sourceOnly: _providerOnly);
     expect(gaps, isEmpty, reason: 'Give the FluentDb static the same named parameters as the provider call (or list why not):\n${gaps.join('\n')}');
   });
 
@@ -63,7 +63,7 @@ void main() {
     // A static needs a model call only when it takes models.
     final Set<String> wanted = {...takeModels, for (final String name in models.keys) _modelAlias[name] ?? name};
     source.removeWhere((name, _) => !wanted.contains(name));
-    final List<String> gaps = parityGaps(models, source, alias: _modelAlias, extra: {'dbKey'}, ignore: _modelsKnown);
+    final List<String> gaps = parityGaps(models, source, alias: _modelAlias, extra: {'dbKey'});
     expect(gaps, isEmpty, reason: 'Give the model extension the same named parameters as the FluentDb static (or list why not):\n${gaps.join('\n')}');
   });
 
@@ -124,32 +124,10 @@ const Set<String> _staticsOnly = {
 /// Provider calls with no FluentDb static.
 const Set<String> _providerOnly = {
   // Implemented by each provider subclass.
-  'fromCacheJson',
-};
-
-/// Real gaps of the statics found when the test was written; planned for dev.7
-/// (TODO.md, "Mirror parity gaps").
-const Set<String> _staticsKnown = {
-  'syncWithServer:cancel',
-  'watch:coalesce = const Duration(milliseconds: 16)',
-  'watchById:coalesce = const Duration(milliseconds: 16)',
-  'watchSyncStatus:coalesce = const Duration(milliseconds: 16)',
-  'watchValue:coalesce = const Duration(milliseconds: 16)',
-  'watchRemote:fetch',
-  'watchRemote:required fetch',
-  'watchRemote:fetchPage',
+  'fromJson',
+  'fromCacheJson', // the deprecated name
 };
 
 /// Model calls named differently from their FluentDb static.
 const Map<String, String> _modelAlias = {'refresh': 'findById'};
 
-/// Real gaps of the model extensions found when the test was written; planned for dev.7
-/// (TODO.md, "Mirror parity gaps").
-const Set<String> _modelsKnown = {
-  'findParents:includeExpired = false',
-  'findParents:policy = const ExecutionPolicy()',
-  'findRelated:includeExpired = false',
-  'findRelated:policy = const ExecutionPolicy()',
-  'refresh:includeExpired = false',
-  'refresh:policy = const ExecutionPolicy()',
-};

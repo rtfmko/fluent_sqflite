@@ -36,7 +36,7 @@ class FItems extends FluentProvider<FItem> with FluentSyncable<FItem> {
   FItem get modelSample => FItem(name: '');
 
   @override
-  FItem fromCacheJson(Map<String, dynamic> json) => FItem(id: json['id'] as int?, name: json['name'] as String);
+  FItem fromJson(Map<String, dynamic> json) => FItem(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class FNote extends FluentStorable {
@@ -60,7 +60,7 @@ class FNotes extends FluentProvider<FNote> with FluentSyncable<FNote> {
   FNote get modelSample => FNote(name: '');
 
   @override
-  FNote fromCacheJson(Map<String, dynamic> json) => FNote(id: json['id'] as int?, name: json['name'] as String);
+  FNote fromJson(Map<String, dynamic> json) => FNote(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// The reference of one local row.

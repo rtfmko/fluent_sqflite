@@ -155,7 +155,7 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
         Tests: `test/accounts/sign_out_drain_test.dart` "fresh sign-in while retired", `account_worker_test.dart`.
   - [ ] `accountStatus(id)` counts only the current database of an id, not the copies of earlier sign-ins that still
         drain.
-  - [ ] Calls with `account:` into a retired account still run (P10 `accountClosed` not used yet).
+  - [x] Writes with `account:` into a retired account fail with `accountClosed` (reads work).
   - [x] Secrets of a deleted account are removed (A12: `FluentLifecycleHooks.accountDeleted`, hooked by `FluentSecrets.open`).
   - [x] A background worker syncs accounts and drains retired ones (A12); the start-up deletion of marked files checks
         a worker's claim (A12).
@@ -202,11 +202,11 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
       it); `FluentSecrets.open` hooks `FluentSecrets.account(id).remove()` there. The start-up finish of a marked deletion
       first reads the file's `__fluent_sync_owner`: a live worker claim keeps it for a later start. Tests:
       `test/accounts/account_worker_test.dart`, `packages/fluent_sqflite_background/test/secrets/account_secrets_test.dart`. Left:
-  - [ ] The worker uses the default `drainFor` (7 days): `FluentSyncSetup` does not carry the app's `FluentAccountsConfig`.
-  - [ ] `FluentDrainReport.sent` counts only what the app sent (a worker's sends of a retired account are not added).
-  - [ ] Secrets of an account deleted at a start before `FluentSecrets.open` ran are removed only at a later deletion
-        call (the hook is not there yet); a `FluentDb` account called `main` removes `FluentSecrets.main`.
-  - [ ] A worker run in the app's own isolate (`runTask` from the app) closes the app's databases at its end (as before).
+  - [x] The worker uses the app's `drainFor` (stored in the account registry).
+  - [x] `FluentDrainReport.sent` includes the worker's sends (stored in the registry).
+  - [x] Secrets of an account deleted at a start before `FluentSecrets.open` are removed when the store opens.
+  - [x] `runSync` in the app's own isolate keeps the app's databases open. `runTask` called from the app still closes
+        the app's `FluentSecrets` store (the task opens its own).
 - [x] Account status (A11, 2026-12-14): `FluentDb.accountStatus(id)` → `FluentAccountStatus` (state, queued calls,
       pending / sending / failed / sent / dead, `unsent`, `isBusy`, `isDraining`, last send / pull / sync) counted in the
       account's open databases (a closed account is not opened: counts 0; 2 reads per synced table + 2 for the outbox);
@@ -217,8 +217,8 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
       at a time, emitted when a status changed. Tests: `test/accounts/account_status_test.dart`. Left:
   - [ ] A closed account with unsent changes (signed out with `keep`, or not opened since the start) shows 0: counting
         it needs an open (read-only) of its file.
-  - [ ] `queued` includes the library's own bookkeeping (a sync run's report and purge), so `isBusy` can be true for a
-        moment after a run.
+  - [x] `queued` no longer includes the library's own bookkeeping (a sync run's report and purge), so a run
+        does not make `isBusy` flicker.
   - [ ] A background worker's progress is not in the status (A12).
   - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
 - [x] Watch and accounts (A5, 2026-12-14): a stream of a call by type (`watch`, `watchById`, `watchValue`,
@@ -254,24 +254,34 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
         sign-out drain).
   - [ ] Merge rules are synchronous and get models without relations; references in a merged model that still hold
         the moved row's values follow the new keys, the others stay.
-  - [ ] Composite keys and `oneOf` references are handled by the same code but have no dedicated test yet.
+  - [x] Composite keys and `oneOf` references: `test/accounts/move_account_safety_test.dart`.
   - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
 - [x] Background: setups built from `FluentSecrets.accounts()`, all accounts synced; the account's `db` in the store.
 - [x] Tests with two account databases syncing at once; docs.
 
 #### dev.6 follow-ups
 
-- [ ] A test for `attach` / `detach` refused into a retired account (`accountClosed`).
-- [ ] `accountRoutes == null`: retired accounts wait for `drainFor` (the app may send them itself); decide if this stays.
+- [x] A test for `attach` / `detach` refused into a retired account (`accountClosed`).
+- [x] `accountRoutes == null`: a retired account waits only while something is unsent (the app may send it itself);
+      the sync engine deletes it at its next run once nothing is left. Without a sync engine it waits for `drainFor`.
 - [ ] A background worker's progress is not in `accountStatus`.
 
-### dev.7: leftovers (sending after sign-out was done in dev.6, A10)
+### dev.7: public API, phase 1
 
-- 1.5 default dbKey: pick a fixed default file name (moved from dev.6 by the user, 2026-12-14).
-- [ ] Mirror parity gaps (found 2026-12-13, listed in `test/docs/mirror_parity_test.dart`): `FluentDb.syncWithServer`
-      lacks `cancel:`; `FluentDb.watch` / `watchById` / `watchSyncStatus` / `watchValue` lack `coalesce:`;
-      `FluentDb.watchRemote` requires `fetch:` and has no `fetchPage:`; `item.findParents` / `item.refresh` lack
-      `includeExpired:` / `policy:`, and so does `item.findRelated`.
+- [x] Split public imports (`accounts`, `sync`, `schema`, `diagnostics`), hide list, `SQLite*` settings → `Fluent*`.
+
+### dev.7: done (2026-12-16)
+
+- [x] Default `dbKey` (`fluent.db`), `FluentProvider.table`, mirror parity, `Fluent` names, reserved member names,
+      typed columns / `FluentOrder` / new filters, `findOne`, dev.6 tails.
+- [x] One word for model ↔ row mapping: `fromJson` / `isolateFromJson` (old names deprecated).
+- [x] CI: analyze with `--no-fatal-infos`, `master` in the triggers.
+
+### dev.8
+
+All limits, fixes and audits go here (decided 2026-12-16).
+
+- [ ] Clean up the 82 analyzer infos, then drop `--no-fatal-infos` in `.github/workflows/ci.yml`.
 
 ## Next feature: sync engine 2 — outbox, auto sync, background workers
 
@@ -504,10 +514,8 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
       stored for the next start — risky; revisit with device data. Battery / thermal hook (`FluentDb.reportDeviceState`).
 - [ ] Migration check script for Mac and Windows: run by hand or in CI, it checks the migrations when a project moves to a
       new version of the library (schema changes, `FluentDbMigration` hashes and bodies) and reports what needs attention.
-- [ ] `findOne(where)`: returns the first row matching a filter as `T?` (no `limit: 1` + `.first` by hand). Not `where` on
-      `findById`, which stays a key lookup. Decide what it does with several matches (first by `orderBy`, or an error).
-- [ ] Composite filters `FluentFilter.allOf([...])` (AND) and `FluentFilter.anyOf([...])` (OR), next to the existing
-      `and` / `or`. Empty list: `allOf([])` always true, `anyOf([])` always false.
+- [x] `findOne(where)`: the only match, throws when several match (`findFirst` takes the first).
+- [x] `FluentFilter.allOf([...])` / `anyOf([...])`.
 - [ ] Pre-launch check script: one command that checks that everything is right before the app starts. It runs all
       checks at once, prints every warning together, and for each one says how to fix it (idea only, not built yet).
 - [ ] A query counter for users (N+1 guards) in `fluent_sqflite_test`, through an own hook instead of

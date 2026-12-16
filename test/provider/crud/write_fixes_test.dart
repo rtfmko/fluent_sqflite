@@ -56,7 +56,7 @@ class SFolderProvider extends FluentProvider<SFolder> with FluentSyncable<SFolde
   SFolder get modelSample => SFolder(name: '');
 
   @override
-  SFolder fromCacheJson(Map<String, dynamic> json) => SFolder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<SPage>());
+  SFolder fromJson(Map<String, dynamic> json) => SFolder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<SPage>());
 }
 
 class SPageProvider extends FluentProvider<SPage> with FluentSyncable<SPage> {
@@ -67,7 +67,7 @@ class SPageProvider extends FluentProvider<SPage> with FluentSyncable<SPage> {
   SPage get modelSample => SPage(text: '');
 
   @override
-  SPage fromCacheJson(Map<String, dynamic> json) => SPage(id: json['id'] as int?, text: json['text'] as String, lines: (json['lines'] as List?)?.cast<SLine>());
+  SPage fromJson(Map<String, dynamic> json) => SPage(id: json['id'] as int?, text: json['text'] as String, lines: (json['lines'] as List?)?.cast<SLine>());
 }
 
 class SLineProvider extends FluentProvider<SLine> with FluentSyncable<SLine> {
@@ -78,7 +78,7 @@ class SLineProvider extends FluentProvider<SLine> with FluentSyncable<SLine> {
   SLine get modelSample => SLine(text: '');
 
   @override
-  SLine fromCacheJson(Map<String, dynamic> json) => SLine(id: json['id'] as int?, text: json['text'] as String);
+  SLine fromJson(Map<String, dynamic> json) => SLine(id: json['id'] as int?, text: json['text'] as String);
 }
 
 // --- A soft-deletable, syncable owner with soft-deletable, syncable children -----------------------------------------
@@ -115,7 +115,7 @@ class TFolderProvider extends FluentProvider<TFolder> with FluentSyncable<TFolde
   TFolder get modelSample => TFolder(name: '');
 
   @override
-  TFolder fromCacheJson(Map<String, dynamic> json) => TFolder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<TPage>());
+  TFolder fromJson(Map<String, dynamic> json) => TFolder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<TPage>());
 }
 
 class TPageProvider extends FluentProvider<TPage> with FluentSyncable<TPage> {
@@ -126,7 +126,7 @@ class TPageProvider extends FluentProvider<TPage> with FluentSyncable<TPage> {
   TPage get modelSample => TPage(text: '');
 
   @override
-  TPage fromCacheJson(Map<String, dynamic> json) => TPage(id: json['id'] as int?, text: json['text'] as String);
+  TPage fromJson(Map<String, dynamic> json) => TPage(id: json['id'] as int?, text: json['text'] as String);
 }
 
 // --- Polymorphic notes on posts owned by a blog ---------------------------------------------------------------------
@@ -181,7 +181,7 @@ class RBlogProvider extends FluentProvider<RBlog> {
   RBlog get modelSample => RBlog(name: '');
 
   @override
-  RBlog fromCacheJson(Map<String, dynamic> json) => RBlog(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<RPost>());
+  RBlog fromJson(Map<String, dynamic> json) => RBlog(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<RPost>());
 }
 
 class RPostProvider extends FluentProvider<RPost> {
@@ -192,7 +192,7 @@ class RPostProvider extends FluentProvider<RPost> {
   RPost get modelSample => RPost(title: '');
 
   @override
-  RPost fromCacheJson(Map<String, dynamic> json) => RPost(id: json['id'] as int?, title: json['title'] as String, notes: (json['notes'] as List?)?.cast<RNote>());
+  RPost fromJson(Map<String, dynamic> json) => RPost(id: json['id'] as int?, title: json['title'] as String, notes: (json['notes'] as List?)?.cast<RNote>());
 }
 
 class RNoteProvider extends FluentProvider<RNote> {
@@ -203,7 +203,7 @@ class RNoteProvider extends FluentProvider<RNote> {
   RNote get modelSample => RNote(text: '');
 
   @override
-  RNote fromCacheJson(Map<String, dynamic> json) => RNote(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
+  RNote fromJson(Map<String, dynamic> json) => RNote(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
 }
 
 // --- Type metadata, soft-deletable tickets with a server key ---------------------------------------------------------
@@ -227,7 +227,7 @@ class MetaNoteProvider extends FluentProvider<MetaNote> with FluentSyncable<Meta
   MetaNote get modelSample => MetaNote(title: '', syncedAt: DateTime.utc(2000));
 
   @override
-  MetaNote fromCacheJson(Map<String, dynamic> json) => MetaNote(id: json['id'] as int?, title: json['title'] as String, syncedAt: json['synced_at'] as DateTime?);
+  MetaNote fromJson(Map<String, dynamic> json) => MetaNote(id: json['id'] as int?, title: json['title'] as String, syncedAt: json['synced_at'] as DateTime?);
 }
 
 class STicket extends FluentStorable with FluentSoftDeletable {
@@ -255,7 +255,7 @@ class STicketProvider extends FluentProvider<STicket> with FluentSyncable<STicke
   STicket get modelSample => STicket(title: '');
 
   @override
-  STicket fromCacheJson(Map<String, dynamic> json) => STicket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
+  STicket fromJson(Map<String, dynamic> json) => STicket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
 }
 
 /// Pushes everything pending of [p] and returns the deleted keys it sent.

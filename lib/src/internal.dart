@@ -7,7 +7,7 @@
 
 export 'accounts/accounts.dart';
 export 'core/core.dart';
-export 'core/fluent_sqlite_internal.dart';
+export 'core/fluent_sqflite_internal.dart';
 export 'core/utils/utils.dart';
 export 'exceptions/exceptions.dart';
 export 'interfaces/interfaces.dart';

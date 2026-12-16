@@ -1,5 +1,5 @@
 // Edge cases of the row mapping: damaged and stale type metadata, converter columns with tags, isolate mapping
-// settings and the hint to add an isolateFactory.
+// settings and the hint to add an isolateFromJson.
 @Timeout(Duration(seconds: 30))
 library;
 
@@ -48,10 +48,10 @@ class ReadingProvider extends FluentProvider<Reading> {
   Reading get modelSample => Reading(label: '', value: 0, at: DateTime(2000));
 
   @override
-  Reading fromCacheJson(Map<String, dynamic> json) => Reading.fromJson(json);
+  Reading fromJson(Map<String, dynamic> json) => Reading.fromJson(json);
 
   @override
-  Reading Function(Map<String, dynamic> json)? get isolateFactory => withFactory ? Reading.fromJson : null;
+  Reading Function(Map<String, dynamic> json)? get isolateFromJson => withFactory ? Reading.fromJson : null;
 }
 
 void main() {
@@ -165,15 +165,15 @@ void main() {
   group('isolate mapping', () {
     Future<void> fill(ReadingProvider p, int n) => p.saveAll([for (int i = 1; i <= n; i++) Reading(id: i, label: 'r$i', value: i / 4, at: DateTime.utc(2030, 1, 1, 0, 0, i))]);
 
-    test('always without an isolateFactory maps on the UI isolate and suggests the factory once, with code to paste', () async {
+    test('always without an isolateFromJson maps on the UI isolate and suggests the factory once, with code to paste', () async {
       final ReadingProvider p = ReadingProvider(withFactory: false);
       await db.open([p], fluentConfig: const FluentConfig(isolateMapping: FluentIsolateMapping.always));
       await fill(p, 5);
       final List<Reading> found = await p.findAll(orderBy: 'id');
       expect(found.map((Reading r) => r.label), ['r1', 'r2', 'r3', 'r4', 'r5']);
       final FluentIssue issue = issuesOf(FluentIssueKind.isolate).single;
-      expect(issue.details, contains('has no isolateFactory'));
-      expect(issue.code, contains('get isolateFactory => Reading.fromJson'));
+      expect(issue.details, contains('has no isolateFromJson'));
+      expect(issue.code, contains('get isolateFromJson => Reading.fromJson'));
       await p.findAll();
       expect(issuesOf(FluentIssueKind.isolate), hasLength(1), reason: 'a hint is given once per run');
     });

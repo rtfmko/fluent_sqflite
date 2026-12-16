@@ -16,7 +16,7 @@
 
 import 'dart:io';
 
-import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

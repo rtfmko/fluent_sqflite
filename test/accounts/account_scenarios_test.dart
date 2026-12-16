@@ -34,7 +34,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(owner: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, owner: json['owner'] as String, text: json['text'] as String? ?? '');
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, owner: json['owner'] as String, text: json['text'] as String? ?? '');
 }
 
 class Draft extends FluentStorable {
@@ -55,7 +55,7 @@ class DraftProvider extends FluentProvider<Draft> {
   Draft get modelSample => Draft(title: '');
 
   @override
-  Draft fromCacheJson(Map<String, dynamic> json) => Draft(id: json['id'] as int?, title: json['title'] as String);
+  Draft fromJson(Map<String, dynamic> json) => Draft(id: json['id'] as int?, title: json['title'] as String);
 }
 
 String fileOf(String dir, String group, String id) => '$dir/${FluentAccountIds.fileName(group, id)}';

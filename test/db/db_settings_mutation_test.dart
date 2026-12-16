@@ -49,7 +49,7 @@ void main() {
     });
 
     test('a database that is not in WAL mode gets no read connections although they were asked for', () async {
-      await db.open([DynamicProvider('t', _one)], config: const FluentDbConfig(journalMode: SQLiteJournalMode.delete, readConnections: 2));
+      await db.open([DynamicProvider('t', _one)], config: const FluentDbConfig(journalMode: FluentJournalMode.delete, readConnections: 2));
       expect(FluentEngine().readConnectionCount(db.name), 0);
     });
   });

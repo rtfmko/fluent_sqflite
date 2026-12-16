@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../../core/fluent_sqlite_internal.dart';
+part of '../../core/fluent_sqflite_internal.dart';
 
 /// The options of one [FluentTask]: condition, order, paging, projection, raw SQL and write settings. The action
 /// (`FluentDbAction`) says what to do, the helper with what.

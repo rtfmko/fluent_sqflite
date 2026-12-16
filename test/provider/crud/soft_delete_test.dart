@@ -43,7 +43,7 @@ class AccountProvider extends FluentProvider<Account> {
   Account get modelSample => Account(email: '');
 
   @override
-  Account fromCacheJson(Map<String, dynamic> json) => Account(id: json['id'] as int?, email: json['email'] as String, tasks: (json['tasks'] as List?)?.cast<Task>());
+  Account fromJson(Map<String, dynamic> json) => Account(id: json['id'] as int?, email: json['email'] as String, tasks: (json['tasks'] as List?)?.cast<Task>());
 }
 
 class TaskProvider extends FluentProvider<Task> {
@@ -54,7 +54,7 @@ class TaskProvider extends FluentProvider<Task> {
   Task get modelSample => Task(title: '');
 
   @override
-  Task fromCacheJson(Map<String, dynamic> json) => Task(id: json['id'] as int?, title: json['title'] as String);
+  Task fromJson(Map<String, dynamic> json) => Task(id: json['id'] as int?, title: json['title'] as String);
 }
 
 void main() {

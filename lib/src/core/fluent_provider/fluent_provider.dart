@@ -22,7 +22,7 @@ import '../../sync/sync.dart';
 import '../../timestamps/timestamps.dart';
 import '../../utils/utils.dart';
 import '../core.dart';
-import '../fluent_sqlite_internal.dart';
+import '../fluent_sqflite_internal.dart';
 import '../utils/utils.dart';
 
 part 'parts/crud/fluent_aggregate.dart';
@@ -56,7 +56,7 @@ part 'parts/sync/fluent_outbox.dart';
 /// The data access object of one table: every read, write, delete, watch and sync call for the models [T].
 ///
 /// A subclass names the model's table ([tableName]), gives a [modelSample] (the schema is read from its
-/// `tableSchema` / `buildJson`) and builds models from rows ([fromCacheJson]). Register it in a `FluentGroup` and
+/// `tableSchema` / `buildJson`) and builds models from rows ([fromJson]). Register it in a `FluentGroup` and
 /// `await FluentDb.init(...)` before the first call; the table is created and migrated from the model.
 ///
 /// Calls run on the engine queue of the database (writes in call order, reads may be reordered by priority) and join
@@ -73,7 +73,7 @@ part 'parts/sync/fluent_outbox.dart';
 ///   Note get modelSample => Note(title: '');
 ///
 ///   @override
-///   Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, title: json['title'] as String);
+///   Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, title: json['title'] as String);
 /// }
 ///
 /// final NoteProvider notes = NoteProvider();
@@ -85,6 +85,22 @@ part 'parts/sync/fluent_outbox.dart';
 /// * [FluentStorable], for the model side (schema, migrations, table settings).
 /// * [FluentDb], for initialization, transactions and the static call variants.
 abstract class FluentProvider<T extends FluentStorable> {
+  /// A provider without a subclass: the table [table] of the model [sample] (its schema, as [modelSample]), with
+  /// [fromJson] building models from rows — also in a background isolate, so it should be a constructor or a static
+  /// function (a closure that holds other objects cannot be sent there; the rows are then mapped on the UI isolate).
+  ///
+  /// ```dart
+  /// final FluentProvider<Note> notes = FluentProvider<Note>.table('notes', sample: Note(title: ''), fromJson: Note.fromJson);
+  /// final FluentProvider<Note> archive = FluentProvider<Note>.table('archived_notes', sample: Note(title: ''), fromJson: Note.fromJson);
+  /// ```
+  ///
+  /// With one model in several tables, keep the providers, or pick one with `FluentDb.providerOf<Note>(table: ...)`.
+  /// Mixins of the provider side ([FluentSyncable]) need a subclass.
+  factory FluentProvider.table(String table, {required T sample, required T Function(Map<String, dynamic> json) fromJson, ExecutionPolicy policy}) = _FluentTableProvider<T>;
+
+  /// One column with a direction, as findPage takes it in `orderBy`.
+  static final RegExp _pageOrder = RegExp(r'^\s*(?:"((?:[^"]|"")+)"|(\w+))\s+(ASC|DESC)\s*$', caseSensitive: false);
+
   /// The table settings of the model (`FluentStorable.tableConfig`), read once.
   late final FluentTableConfig _tableConfig = modelSample.tableConfig;
 
@@ -161,15 +177,20 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// The length of the last such pause in batches: doubles with every failure up to a cap, back to 0 after a success.
   int _isolateBackoff = 0;
 
-  /// A static (or top-level) function that builds [T] from a row — the same as [fromCacheJson], but without access
+  /// A static (or top-level) function that builds [T] from a row — the same as [fromJson], but without access
   /// to the provider, so big lists can be turned into models in a background isolate and the UI stays smooth
   /// (see `FluentConfig.isolateMapping`, `FluentTableConfig.isolateMapping`). `null` (default): always on the UI
   /// isolate (big lists are sliced).
   ///
   /// ```dart
   /// @override
-  /// Note Function(Map<String, dynamic> json)? get isolateFactory => Note.fromJson;
+  /// Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson;
   /// ```
+  // ignore: deprecated_member_use_from_same_package
+  T Function(Map<String, dynamic> json)? get isolateFromJson => isolateFactory;
+
+  /// The old name of [isolateFromJson]; an override of it still works.
+  @Deprecated('Use isolateFromJson instead')
   T Function(Map<String, dynamic> json)? get isolateFactory => null;
 
   // Built here (not in an extension): the plan needs the provider's real model type, extensions only see the static one.
@@ -180,18 +201,18 @@ abstract class FluentProvider<T extends FluentStorable> {
     converters: _converters,
     enumValues: modelSample.enumValues,
     linkNames: [for (final FluentRelationLink link in _links) link.name],
-    factory: fromCacheJson,
+    factory: fromJson,
     hidden: _hiddenColumns,
   );
 
-  /// Columns of the library's own bookkeeping that `fromCacheJson` never receives: the expiry and the sync versions.
+  /// Columns of the library's own bookkeeping that `fromJson` never receives: the expiry and the sync versions.
   Set<String> get _hiddenColumns {
     final ({String version, String synced, String changed})? sync = _syncColumns;
     return {_expiryColumn, if (sync != null) ...[sync.version, sync.synced, sync.changed]};
   }
 
-  /// The plan with [isolateFactory], for a background isolate (call only when it is set).
-  _FluentRowPlan<T> get _isolatePlan => _plan.withFactory(isolateFactory!);
+  /// The plan with [isolateFromJson], for a background isolate (call only when it is set).
+  _FluentRowPlan<T> get _isolatePlan => _plan.withFactory(isolateFromJson!);
 
   /// A sample instance of the model [T]: its schema, settings, relations and mixins describe the table. Read once
   /// per fact (it may build a new instance on every access); the values of its fields do not matter.
@@ -389,13 +410,24 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// Builds a model from [json]: one stored row with its values already restored to Dart values (`DateTime`, `bool`,
   /// enums with `enumValues`, converted values, as `buildJson` returned them) and the loaded relations under their names. Internal
   /// columns are left out. `deletedAt` and the timestamps are set by the library after it returns. Runs on the UI
-  /// isolate; see [isolateFactory] for big lists. A `TypeError` here becomes a [FluentSchemaException] listing the
+  /// isolate; see [isolateFromJson] for big lists. A `TypeError` here becomes a [FluentSchemaException] listing the
   /// received types.
+  ///
+  /// Every provider overrides it (a missing override fails at the first row read).
   @protected
-  T fromCacheJson(Map<String, dynamic> json);
+  // ignore: deprecated_member_use_from_same_package
+  T fromJson(Map<String, dynamic> json) => fromCacheJson(json);
+
+  /// The old name of [fromJson]; an override of it still works.
+  @protected
+  @Deprecated('Override fromJson instead')
+  T fromCacheJson(Map<String, dynamic> json) => throw FluentConfigException(
+    '$runtimeType builds no models: it overrides neither fromJson nor fromCacheJson.',
+    hint: 'Add `@override $modelType fromJson(Map<String, dynamic> json) => ...` to $runtimeType.',
+  );
 
   /// Builds one model from a stored row [enriched] (with its loaded relations) on the UI isolate: relation values
-  /// typed by [_castReadyRelations], stored values restored by the row plan, then [fromCacheJson].
+  /// typed by [_castReadyRelations], stored values restored by the row plan, then [fromJson].
   T _assembleModel(Map<String, dynamic> enriched) {
     final List<_MappingWarning> warnings = [];
     try {
@@ -680,11 +712,11 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
       final Object error = switch (e) {
         DatabaseException() => _sqlError(e, s, task.action.name),
         FluentException() => e,
-        // Code of the app (buildJson, a converter, fromCacheJson, a callback) threw: the caller gets a typed error.
+        // Code of the app (buildJson, a converter, fromJson, a callback) threw: the caller gets a typed error.
         _ => FluentArgumentException(
           '$modelType',
           '${task.action.name} on "$tableName" failed because code of the app threw ${e.runtimeType}: ${FluentLog.redactError(e)}',
-          hint: 'Check ${modelType.toString()}.buildJson / fromCacheJson and the converters of "$tableName": they must not throw. The original error is in cause.',
+          hint: 'Check ${modelType.toString()}.buildJson / fromJson and the converters of "$tableName": they must not throw. The original error is in cause.',
           cause: e,
           stackTrace: s,
         ),
@@ -741,4 +773,27 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
     FluentLog.debug('Registering provider instance', tag: '$runtimeType:init');
     registerFn<T>(this, dbName);
   }
+}
+
+/// The provider of [FluentProvider.table].
+final class _FluentTableProvider<T extends FluentStorable> extends FluentProvider<T> {
+  _FluentTableProvider(this.tableName, {required T sample, required this._fromJson, this.policy = const ExecutionPolicy()})
+    : modelSample = sample;
+
+  final T Function(Map<String, dynamic> json) _fromJson;
+
+  @override
+  final String tableName;
+
+  @override
+  final T modelSample;
+
+  @override
+  final ExecutionPolicy policy;
+
+  @override
+  T Function(Map<String, dynamic> json) get isolateFromJson => _fromJson;
+
+  @override
+  T fromJson(Map<String, dynamic> json) => _fromJson(json);
 }

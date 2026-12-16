@@ -26,7 +26,7 @@ extension _FluentDbSchema on FluentDb {
       FluentLog.debug('Schema of "${group.dbKey.dbName}" is unchanged: sync skipped', tag: 'FluentDb:syncSchema');
       return false;
     }
-    final MigrationPlanCallback? guard = group.onMigrationPlan;
+    final FluentMigrationPlanCallback? guard = group.onMigrationPlan;
     if (guard != null) {
       final FluentMigrationPlan plan = await _planSchema(db, group, providers, runCode: false);
       // A plan that fails is not asked about: the start below fails the same way and reports it.

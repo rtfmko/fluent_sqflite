@@ -34,7 +34,7 @@ enum _ListScope {
   /// Add and update only: the list was not loaded, or was read for another owner or relation.
   merge,
 
-  /// Nothing to write: a list the read did not load, still empty (what `fromCacheJson` defaulted it to).
+  /// Nothing to write: a list the read did not load, still empty (what `fromJson` defaulted it to).
   skip,
 
   /// An empty list the app built (no read behind the model or the list): stored rows are kept and reported

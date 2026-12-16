@@ -60,7 +60,7 @@ class UserProvider extends FluentProvider<User> {
   User get modelSample => User(name: '');
 
   @override
-  User fromCacheJson(Map<String, dynamic> json) => User(id: json['id'] as int?, name: json['name'] as String, memberships: (json['memberships'] as List?)?.cast<Membership>() ?? const [], groups: (json['groups'] as List?)?.cast<Group>() ?? const []);
+  User fromJson(Map<String, dynamic> json) => User(id: json['id'] as int?, name: json['name'] as String, memberships: (json['memberships'] as List?)?.cast<Membership>() ?? const [], groups: (json['groups'] as List?)?.cast<Group>() ?? const []);
 }
 
 class GroupProvider extends FluentProvider<Group> {
@@ -71,7 +71,7 @@ class GroupProvider extends FluentProvider<Group> {
   Group get modelSample => Group(title: '');
 
   @override
-  Group fromCacheJson(Map<String, dynamic> json) => Group(id: json['id'] as int?, title: json['title'] as String);
+  Group fromJson(Map<String, dynamic> json) => Group(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class MembershipProvider extends FluentProvider<Membership> {
@@ -82,7 +82,7 @@ class MembershipProvider extends FluentProvider<Membership> {
   Membership get modelSample => Membership(role: '', user: User(name: ''), group: Group(title: ''));
 
   @override
-  Membership fromCacheJson(Map<String, dynamic> json) => Membership(id: json['id'] as int?, role: json['role'] as String, user: json['user'] as User?, group: json['group'] as Group?);
+  Membership fromJson(Map<String, dynamic> json) => Membership(id: json['id'] as int?, role: json['role'] as String, user: json['user'] as User?, group: json['group'] as Group?);
 }
 
 class Ephemeral extends FluentStorable {
@@ -103,7 +103,7 @@ class EphemeralProvider extends FluentProvider<Ephemeral> {
   Ephemeral get modelSample => Ephemeral(name: '');
 
   @override
-  Ephemeral fromCacheJson(Map<String, dynamic> json) => Ephemeral(id: json['id'] as int?, name: json['name'] as String);
+  Ephemeral fromJson(Map<String, dynamic> json) => Ephemeral(id: json['id'] as int?, name: json['name'] as String);
 }
 
 void main() {

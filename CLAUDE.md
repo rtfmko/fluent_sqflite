@@ -27,17 +27,20 @@ fvm dart analyze
   `FluentDbConfig` (`FluentGroup.config`, `FluentEngine().dbConfig(db)`) → per table `FluentTableConfig` on the model
   (`FluentStorable.tableConfig`, cached as `_tableConfig` in the provider). Overridable fields are nullable on the
   narrower levels; resolve table ?? database ?? global. Wall-clock time only through `FluentClock` (tests: `testNow`).
-- Public surface: `lib/fluent_sqflite.dart` is the public API and hides everything internal by name; code in `lib/`
+- Public surface: `lib/fluent_sqflite.dart` (main path) and `lib/{accounts,sync,schema,diagnostics}.dart` (`show`
+  lists over `src/internal.dart`). The main file hides internals and every name another entry file shows; a name is in
+  one entry file only (`test/docs/api_snapshot_test.dart`). Code in `lib/`
   imports `src/internal.dart` (or the barrels), never the public file. Internal members go into hidden extensions
   (`FluentProviderInternals`, `FluentStorableInternals`, `FluentDbInternals`) or private names; internal enums into
   `utils/fluent_internal_enum.dart`. A new public top-level name must be wanted by users; otherwise add it to the
-  `hide` list. Tests may import `src/internal.dart`; `test/docs` uses the public file only.
+  `hide` list (or show it in one other entry file). Tests may import `src/internal.dart`; `test/docs` uses the public
+  files only.
 - `FluentDb` has only static members. Calls depend on the model's mixins: trash calls are extensions on
   `FluentProvider<T extends FluentSoftDeletable>`, relation calls on `FluentProvider<T extends FluentRelations>`
   (relations are declared on the model); the same split applies to the `FluentDb` statics (generic bounds) and the
   model extensions in `utils/fluent_extensions.dart`. Writes take `tag:` (carried on `FluentTask.tag`, never in the policy).
 - Models extend `FluentStorable` (`buildJson`, `tableSchema`, `migrations`, `timeToLive`); providers implement
-  `tableName`, `modelSample`, `fromCacheJson`. See `test/helpers/relation_models.dart`.
+  `tableName`, `modelSample`, `fromJson`. See `test/helpers/relation_models.dart`.
 - Errors: one hierarchy in `lib/src/exceptions` — `FluentException` (`message`, `code` = `FluentErrorCode`, `hint`,
   `cause`, `stackTrace`) with `FluentConfigException`, `FluentSchemaException`, `FluentArgumentException`,
   `FluentConstraintException`, `FluentQueryException`, `FluentRelationException`, `FluentSyncException`,

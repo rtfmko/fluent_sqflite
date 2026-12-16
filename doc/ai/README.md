@@ -33,6 +33,16 @@ The skills are copied into the project's `.agents/skills/` and picked up automat
 * [Guarantees](../guarantees.md) — the 31 promises of the library (atomic, no data loss, no hang, ...), how they are tested, their limits.
 * [AGENTS.md snippet](agents-snippet.md) — rules to paste into a project's `AGENTS.md` / `CLAUDE.md`.
 
+## Imports
+
+| Import (`package:fluent_sqflite/...`) | For |
+|---|---|
+| `fluent_sqflite.dart` | models, providers, `FluentDb`, reads and writes, relations, soft delete, `FluentDbConfig`, exceptions |
+| `accounts.dart` | several users: `FluentAccountGroup`, `FluentAccountsConfig`, account status and moves |
+| `sync.dart` | server sync: `FluentSyncSetup`, push / pull, conflicts, outbox, `watchRemote` events |
+| `schema.dart` | `FluentDbMigration`, converters, column types and options, full-text, schema reports |
+| `diagnostics.dart` | logging, issues, `FluentDiagnostics` and tuner, costs, change events |
+
 ## Ten rules that prevent most mistakes
 
 1. Never write SQL for model tables (`CREATE` / `ALTER` / `INSERT`): use the model and the provider API.
@@ -42,9 +52,9 @@ The skills are copied into the project's `.agents/skills/` and picked up automat
    choices to column names.
 5. Many rows: `saveAll`; atomic work: `FluentDb.transaction`; never await an outside Future inside a transaction.
 6. Paged lists: `findPage(after: page.next)`; with `limit` / `offset` always `orderBy`.
-7. Relations on the model (`with FluentRelations`, `relations` getter), read in `fromCacheJson` by name. A field put into
+7. Relations on the model (`with FluentRelations`, `relations` getter), read in `fromJson` by name. A field put into
    `buildJson` with a typed sample value is found without a declaration (check the `autoRelations` hint).
 8. Schema changes: change the model; data changes: a `FluentDbMigration` with a new `id`; never edit an applied step.
    Check a release with `FluentDb.planMigrations` (`losesData`) or guard it with `FluentGroup(onMigrationPlan:)`.
 9. Errors: catch `FluentException`, branch on `e.code`, apply `e.hint`.
-10. Big lists: a static factory in `isolateFactory`; follow `💡` hints from the log.
+10. Big lists: a static factory in `isolateFromJson`; follow `💡` hints from the log.

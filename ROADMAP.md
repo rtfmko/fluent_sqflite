@@ -30,22 +30,17 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started.
 
 ### dev.6: several users over the whole library
 
-- ⬜ Open and close one database at run time (`init` again is a no-op today; `close` / `restart` close all).
-- ⬜ A current account: calls without `dbKey` (`model.save()`, `FluentDb.find<T>()`) go to the active account's
-  database instead of `ambiguousProvider`.
-- ⬜ The database / account on `FluentOutboxEntry`, batches, errors and pull requests.
-- ⬜ A running sync engine adds and removes databases (a second `autoSync` replaces the first; `close` stops all sync).
-- ⬜ Background: setups built from `FluentSecrets.accounts()`, all accounts synced.
-- ⬜ Tests with two account databases syncing at once; docs.
+- ✅ Done (accounts, sign-out drains, move, status, accounts in sync and background workers); see `CHANGELOG.md`.
 
-### dev.7: sending after sign-out
+### dev.7: public API, phase 1
 
-- ⬜ `signOut(drain:)`: the account's database becomes retired (push only), a fresh database for the next user.
-- ⬜ Per route `afterSignOut: send | drop`, a deadline, `onDrained(account, report)`.
-- ⬜ The same user signing in again gets the retired database back (default) or starts clean.
-- ⬜ Budget: the active database first, retired ones get the rest.
-- ⬜ Mirror parity gaps (API, before the 2.0 freeze): named parameters missing on `FluentDb` statics and model
-  extensions; details in `TODO.md`.
+- ✅ Split public imports, `Fluent` names, mirror parity, default `dbKey`, `FluentProvider.table`, typed columns,
+  `FluentOrder`, new filters, `findOne`, reserved member names, dev.6 tails.
+- ⬜ CI: check the first runs on GitHub.
+
+### dev.8
+
+- ⬜ Limits, fixes and audits (`TODO.md`, "dev.8"), the analyzer infos among them.
 
 ### Before 2.0
 
@@ -102,8 +97,7 @@ A review of structure, visibility, usability and architecture. Its work items ar
 - V3. `FluentStorable` puts many members on the user's domain class (`key`, `indexes`, `checks`, `migrations`,
   `primaryKey`, `tableConfig`, ... plus mixin and extension members). A model that needs its own field called `key`
   or `checks` gets a confusing compile error.
-- V4. Public names without the `Fluent` prefix: `ExecutionPolicy`, `SQLiteCacheSize`, `SQLiteJournalMode`,
-  `SQLiteSynchronous`, `MigrationPlanCallback`.
+- V4. Public names without the `Fluent` prefix: `ExecutionPolicy`, `MigrationPlanCallback`.
 
 **Usability**
 
@@ -175,7 +169,7 @@ Read before starting any item. Most mistakes in this code base come from one of 
 
 Nothing in later phases should start before 0.1 – 0.3.
 
-- ⬜ **0.1 CI**: analyze + tests + coverage for the library and both packages.
+- 🟡 **0.1 CI**: analyze + tests + coverage for the library and both packages.
   - Watch out: one job per package (parallel `flutter test` runs in one checkout fight over `sqlite3.dll`); a hard
     job timeout; FVM version from `.fvmrc`; fail when coverage drops, not on an absolute number.
   - Done when: a pull request with a failing test or an analyzer issue is red.
@@ -196,18 +190,18 @@ Nothing in later phases should start before 0.1 – 0.3.
 
 2.0 is the breaking window, so naming and call shape come before internal refactoring.
 
-- ⬜ **1.1 Typed columns** (U1). A `FluentColumn<T>` value that the model declares once and every call accepts:
+- ✅ **1.1 Typed columns** (U1). A `FluentColumn<T>` value that the model declares once and every call accepts:
   `Note.done.eq(false)`, `orderBy: Note.createdAt.desc`. Strings stay valid.
   - Watch out: the column object must carry only the name (and type for the checker); value conversion stays where
     it is (`FluentFilterArgs` per column, `_sqlArgs`). Design it so the planned generator can emit exactly the same
     constants. Do not derive the column name from the Dart field name outside `FluentUtils.toSnakeCase`.
   - Done when: a typo in a column is a compile error in `doc_examples_test`.
-- ⬜ **1.2 One ordering form** (U2). `FluentOrder` (`FluentOrder.desc('created_at')`, a list for several columns)
+- ✅ **1.2 One ordering form** (U2). `FluentOrder` (`FluentOrder.desc('created_at')`, a list for several columns)
   accepted by `find`, `watch`, `findMaps`, `findPage`; the string form stays.
   - Watch out: `_checkedOrderBy` remains the only place that turns ordering into SQL; `findPage` builds its cursor
     from the ordering, and the query shape and read-collapsing fingerprint include it. The same ordering in both forms
     must give the same shape, or the stats split in two.
-- ⬜ **1.3 Filters** (U5).
+- ✅ **1.3 Filters** (U5).
   - `FluentFilter.not(filter)`. Watch out: `NOT (a = 1)` does not return rows where `a` is `NULL`. Decide, document
     and test it. Deferred markers inside `not` must be renumbered like in `and` / `or`.
   - Case-insensitive text (`ignoreCase: true`). Watch out: SQLite's `lower()` and `LIKE` are ASCII-only; a correct
@@ -215,17 +209,17 @@ Nothing in later phases should start before 0.1 – 0.3.
     `LIKE` value contains non-ASCII letters ("use `search`").
   - Column-to-column comparison and JSON path (`json_extract`). Watch out: both go through identifier quoting; a
     JSON path is a value, never concatenated into SQL. On phones the name check must know both names.
-- ⬜ **1.4 Provider without a subclass** (U3): `FluentProvider<Note>.table('notes', sample: ..., fromJson: Note.fromJson)`
+- ✅ **1.4 Provider without a subclass** (U3): `FluentProvider<Note>.table('notes', sample: ..., fromJson: Note.fromJson)`
   and one mapping function instead of `fromCacheJson` + `isolateFactory`.
   - Watch out: with a shared provider class, lookups by provider type become ambiguous: look up by table. The row plan
     must stay sendable: a closure that captures state falls back to the UI isolate with an issue.
-- ⬜ **1.5 Short start for one database** (U4): `dbKey` optional with a fixed default.
+- ✅ **1.5 Short start for one database** (U4): `dbKey` optional with a fixed default.
   - Watch out: the default file name can never change after release. Pin it with a test and a comment.
-- ⬜ **1.6 Names** (V4, U6, S4): `Fluent` prefix for the five names in V4; one word family for model ↔ row mapping;
+- ✅ **1.6 Names** (V4, U6, S4): `Fluent` prefix for the five names in V4; one word family for model ↔ row mapping;
   rename `fluent_sqlite_internal.dart`.
   - Watch out: one rename per change; a `doc/ai/migrations.md` row each; the copies of that file in the upgrade skill
     must stay identical (`docs_test`).
-- ⬜ **1.7 Reserved member names** (V3): a section in `doc/models.md` listing every member the library adds to a
+- ✅ **1.7 Reserved member names** (V3): a section in `doc/models.md` listing every member the library adds to a
   model, and a test that fails when the list and the code differ.
   - Not proposed now: moving table metadata off the instance. It is a large break and belongs to the generator era.
 

@@ -2,7 +2,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/schema.dart';
 // ignore: implementation_imports
 import 'package:fluent_sqflite/src/internal.dart' show FluentLog;
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -27,7 +29,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

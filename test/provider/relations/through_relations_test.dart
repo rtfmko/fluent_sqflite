@@ -96,7 +96,7 @@ class PlainUserProvider extends FluentProvider<PlainUser> {
   PlainUser get modelSample => PlainUser(name: '');
 
   @override
-  PlainUser fromCacheJson(Map<String, dynamic> json) => PlainUser(id: json['id'] as int?, name: json['name'] as String);
+  PlainUser fromJson(Map<String, dynamic> json) => PlainUser(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// The link model takes over the automatic link table by using its name.
@@ -113,7 +113,7 @@ class UserProvider extends FluentProvider<User> {
   User get modelSample => User(name: '');
 
   @override
-  User fromCacheJson(Map<String, dynamic> json) => User(
+  User fromJson(Map<String, dynamic> json) => User(
     id: json['id'] as int?,
     name: json['name'] as String,
     memberships: (json['memberships'] as List?)?.cast<Membership>() ?? const [],
@@ -129,7 +129,7 @@ class GroupProvider extends FluentProvider<Group> {
   Group get modelSample => Group(title: '');
 
   @override
-  Group fromCacheJson(Map<String, dynamic> json) => Group(id: json['id'] as int?, title: json['title'] as String);
+  Group fromJson(Map<String, dynamic> json) => Group(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class MembershipProvider extends FluentProvider<Membership> {
@@ -140,7 +140,7 @@ class MembershipProvider extends FluentProvider<Membership> {
   Membership get modelSample => Membership(role: '', user: User(name: ''), group: Group(title: ''));
 
   @override
-  Membership fromCacheJson(Map<String, dynamic> json) => Membership(id: json['id'] as int?, role: json['role'] as String, group: json['group'] as Group?);
+  Membership fromJson(Map<String, dynamic> json) => Membership(id: json['id'] as int?, role: json['role'] as String, group: json['group'] as Group?);
 }
 
 class PersonProvider extends FluentProvider<Person> {
@@ -151,7 +151,7 @@ class PersonProvider extends FluentProvider<Person> {
   Person get modelSample => Person(name: '');
 
   @override
-  Person fromCacheJson(Map<String, dynamic> json) => Person(id: json['id'] as int?, name: json['name'] as String, following: (json['following'] as List?)?.cast<Person>() ?? const []);
+  Person fromJson(Map<String, dynamic> json) => Person(id: json['id'] as int?, name: json['name'] as String, following: (json['following'] as List?)?.cast<Person>() ?? const []);
 }
 
 class FollowProvider extends FluentProvider<Follow> {
@@ -162,7 +162,7 @@ class FollowProvider extends FluentProvider<Follow> {
   Follow get modelSample => Follow(follower: Person(name: ''), followee: Person(name: ''));
 
   @override
-  Follow fromCacheJson(Map<String, dynamic> json) => Follow(id: json['id'] as int?);
+  Follow fromJson(Map<String, dynamic> json) => Follow(id: json['id'] as int?);
 }
 
 void main() {

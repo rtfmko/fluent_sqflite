@@ -14,6 +14,10 @@
 import 'dart:io';
 
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/accounts.dart';
+import 'package:fluent_sqflite/diagnostics.dart';
+import 'package:fluent_sqflite/schema.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:flutter/material.dart';
 // ignore: depend_on_referenced_packages (a dev dependency; only this probe needs the path)
@@ -39,7 +43,7 @@ class NoteProvider extends FluentProvider<Note> with FluentSyncable<Note> {
   Note get modelSample => Note(id: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as String);
 }
 
 /// True only in the worker isolate.

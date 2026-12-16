@@ -1,3 +1,4 @@
+export 'fluent_column.dart';
 export 'fluent_enum.dart';
 export 'fluent_extensions.dart';
 export 'fluent_filter.dart';

@@ -540,12 +540,12 @@ class _CloseOnMap extends DynamicProvider {
   String? callbackResult;
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) {
+  DynamicModel fromJson(Map<String, dynamic> json) {
     if (armed) {
       armed = false;
       unawaited(FluentDb.close().then((_) => callbackResult = 'ignored'));
     }
-    return super.fromCacheJson(json);
+    return super.fromJson(json);
   }
 }
 
@@ -579,10 +579,10 @@ class _IsolateProvider extends FluentProvider<_Item> {
   _Item get modelSample => _Item(id: 0, name: '');
 
   @override
-  _Item fromCacheJson(Map<String, dynamic> json) => _Item.fromJson(json);
+  _Item fromJson(Map<String, dynamic> json) => _Item.fromJson(json);
 
   @override
-  _Item Function(Map<String, dynamic> json)? get isolateFactory {
+  _Item Function(Map<String, dynamic> json)? get isolateFromJson {
     if (!broken) return _Item.fromJson;
     final ReceivePort port = ReceivePort();
     _ports.add(port);

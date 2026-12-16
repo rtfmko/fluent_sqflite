@@ -41,7 +41,7 @@ class AlbumProvider extends FluentProvider<Album> {
   Album get modelSample => Album(title: '');
 
   @override
-  Album fromCacheJson(Map<String, dynamic> json) => Album(id: json['id'] as int?, title: json['title'] as String, photos: (json['photos'] as List?)?.cast<Photo>());
+  Album fromJson(Map<String, dynamic> json) => Album(id: json['id'] as int?, title: json['title'] as String, photos: (json['photos'] as List?)?.cast<Photo>());
 }
 
 class PhotoProvider extends FluentProvider<Photo> {
@@ -52,7 +52,7 @@ class PhotoProvider extends FluentProvider<Photo> {
   Photo get modelSample => Photo(url: '');
 
   @override
-  Photo fromCacheJson(Map<String, dynamic> json) => Photo(id: json['id'] as int?, url: json['url'] as String);
+  Photo fromJson(Map<String, dynamic> json) => Photo(id: json['id'] as int?, url: json['url'] as String);
 }
 
 class Memo extends FluentStorable with FluentTimestamps {
@@ -73,7 +73,7 @@ class MemoProvider extends FluentProvider<Memo> {
   Memo get modelSample => Memo(text: '');
 
   @override
-  Memo fromCacheJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
+  Memo fromJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

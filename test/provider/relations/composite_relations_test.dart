@@ -75,7 +75,7 @@ class WarehouseProvider extends FluentProvider<Warehouse> {
   Warehouse get modelSample => Warehouse(region: '', code: 0, name: '');
 
   @override
-  Warehouse fromCacheJson(Map<String, dynamic> json) => Warehouse(
+  Warehouse fromJson(Map<String, dynamic> json) => Warehouse(
     region: json['region'] as String,
     code: json['code'] as int,
     name: json['name'] as String,
@@ -92,7 +92,7 @@ class BinProvider extends FluentProvider<Bin> {
   Bin get modelSample => Bin(label: '');
 
   @override
-  Bin fromCacheJson(Map<String, dynamic> json) => Bin(id: json['id'] as int?, label: json['label'] as String);
+  Bin fromJson(Map<String, dynamic> json) => Bin(id: json['id'] as int?, label: json['label'] as String);
 }
 
 class ItemProvider extends FluentProvider<Item> {
@@ -103,7 +103,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item(sku: '', size: '', title: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(sku: json['sku'] as String, size: json['size'] as String, title: json['title'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(sku: json['sku'] as String, size: json['size'] as String, title: json['title'] as String);
 }
 
 class ShipmentProvider extends FluentProvider<Shipment> {
@@ -114,7 +114,7 @@ class ShipmentProvider extends FluentProvider<Shipment> {
   Shipment get modelSample => Shipment(title: '');
 
   @override
-  Shipment fromCacheJson(Map<String, dynamic> json) => Shipment(id: json['id'] as int?, title: json['title'] as String, warehouse: json['warehouse'] as Warehouse?);
+  Shipment fromJson(Map<String, dynamic> json) => Shipment(id: json['id'] as int?, title: json['title'] as String, warehouse: json['warehouse'] as Warehouse?);
 }
 
 Future<List<String>> columns(Database db, String table) async => [for (final r in await db.rawQuery("PRAGMA table_info('$table')")) r['name']! as String];

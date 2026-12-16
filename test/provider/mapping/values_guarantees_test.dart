@@ -116,7 +116,7 @@ class VProvider extends FluentProvider<VModel> {
   VModel get modelSample => vModels[slot](c, mode, format, id: 0, v: c.sample);
 
   @override
-  VModel fromCacheJson(Map<String, dynamic> json) => vModels[slot](c, mode, format, id: json['id'] as int?, v: json['v']);
+  VModel fromJson(Map<String, dynamic> json) => vModels[slot](c, mode, format, id: json['id'] as int?, v: json['v']);
 }
 
 DateTime _ms(DateTime d) => DateTime.fromMillisecondsSinceEpoch(d.millisecondsSinceEpoch, isUtc: d.isUtc);

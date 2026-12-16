@@ -27,7 +27,7 @@ class Ticket2Provider extends FluentProvider<Ticket2> {
   Ticket2 get modelSample => Ticket2();
 
   @override
-  Ticket2 fromCacheJson(Map<String, dynamic> json) => Ticket2(id: json['id'] as int?, code: json['code'] as String, title: json['title'] as String);
+  Ticket2 fromJson(Map<String, dynamic> json) => Ticket2(id: json['id'] as int?, code: json['code'] as String, title: json['title'] as String);
 }
 
 /// Another provider of the same model that claims the 1.x table name "ticket_2" as its current one.

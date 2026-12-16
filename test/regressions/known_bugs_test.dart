@@ -44,7 +44,7 @@ class _ThrowingFactoryProvider extends DynamicProvider {
   _ThrowingFactoryProvider() : super('throwing', () => [FluentDbColumn.integer('id'), FluentDbColumn.text('name')]);
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) => throw const FormatException('bad row');
+  DynamicModel fromJson(Map<String, dynamic> json) => throw const FormatException('bad row');
 }
 
 // --- 58: tables and columns sqflite's own helpers would not quote -------------------------------------------------
@@ -85,7 +85,7 @@ class _OddItems extends FluentProvider<_OddItem> with FluentSyncable<_OddItem> {
   @override
   _OddItem get modelSample => _OddItem(name: '');
   @override
-  _OddItem fromCacheJson(Map<String, dynamic> json) => _OddItem(id: json['id'] as int?, name: json['full name'] as String);
+  _OddItem fromJson(Map<String, dynamic> json) => _OddItem(id: json['id'] as int?, name: json['full name'] as String);
 }
 
 // --- 12: two owners list the same model, each with its own column --------------------------------------------------
@@ -122,7 +122,7 @@ class PostProvider extends FluentProvider<Post> {
   @override
   Post get modelSample => Post(notes: [Note()]);
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, notes: (json['notes'] as List?)?.cast<Note>() ?? const []);
+  Post fromJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, notes: (json['notes'] as List?)?.cast<Note>() ?? const []);
 }
 
 class PhotoProvider extends FluentProvider<Photo> {
@@ -131,7 +131,7 @@ class PhotoProvider extends FluentProvider<Photo> {
   @override
   Photo get modelSample => Photo(notes: [Note()]);
   @override
-  Photo fromCacheJson(Map<String, dynamic> json) => Photo(id: json['id'] as int?, notes: (json['notes'] as List?)?.cast<Note>() ?? const []);
+  Photo fromJson(Map<String, dynamic> json) => Photo(id: json['id'] as int?, notes: (json['notes'] as List?)?.cast<Note>() ?? const []);
 }
 
 class NoteProvider extends FluentProvider<Note> {
@@ -140,7 +140,7 @@ class NoteProvider extends FluentProvider<Note> {
   @override
   Note get modelSample => Note();
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String? ?? '');
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String? ?? '');
 }
 
 // --- 32: a self-through relation without parentVia / childVia ------------------------------------------------------
@@ -171,7 +171,7 @@ class MemberProvider extends FluentProvider<Member> {
   @override
   Member get modelSample => Member();
   @override
-  Member fromCacheJson(Map<String, dynamic> json) => Member(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Member fromJson(Map<String, dynamic> json) => Member(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 class FollowProvider extends FluentProvider<Follow> {
@@ -180,7 +180,7 @@ class FollowProvider extends FluentProvider<Follow> {
   @override
   Follow get modelSample => Follow(follower: Member(), followed: Member());
   @override
-  Follow fromCacheJson(Map<String, dynamic> json) => Follow(id: json['id'] as int?);
+  Follow fromJson(Map<String, dynamic> json) => Follow(id: json['id'] as int?);
 }
 
 // --- 33: an own REFERENCES with another delete rule ---------------------------------------------------------------
@@ -215,7 +215,7 @@ class ShelfProvider extends FluentProvider<Shelf> {
   @override
   Shelf get modelSample => Shelf();
   @override
-  Shelf fromCacheJson(Map<String, dynamic> json) => Shelf(id: json['id'] as int?);
+  Shelf fromJson(Map<String, dynamic> json) => Shelf(id: json['id'] as int?);
 }
 
 class BoxProvider extends FluentProvider<Box> {
@@ -224,7 +224,7 @@ class BoxProvider extends FluentProvider<Box> {
   @override
   Box get modelSample => Box();
   @override
-  Box fromCacheJson(Map<String, dynamic> json) => Box(id: json['id'] as int?);
+  Box fromJson(Map<String, dynamic> json) => Box(id: json['id'] as int?);
 }
 
 void main() {

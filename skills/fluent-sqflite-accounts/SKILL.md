@@ -15,6 +15,8 @@ metadata:
 
 # fluent_sqflite: accounts
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/accounts.dart`.
+
 Human guide: [doc/accounts.md](../../doc/accounts.md).
 
 ## Rules
@@ -41,7 +43,8 @@ Human guide: [doc/accounts.md](../../doc/accounts.md).
   FluentDrainReport)`; revoke the token there) or after `FluentAccountsConfig.drainFor` (7 days). `keep` only closes.
   `deleteNow` / `removeAccount(id)` drop unsent changes. `signIn(id)` takes a retired account back; `signIn(id, fresh:
   true)` starts it empty while the old database keeps sending on its own. A retired account is read-only (writes
-  fail with `accountClosed`); one with no route from `accountRoutes` is deleted at once. Routes with `afterSignOut: FluentAfterSignOut.drop` drop their
+  fail with `accountClosed`); one with no route from `accountRoutes` is deleted at once (without
+  `accountRoutes`: once nothing is left unsent). Routes with `afterSignOut: FluentAfterSignOut.drop` drop their
   changes at sign-out (analytics).
 - Guest → user: `FluentDb.moveAccount(from: guest, to: user, onConflict: FluentMoveConflicts()..on<CartItem>((moved,
   kept) => ...))` returns a `FluentMoveReport` (`moved`, `merged`, `kept`, `entries`, `droppedEntries`). Rows match by

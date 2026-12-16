@@ -94,7 +94,7 @@ enum FluentOnDelete {
 /// );
 /// ```
 ///
-/// The loaded value is passed to `fromCacheJson` under [name] (`json['author'] as Person?`,
+/// The loaded value is passed to `fromJson` under [name] (`json['author'] as Person?`,
 /// `(json['comments'] as List?)?.cast<Comment>()`).
 class FluentRelation<P extends FluentStorable, C extends FluentStorable> {
   /// Declares a relation. Everything except [name], [type] and [select] is optional; the library
@@ -336,7 +336,7 @@ class FluentRelation<P extends FluentStorable, C extends FluentStorable> {
     includeDeleted: includeDeleted,
   );
 
-  /// Relation name: the key in `fromCacheJson`. Unique per model.
+  /// Relation name: the key in `fromJson`. Unique per model.
   final String name;
 
   /// What the relation means (see [FluentRelationType]).

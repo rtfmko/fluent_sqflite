@@ -1,5 +1,7 @@
 # Accounts
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/accounts.dart`.
+
 One app, several signed-in users, each with its own database files. A shared zone (a catalog, settings) stays one
 database for everyone. Nothing of this is needed for an app with one user: without `FluentGroup.account` nothing
 changes.
@@ -60,7 +62,9 @@ end of the last run), `FluentStartAccount.none`, or `FluentStartAccount.id('kios
   `signIn(id, fresh: true)` starts empty instead: the old database is set aside and keeps sending on its own (the same
   deadline, `onDrained` with this id), `removeAccount(id)` drops it too.
   A route with `afterSignOut: FluentAfterSignOut.drop` drops its changes at the sign-out (analytics). An account
-  that `accountRoutes` gives no route has nothing that could send it and is deleted at once.
+  that `accountRoutes` gives no route has nothing that could send it and is deleted at once. Without `accountRoutes`
+  the app can send itself (`syncWithServer(account: ...)`): the sync engine deletes the account at its next run once
+  nothing is left.
   While it sends, a retired account can be read with `account:` but not written: writes fail with `accountClosed`
   (sign the id in again first). `FluentDrainReport.sent` counts what the app and background workers sent.
 * `keep`: its databases close; the data stays for the next sign-in.

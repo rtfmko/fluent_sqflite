@@ -66,7 +66,7 @@ class _IsoEvents extends DynamicProvider {
   DynamicModel get modelSample => _IsoModel(spec);
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) => _IsoModel(spec, values: json);
+  DynamicModel fromJson(Map<String, dynamic> json) => _IsoModel(spec, values: json);
 
   @override
   DynamicModel row(Map<String, dynamic> values) => _IsoModel(spec, values: values);

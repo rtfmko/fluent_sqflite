@@ -71,6 +71,6 @@ paths:
 - Read path: the engine lends a pooled read-only connection to each read task (`FluentReadScope`, picked up by
   `FluentProvider.executor`); code running in a read task must never write (create bookkeeping tables at init, e.g.
   `prepareSyncTables`). Rows become models only through `_FluentRowPlan` (`parts/fluent_row_mapping.dart`,
-  `_mapRows`): sliced on the UI isolate or in a background isolate with `isolateFactory`. The plan must stay sendable
+  `_mapRows`): sliced on the UI isolate or in a background isolate with `isolateFromJson`. The plan must stay sendable
   (no provider, database or closures over them); build it in the class (`_plan`), not in an extension — extensions only
   know the static `T`.

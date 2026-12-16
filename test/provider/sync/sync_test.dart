@@ -23,7 +23,7 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   Item get modelSample => Item(name: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// Without soft delete: permanent deletes leave tombstones.
@@ -45,7 +45,7 @@ class NoteProvider extends FluentProvider<Note> with FluentSyncable<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// An owner with owned children, both syncable: deleting the owner removes the children through the foreign key.
@@ -81,7 +81,7 @@ class FolderProvider extends FluentProvider<Folder> with FluentSyncable<Folder> 
   Folder get modelSample => Folder(name: '');
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<Page>());
+  Folder fromJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<Page>());
 }
 
 class PageProvider extends FluentProvider<Page> with FluentSyncable<Page> {
@@ -92,7 +92,7 @@ class PageProvider extends FluentProvider<Page> with FluentSyncable<Page> {
   Page get modelSample => Page(text: '');
 
   @override
-  Page fromCacheJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String);
+  Page fromJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// A local auto-increment id, and the server's own id (filled when the server knows the row).
@@ -121,7 +121,7 @@ class TicketProvider extends FluentProvider<Ticket> with FluentSyncable<Ticket> 
   Ticket get modelSample => Ticket(title: '');
 
   @override
-  Ticket fromCacheJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
+  Ticket fromJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
 }
 
 void main() {

@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:flutter/foundation.dart';
 import 'package:workmanager/workmanager.dart';
 

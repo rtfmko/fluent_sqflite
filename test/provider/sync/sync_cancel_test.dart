@@ -28,7 +28,7 @@ class CNoteProvider extends FluentProvider<CNote> with FluentSyncable<CNote> {
   CNote get modelSample => CNote(text: '');
 
   @override
-  CNote fromCacheJson(Map<String, dynamic> json) => CNote(id: json['id'] as int?, text: json['text'] as String);
+  CNote fromJson(Map<String, dynamic> json) => CNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

@@ -41,6 +41,44 @@ Also: `notEq`, `gt`, `lt`, `lte`, `between`, `notInList`, `isNull`, `isNotNull`,
 Raw conditions: `FluentFilter('"views" > ? * 2', [100])`. A column name with a space or a dash is quoted by you
 (otherwise it reads as an expression), values are still converted for it: `FluentFilter.eq('"first name"', 'Ann')`.
 
+More conditions:
+
+```dart
+FluentFilter.eq('title', 'dart', ignoreCase: true);             // ASCII letters only
+FluentFilter.not(FluentFilter.eq('draft', true));               // rows with NULL match neither side
+FluentFilter.allOf([a, b, c]);                                  // AND; an empty list matches every row
+FluentFilter.anyOf([a, b]);                                     // OR; an empty list matches nothing
+FluentFilter.compareColumns('updated_at', '>', 'sent_at');      // two columns of the same row
+FluentFilter.eq(FluentFilter.jsonPath('meta', 'address.city'), 'Oslo'); // inside a JSON column
+```
+
+SQLite ignores case for ASCII letters only (`ignoreCase`, `like`, `contains`, `startsWith`, `endsWith`); a value with
+other letters is reported (`asciiCaseOnly`): use `search` for it. JSON paths need SQLite's JSON functions (missing on
+old Android versions); a wrong path matches nothing.
+
+`findOne(where)` reads the one row a filter describes: `null` for none, a `FluentQueryException` when several match
+(`findFirst` takes the first of them).
+
+## Typed columns
+
+Declare a column once on the model and the compiler checks its name and value type:
+
+```dart
+class Note extends FluentStorable {
+  static const FluentColumn<bool> done = FluentColumn('done');
+  static const FluentColumn<String> title = FluentColumn('title');
+  static const FluentColumn<DateTime> createdAt = FluentColumn('created_at');
+  // ...
+}
+
+await notes.find(where: Note.done.eq(false).and(Note.title.contains('milk')), orderBy: Note.createdAt.desc.then(Note.title.asc));
+```
+
+A column has `eq`, `notEq`, `gt`, `gte`, `lt`, `lte`, `between`, `inList`, `notInList`, `isNull`, `isNotNull`,
+`eqColumn` (and `notEqColumn`, `gtColumn`, ...), `json<R>(path)`, `asc` / `desc`; text columns also `like`, `contains`,
+`startsWith`, `endsWith`. The name is the key `buildJson` writes. String filters and `orderBy` strings keep working;
+`FluentOrder.asc('column')` / `.desc('column')` build an order without a column declaration.
+
 Values are Dart values and are stored like their column on save when the query runs: the column's converter, the
 `enumValues` enum (by name or by index, `storeEnumsAsNames`), the table's `dateTimeFormat`, epoch milliseconds for
 timestamp / soft-delete / expiry columns. `contains` / `startsWith` / `endsWith` match `%`, `_` and `\` literally;

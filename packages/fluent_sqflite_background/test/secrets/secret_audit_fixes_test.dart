@@ -12,9 +12,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 // ignore: implementation_imports
 import 'package:fluent_sqflite/src/internal.dart' show FluentLog;
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:fluent_sqflite_background/src/secrets/fluent_secret_store_core.dart';
 import 'package:fluent_sqflite_background/src/secrets/fluent_secrets.dart' show secretsResetForTests;

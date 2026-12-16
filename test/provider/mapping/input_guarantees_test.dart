@@ -45,7 +45,7 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   Item get modelSample => Item.of(mood: Tone.calm, note: 'x');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(json);
+  Item fromJson(Map<String, dynamic> json) => Item(json);
 }
 
 const List<String> modelFields = ['id', 'name', 'qty', 'price', 'tags', 'at', 'mood', 'blob', 'flag', 'note'];

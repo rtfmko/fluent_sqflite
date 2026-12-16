@@ -98,7 +98,7 @@ class _OwnerProvider extends FluentProvider<_Owner> {
   _Owner get modelSample => _Owner(name: '');
 
   @override
-  _Owner fromCacheJson(Map<String, dynamic> json) => _Owner(id: json['id'] as int?, name: json['name'] as String, badge: json['badge'] as _Badge?);
+  _Owner fromJson(Map<String, dynamic> json) => _Owner(id: json['id'] as int?, name: json['name'] as String, badge: json['badge'] as _Badge?);
 }
 
 class _BadgeProvider extends FluentProvider<_Badge> {
@@ -109,7 +109,7 @@ class _BadgeProvider extends FluentProvider<_Badge> {
   _Badge get modelSample => _Badge(code: '');
 
   @override
-  _Badge fromCacheJson(Map<String, dynamic> json) => _Badge(id: json['id'] as int?, code: json['code'] as String);
+  _Badge fromJson(Map<String, dynamic> json) => _Badge(id: json['id'] as int?, code: json['code'] as String);
 }
 
 class _SyncNote extends FluentStorable {
@@ -137,7 +137,7 @@ class _SyncNotes extends FluentProvider<_SyncNote> with FluentSyncable<_SyncNote
   _SyncNote get modelSample => _SyncNote(text: '');
 
   @override
-  _SyncNote fromCacheJson(Map<String, dynamic> json) => _SyncNote(id: json['id'] as String?, text: json['text'] as String);
+  _SyncNote fromJson(Map<String, dynamic> json) => _SyncNote(id: json['id'] as String?, text: json['text'] as String);
 }
 
 void main() {

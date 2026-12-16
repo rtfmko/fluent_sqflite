@@ -53,7 +53,7 @@ class QParentProvider extends FluentProvider<QParent> {
   QParent get modelSample => QParent(name: '');
 
   @override
-  QParent fromCacheJson(Map<String, dynamic> json) => QParent(id: json['id'] as int?, name: json['name'] as String, kids: (json['kids'] as List<dynamic>?)?.cast<QKid>());
+  QParent fromJson(Map<String, dynamic> json) => QParent(id: json['id'] as int?, name: json['name'] as String, kids: (json['kids'] as List<dynamic>?)?.cast<QKid>());
 }
 
 class QKidProvider extends FluentProvider<QKid> {
@@ -64,7 +64,7 @@ class QKidProvider extends FluentProvider<QKid> {
   QKid get modelSample => QKid(label: '');
 
   @override
-  QKid fromCacheJson(Map<String, dynamic> json) => QKid(id: json['id'] as int?, label: json['label'] as String);
+  QKid fromJson(Map<String, dynamic> json) => QKid(id: json['id'] as int?, label: json['label'] as String);
 }
 
 void main() {

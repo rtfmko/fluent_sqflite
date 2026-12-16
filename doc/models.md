@@ -1,5 +1,8 @@
 # Models, keys and columns
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart`; column types, converters and migrations are in `schema.dart`,
+logging, diagnostics and tuner settings in `diagnostics.dart`.
+
 A model is a plain class that extends `FluentStorable`; its provider (`FluentProvider<T>`) is the table.
 
 ```dart
@@ -30,7 +33,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '', tags: const [''], rating: 0);
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(
+  Post fromJson(Map<String, dynamic> json) => Post(
     id: json['id'] as int?,
     title: json['title'] as String,
     status: json['status'] as Status,
@@ -44,7 +47,7 @@ class PostProvider extends FluentProvider<Post> {
 
 `buildJson()` of `modelSample` decides the columns: `String` → TEXT, `int` / `bool` / `Duration` / `Color` → INTEGER,
 `double` → REAL, `DateTime` → INTEGER (epoch ms), `List` / `Map` → JSON TEXT, `Enum` → TEXT (by name), `Uri`, `BigInt`,
-`Locale`, `TimeOfDay` → TEXT. Values come back in `fromCacheJson` with their Dart type (`json['created'] as DateTime`).
+`Locale`, `TimeOfDay` → TEXT. Values come back in `fromJson` with their Dart type (`json['created'] as DateTime`).
 
 A field that is `null` in the sample cannot be typed: give the sample a value, or declare the column:
 
@@ -141,6 +144,30 @@ A mixin adds a feature and the calls that go with it — a model without it does
   `attach`, `detach`; see [Relations](relations.md).
 * `FluentSyncable` (on the provider) — change tracking and push / pull; see [Sync](sync.md).
 
+## Reserved member names
+
+A model is your class, but it shares its namespace with the library's members. Do not use these names for fields or
+methods of a model that mean something else; keep the column name and rename the Dart member
+(`'key': settingKey` in `buildJson`).
+
+Members of the model class and its mixins (a field with one of these names overrides the library's, or does not
+compile):
+
+| From | Names |
+|---|---|
+| `FluentStorable` | `buildJson`, `checks`, `enumValues`, `expiryColumn`, `formatToString`, `indexes`, `isRelationLoaded`, `key`, `migrations`, `missingColumns`, `primaryKey`, `primaryKeyValue`, `primaryKeys`, `tableConfig`, `tableSchema`, `timeToLive`, `withoutRowId` |
+| `FluentTimestamps` | `createdAt`, `createdAtColumn`, `updatedAt`, `updatedAtColumn` |
+| `FluentSoftDeletable` | `deletedAt`, `isDeleted`, `softDeleteColumn` |
+| `FluentRelations` | `relations` |
+
+Calls added by extensions (a member of the model with the same name hides the call, without an error):
+
+| For | Names |
+|---|---|
+| every model | `delete`, `exists`, `findParents`, `refresh`, `save`, `update` |
+| `FluentSoftDeletable` | `deleteForever`, `restore` |
+| `FluentRelations` | `attach`, `countRelated`, `detach`, `findRelated`, `loadRelations` |
+
 ## Calls on the model
 
 Every call exists on the model itself, on its provider and as a `FluentDb` static — use whichever reads best:
@@ -173,11 +200,26 @@ class CachedImage extends FluentStorable {
 }
 ```
 
+## Provider without a subclass
+
+A table that needs no own provider class is one call:
+
+```dart
+final FluentProvider<Note> notes = FluentProvider<Note>.table('notes', sample: Note(title: ''), fromJson: Note.fromJson);
+```
+
+`fromJson` is also used in a background isolate for big lists (pass a static or top-level function). One model in
+several tables: choose with `FluentDb.providerOf<Note>(table: 'archived_notes')`. Sync (`FluentSyncable`) and other
+overrides still need a subclass.
+
 ## Database groups
 
 A `FluentGroup` is one database file with its providers. Options: `config` (`FluentDbConfig`), `directory`, `readOnly`
 (prebuilt files), `inMemory` (tests, caches), `removedColumns`, `archiveRetention`, `resetOnSchemaError` (throw-away caches
 only), `autoRelationFallback`. Use `dbKey` to address a group when a model lives in several databases.
+
+`dbKey` is optional: a single database needs no key and is the file `fluent.db` (`FluentGroup.defaultDbName`, which
+never changes): `await FluentDb.init([FluentGroup(providerList: [notes])]);`
 
 One provider instance belongs to one group: a second group needs its own instance (`init` refuses a shared one).
 

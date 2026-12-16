@@ -23,7 +23,7 @@ class HItemProvider extends FluentProvider<HItem> with FluentSyncable<HItem> {
   HItem get modelSample => HItem(name: '');
 
   @override
-  HItem fromCacheJson(Map<String, dynamic> json) => HItem(id: json['id'] as int?, name: json['name'] as String);
+  HItem fromJson(Map<String, dynamic> json) => HItem(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// No soft delete: permanent deletes leave tombstones.
@@ -45,7 +45,7 @@ class HNoteProvider extends FluentProvider<HNote> with FluentSyncable<HNote> {
   HNote get modelSample => HNote(text: '');
 
   @override
-  HNote fromCacheJson(Map<String, dynamic> json) => HNote(id: json['id'] as int?, text: json['text'] as String);
+  HNote fromJson(Map<String, dynamic> json) => HNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

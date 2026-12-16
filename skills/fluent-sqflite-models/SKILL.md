@@ -13,22 +13,25 @@ metadata:
 
 # fluent_sqflite: models and setup
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart`; column types, converters and migrations are in `schema.dart`,
+logging, diagnostics and tuner settings in `diagnostics.dart`.
+
 ## Rules
 
 - A model extends `FluentStorable` and implements `buildJson()`; its table is a `FluentProvider<T>` subclass with
-  `tableName`, `modelSample` and `fromCacheJson`. Never write `CREATE TABLE`: the schema comes from the model.
+  `tableName`, `modelSample` and `fromJson`. Never write `CREATE TABLE`: the schema comes from the model.
 - Columns are inferred from `modelSample.buildJson()`. Give **every field a non-null value** in `modelSample`
   (`tags: const ['']`, `rating: 0`, `syncedAt: DateTime(2000)`), or declare the column in `missingColumns`. A `null`
   in the sample makes init fail with a schema report.
 - A field that holds other stored models (`List<Post> posts`, `Person? author`) is a relation, never a column: put it
   in `buildJson` with a typed value in the sample (`posts: const []`, `author: Person(name: '')`) and the library
   finds it, or declare it (see the relations skill).
-- `fromCacheJson` receives Dart types: `DateTime`, `bool`, enums (with `enumValues`), `Duration`, `List<dynamic>` /
+- `fromJson` receives Dart types: `DateTime`, `bool`, enums (with `enumValues`), `Duration`, `List<dynamic>` /
   `Map<String, dynamic>` for JSON. Cast lists: `(json['tags'] as List).cast<String>()`. Nullable columns: `as T?`.
 - Default key: auto-increment `id`. Save with `id: null` to generate it; read it back with `model.primaryKeyValue`.
   Composite keys: override `primaryKeys`, address rows with `FluentKey({'a': 1, 'b': 'x'})` or `model.key`.
 - Every enum field needs `enumValues` (`{'status': Status.values}`) to come back as the enum (stored by name).
-- Add a static factory with the body of `fromCacheJson` and return it from `isolateFactory`: big lists are then
+- Add a static factory with the body of `fromJson` and return it from `isolateFromJson`: big lists are then
   mapped in a background isolate. It must not use the provider.
 - Call `await FluentDb.init([...])` once, before any database call, after `WidgetsFlutterBinding.ensureInitialized()`.
   Every provider used by a relation must be in the same `FluentGroup`.
@@ -85,12 +88,16 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '', tags: const [''], rating: 0);
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post.fromJson(json);
+  Post fromJson(Map<String, dynamic> json) => Post.fromJson(json);
 
   @override
-  Post Function(Map<String, dynamic> json)? get isolateFactory => Post.fromJson;
+  Post Function(Map<String, dynamic> json)? get isolateFromJson => Post.fromJson;
 }
 ```
+
+No subclass needed for a plain table: `FluentProvider<Post>.table('posts', sample: Post(title: ''), fromJson:
+Post.fromJson)`. Same model in several tables: `FluentDb.providerOf<Post>(table: 'archive')`. Declare typed columns on
+the model (`static const FluentColumn<String> titleColumn = FluentColumn('title');`) for checked filters.
 
 ## Opening the database
 

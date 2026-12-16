@@ -31,7 +31,7 @@ class PlainCodes extends FluentProvider<Code> {
   Code get modelSample => Code(code: '');
 
   @override
-  Code fromCacheJson(Map<String, dynamic> json) => Code(id: json['id'] as int?, code: json['code'] as String);
+  Code fromJson(Map<String, dynamic> json) => Code(id: json['id'] as int?, code: json['code'] as String);
 }
 
 class SyncCodes extends FluentProvider<Code> with FluentSyncable<Code> {
@@ -42,7 +42,7 @@ class SyncCodes extends FluentProvider<Code> with FluentSyncable<Code> {
   Code get modelSample => Code(code: '');
 
   @override
-  Code fromCacheJson(Map<String, dynamic> json) => Code(id: json['id'] as int?, code: json['code'] as String);
+  Code fromJson(Map<String, dynamic> json) => Code(id: json['id'] as int?, code: json['code'] as String);
 }
 
 class Folder extends FluentStorable with FluentRelations {
@@ -79,7 +79,7 @@ class PlainFolders extends FluentProvider<Folder> {
   Folder get modelSample => Folder(name: '');
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => _folderFromJson(json);
+  Folder fromJson(Map<String, dynamic> json) => _folderFromJson(json);
 }
 
 class SyncFolders extends FluentProvider<Folder> with FluentSyncable<Folder> {
@@ -90,7 +90,7 @@ class SyncFolders extends FluentProvider<Folder> with FluentSyncable<Folder> {
   Folder get modelSample => Folder(name: '');
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => _folderFromJson(json);
+  Folder fromJson(Map<String, dynamic> json) => _folderFromJson(json);
 }
 
 class PagesProvider extends FluentProvider<Page> {
@@ -101,7 +101,7 @@ class PagesProvider extends FluentProvider<Page> {
   Page get modelSample => Page(text: '');
 
   @override
-  Page fromCacheJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String);
+  Page fromJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// Server key of two columns.
@@ -131,7 +131,7 @@ class DocProvider extends FluentProvider<Doc> with FluentSyncable<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, org: json['org'] as String?, ref: json['ref'] as String?, title: json['title'] as String);
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, org: json['org'] as String?, ref: json['ref'] as String?, title: json['title'] as String);
 }
 
 /// One server key column the server fills in.
@@ -160,7 +160,7 @@ class TicketProvider extends FluentProvider<Ticket> with FluentSyncable<Ticket> 
   Ticket get modelSample => Ticket(title: '');
 
   @override
-  Ticket fromCacheJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
+  Ticket fromJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
 }
 
 Iterable<FluentIssue> issuesOf(FluentTestDb db, FluentIssueKind kind) => db.issues.where((i) => i.kind == kind);

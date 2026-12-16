@@ -99,7 +99,7 @@ void main() {
     });
 
     test('the page cache comes back at the size the database was configured with', () async {
-      await open(FluentTuning.full, config: FluentDbConfig(cacheSize: SQLiteCacheSize.kiloBytes(4096)));
+      await open(FluentTuning.full, config: FluentDbConfig(cacheSize: FluentCacheSize.kiloBytes(4096)));
       expect((await users.rawQuery('PRAGMA cache_size')).single.values.single, -4096);
       await FluentTuner().handleMemoryPressure();
       await pumpEventQueue();

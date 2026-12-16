@@ -34,7 +34,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
 }
 
 class Todo extends FluentStorable {
@@ -65,7 +65,7 @@ class OrderV2Provider extends FluentProvider<Order> {
   Order get modelSample => OrderV2(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => OrderV2(id: json['id'] as int?, status: json['status'] as String, note: json['note'] as String? ?? '');
+  Order fromJson(Map<String, dynamic> json) => OrderV2(id: json['id'] as int?, status: json['status'] as String, note: json['note'] as String? ?? '');
 }
 
 class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
@@ -76,7 +76,7 @@ class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
   Todo get modelSample => Todo(title: '');
 
   @override
-  Todo fromCacheJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
+  Todo fromJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
 }
 
 /// The worker side: what the server answers, what it saw.

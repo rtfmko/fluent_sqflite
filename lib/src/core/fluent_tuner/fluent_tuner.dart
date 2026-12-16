@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../fluent_sqlite_internal.dart';
+part of '../fluent_sqflite_internal.dart';
 
 /// An index the tuner created and still checks: the shape it serves and its average before.
 class _AutoIndex {
@@ -452,7 +452,7 @@ class FluentTuner with WidgetsBindingObserver {
         continue;
       }
       _restoreWhenIdle.remove(db);
-      final SQLiteCacheSize size = FluentEngine().dbConfig(db)?.cacheSize ?? SQLiteCacheSize.defaultSize;
+      final FluentCacheSize size = FluentEngine().dbConfig(db)?.cacheSize ?? FluentCacheSize.defaultSize;
       // An account that is not active keeps its small cache.
       final int value = FluentDbInternals.hasSmallCache(db) ? -FluentDbInternals.smallCacheKib : size.rawValue;
       if (await _pragma(db, 'cache_size = $value', 'memory', 'Restoring the page cache', readers: true)) {

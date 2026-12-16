@@ -4,7 +4,7 @@
 
 import 'dart:convert';
 
-import '../../core/fluent_sqlite_internal.dart';
+import '../../core/fluent_sqflite_internal.dart';
 
 /// What happens to a column that disappeared from the model.
 enum FluentColumnRemoval {

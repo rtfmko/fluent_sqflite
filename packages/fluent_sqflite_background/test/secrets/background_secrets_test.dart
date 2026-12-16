@@ -7,6 +7,7 @@ library;
 import 'dart:io';
 
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:fluent_sqflite_background/src/secrets/fluent_secrets.dart' show secretsResetForTests;
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -33,7 +34,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 final List<String?> tokens = [];

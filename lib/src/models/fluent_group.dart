@@ -8,21 +8,31 @@ import 'package:path/path.dart' show join;
 import 'package:sqflite/sqflite.dart' show getDatabasesPath, inMemoryDatabasePath;
 
 import '../core/core.dart';
-import '../core/fluent_sqlite_internal.dart';
+import '../core/fluent_sqflite_internal.dart';
 import '../exceptions/exceptions.dart';
 import '../interfaces/interfaces.dart';
 import '../relations/fluent_relation.dart';
 import 'models.dart';
 
 /// Decides whether the schema changes of [plan] may be applied (`FluentGroup.onMigrationPlan`).
-typedef MigrationPlanCallback = FutureOr<bool> Function(FluentMigrationPlan plan);
+typedef FluentMigrationPlanCallback = FutureOr<bool> Function(FluentMigrationPlan plan);
+
+/// The former name of [FluentMigrationPlanCallback].
+@Deprecated('Use FluentMigrationPlanCallback instead')
+typedef MigrationPlanCallback = FluentMigrationPlanCallback;
 
 /// One database: its key (file name), the providers of its tables, and its settings ([FluentDbConfig] plus the
 /// schema options below). Passed to `FluentDb.init`.
 class FluentGroup {
   /// The key of this database (an enum or a class implementing [FluentDbKey]); its `dbName` plus `.db` is the
-  /// file name.
+  /// file name. Left out: [defaultDbName].
   final FluentDbKey dbKey;
+
+  /// The database name of a group declared without a `dbKey` (file `fluent.db`).
+  ///
+  /// It must never change: apps that left `dbKey` out have their data in this file, and another name would open an
+  /// empty database.
+  static const String defaultDbName = 'fluent';
 
   /// The providers of the tables of this database, each registered once. Two providers with the same table name
   /// throw a [FluentSchemaException] when the group is created.
@@ -71,13 +81,14 @@ class FluentGroup {
   /// ```dart
   /// FluentGroup(..., onMigrationPlan: (plan) => !plan.losesData) // never drop data without a release that allows it
   /// ```
-  final MigrationPlanCallback? onMigrationPlan;
+  final FluentMigrationPlanCallback? onMigrationPlan;
 
   /// Keeps the database in memory only: nothing is written to disk and all data is gone when it is closed
   /// (`FluentDb.close`) or the app stops. Meant for tests and throw-away caches; [directory] is ignored.
   final bool inMemory;
 
-  /// Creates a group: [dbKey] names the database, [providerList] holds the providers of its tables.
+  /// Creates a group: [providerList] holds the providers of its tables, [dbKey] names the database. An app with one
+  /// database leaves [dbKey] out ([defaultDbName]); several groups need a key each.
   ///
   /// **Example:**
   /// ```dart
@@ -90,7 +101,7 @@ class FluentGroup {
   /// );
   /// ```
   FluentGroup({
-    required this.dbKey,
+    FluentDbKey? dbKey,
     required Iterable<FluentProvider> providerList,
     this.config = const FluentDbConfig(),
     this.directory,
@@ -102,7 +113,8 @@ class FluentGroup {
     this.autoRelationFallback = FluentRelationType.manyToMany,
     this.inMemory = false,
     this.onMigrationPlan,
-  }) : providerList = providerList.toSet() {
+  }) : dbKey = dbKey ?? FluentDbKey(defaultDbName),
+       providerList = providerList.toSet() {
     _validateTableNames();
   }
 
@@ -127,7 +139,7 @@ class FluentGroup {
     bool resetOnSchemaError,
     FluentRelationType autoRelationFallback,
     bool inMemory,
-    MigrationPlanCallback? onMigrationPlan,
+    FluentMigrationPlanCallback? onMigrationPlan,
   }) = FluentAccountGroup;
 
   /// Creates a copy of this [FluentGroup] with the given fields replaced (same [dbKey] and providers). An argument
@@ -160,7 +172,7 @@ class FluentGroup {
     resetOnSchemaError: resetOnSchemaError ?? this.resetOnSchemaError,
     autoRelationFallback: autoRelationFallback ?? this.autoRelationFallback,
     inMemory: inMemory ?? this.inMemory,
-    onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as MigrationPlanCallback?,
+    onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as FluentMigrationPlanCallback?,
   );
 
   /// "Keep the current value" in [copyWith] (so `null` can clear a field).

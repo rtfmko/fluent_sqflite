@@ -60,10 +60,10 @@ enum FluentDbDataType {
 /// Where big lists are turned into models (see `FluentConfig.isolateMapping`).
 enum FluentIsolateMapping {
   /// Measure the mapping cost per table; lists that would block the UI longer than half a frame are mapped in a
-  /// background isolate (when the provider has an `isolateFactory`; otherwise a hint suggests one).
+  /// background isolate (when the provider has an `isolateFromJson`; otherwise a hint suggests one).
   smart,
 
-  /// Every list of a provider with an `isolateFactory` is mapped in a background isolate.
+  /// Every list of a provider with an `isolateFromJson` is mapped in a background isolate.
   always,
 
   /// Always on the UI isolate (big lists are still sliced, see `FluentConfig.sliceAfterRows`).
@@ -75,11 +75,11 @@ enum FluentIsolateMapping {
 enum FluentBatchKeys {
   /// Fast (default): the key of each returned row is read from the stored row, decoded like the mapping does (the
   /// column's converter or codec). No `buildJson` call per model. Exact whenever the model keeps the key it was
-  /// loaded with; a model whose `fromCacheJson` changes the key needs [fromModels]. A hint (`batchKeysMismatch`) is
+  /// loaded with; a model whose `fromJson` changes the key needs [fromModels]. A hint (`batchKeysMismatch`) is
   /// logged once when a returned row matches none of the requested keys.
   fromRows,
 
-  /// Exact: the key is read from each built model (`buildJson`), also when `fromCacheJson` changes it. Slower:
+  /// Exact: the key is read from each built model (`buildJson`), also when `fromJson` changes it. Slower:
   /// `buildJson` runs once per returned model, so throughput drops on big batches.
   fromModels,
 }
@@ -112,7 +112,7 @@ enum FluentLogLevel {
 }
 
 /// SQLite journal modes (`PRAGMA journal_mode`, `FluentDbConfig.journalMode`, default [wal]).
-enum SQLiteJournalMode {
+enum FluentJournalMode {
   /// **DELETE** (SQLite's own default): the rollback journal is deleted at the end of each transaction.
   delete,
 
@@ -149,7 +149,7 @@ enum SQLiteJournalMode {
 ///
 /// This setting creates a direct trade-off between the integrity of the
 /// database in the event of a system crash and the raw performance of write operations.
-enum SQLiteSynchronous {
+enum FluentSynchronous {
   /// **OFF (0):** SQLite continues immediately after handing data to the
   /// operating system. If the OS crashes, the database may become corrupted.
   /// Highest performance, highest risk.

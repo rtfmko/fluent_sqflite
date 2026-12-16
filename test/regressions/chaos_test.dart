@@ -51,7 +51,7 @@ class ANoteProvider extends FluentProvider<CNote> {
   CNote get modelSample => CNote(text: '');
 
   @override
-  CNote fromCacheJson(Map<String, dynamic> json) => CNote(id: json['id'] as int?, text: json['text'] as String, n: (json['n'] as int?) ?? 0);
+  CNote fromJson(Map<String, dynamic> json) => CNote(id: json['id'] as int?, text: json['text'] as String, n: (json['n'] as int?) ?? 0);
 }
 
 class PNote extends FluentStorable {
@@ -73,7 +73,7 @@ class BNoteProvider extends FluentProvider<PNote> {
   PNote get modelSample => PNote(text: '');
 
   @override
-  PNote fromCacheJson(Map<String, dynamic> json) => PNote(id: json['id'] as int?, text: json['text'] as String, n: (json['n'] as int?) ?? 0);
+  PNote fromJson(Map<String, dynamic> json) => PNote(id: json['id'] as int?, text: json['text'] as String, n: (json['n'] as int?) ?? 0);
 }
 
 class FileRow extends FluentStorable with FluentSoftDeletable {
@@ -94,7 +94,7 @@ class FileProvider extends FluentProvider<FileRow> {
   FileRow get modelSample => FileRow(name: '');
 
   @override
-  FileRow fromCacheJson(Map<String, dynamic> json) => FileRow(id: json['id'] as int?, name: json['name'] as String);
+  FileRow fromJson(Map<String, dynamic> json) => FileRow(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Folder extends FluentStorable with FluentRelations {
@@ -119,7 +119,7 @@ class FolderProvider extends FluentProvider<Folder> {
   Folder get modelSample => Folder(name: '');
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, files: (json['files'] as List?)?.cast<FileRow>());
+  Folder fromJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, files: (json['files'] as List?)?.cast<FileRow>());
 }
 
 class SNote extends FluentStorable {
@@ -140,7 +140,7 @@ class SNoteProvider extends FluentProvider<SNote> with FluentSyncable<SNote> {
   SNote get modelSample => SNote(text: '');
 
   @override
-  SNote fromCacheJson(Map<String, dynamic> json) => SNote(id: json['id'] as int?, text: json['text'] as String);
+  SNote fromJson(Map<String, dynamic> json) => SNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

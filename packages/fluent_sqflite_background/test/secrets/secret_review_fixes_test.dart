@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:fluent_sqflite/src/internal.dart' show FluentLog;
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';

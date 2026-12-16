@@ -48,7 +48,7 @@ class ArticleProvider extends FluentProvider<Article> {
   Article get modelSample => Article(title: '');
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) =>
+  Article fromJson(Map<String, dynamic> json) =>
       Article(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<Comment>());
 }
 
@@ -60,7 +60,7 @@ class CommentProvider extends FluentProvider<Comment> {
   Comment get modelSample => Comment(text: '');
 
   @override
-  Comment fromCacheJson(Map<String, dynamic> json) => Comment(
+  Comment fromJson(Map<String, dynamic> json) => Comment(
     id: json['id'] as int?,
     text: json['text'] as String,
     article: json['article'] as Article?,

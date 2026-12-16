@@ -15,7 +15,7 @@ class _ListLoad {
   /// `_tupleKey` of the owner's stored key.
   final String owner;
 
-  /// `false`: the read did not load the relation; the list is what `fromCacheJson` defaulted it to.
+  /// `false`: the read did not load the relation; the list is what `fromJson` defaulted it to.
   final bool loaded;
 }
 

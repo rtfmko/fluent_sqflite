@@ -14,6 +14,8 @@ metadata:
 
 # fluent_sqflite: schema changes and migrations
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/schema.dart`.
+
 ## Rules
 
 - Change the **model**, not the database: the schema is synchronized on every start (only the difference is applied).

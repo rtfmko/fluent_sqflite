@@ -40,7 +40,7 @@ class EvtProvider extends FluentProvider<Evt> {
   Evt get modelSample => Evt();
 
   @override
-  Evt fromCacheJson(Map<String, dynamic> json) =>
+  Evt fromJson(Map<String, dynamic> json) =>
       Evt(id: json['id'] as int?, kind: json['kind'] as String? ?? '', n: json['n'] as int? ?? 0, at: json['at'] as DateTime?, seen: json['seen'] as DateTime?, label: json['label'] as String? ?? '');
 }
 
@@ -70,7 +70,7 @@ class IsoEvtProvider extends FluentProvider<IsoEvt> {
   IsoEvt get modelSample => IsoEvt();
 
   @override
-  IsoEvt fromCacheJson(Map<String, dynamic> json) => IsoEvt(id: json['id'] as int?, kind: json['kind'] as String? ?? '', at: json['at'] as DateTime?);
+  IsoEvt fromJson(Map<String, dynamic> json) => IsoEvt(id: json['id'] as int?, kind: json['kind'] as String? ?? '', at: json['at'] as DateTime?);
 }
 
 void main() {

@@ -6,7 +6,9 @@ When a bug here is fixed, add a regression test and move the item to
 
 ## Open
 
-No open bugs.
+- `packages/fluent_sqflite_test/test/fluent_test_db_test.dart`: "issues are collected per database" fails (no warning
+  is collected right after `FluentDb.syncWithServer<Note>()` of a provider that does not sync), and the next test
+  fails with that late warning. Seen 2026-12-16, also without the dev.7 public API split.
 
 ## Known limits (decided, not bugs)
 

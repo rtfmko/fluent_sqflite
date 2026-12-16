@@ -28,8 +28,8 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   Item get modelSample => Item(name: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) {
-    expect(json.containsKey('sync_changed_at'), isFalse, reason: 'bookkeeping columns never reach fromCacheJson');
+  Item fromJson(Map<String, dynamic> json) {
+    expect(json.containsKey('sync_changed_at'), isFalse, reason: 'bookkeeping columns never reach fromJson');
     return Item(id: json['id'] as int?, name: json['name'] as String);
   }
 }
@@ -52,7 +52,7 @@ class NoteProvider extends FluentProvider<Note> with FluentSyncable<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

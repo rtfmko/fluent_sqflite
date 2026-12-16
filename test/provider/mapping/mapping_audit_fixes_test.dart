@@ -26,7 +26,7 @@ class _ItemProvider extends FluentProvider<_Item> {
   _Item get modelSample => _Item(title: '');
 
   @override
-  _Item fromCacheJson(Map<String, dynamic> json) => _Item(id: json['id'] as int?, title: json['title'] as String);
+  _Item fromJson(Map<String, dynamic> json) => _Item(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class _Pattern extends FluentStorable {
@@ -52,10 +52,10 @@ class _PatternProvider extends FluentProvider<_Pattern> {
   _Pattern get modelSample => _Pattern(regex: RegExp('x'));
 
   @override
-  _Pattern fromCacheJson(Map<String, dynamic> json) => _patternFromJson(json);
+  _Pattern fromJson(Map<String, dynamic> json) => _patternFromJson(json);
 
   @override
-  _Pattern Function(Map<String, dynamic> json)? get isolateFactory => _patternFromJson;
+  _Pattern Function(Map<String, dynamic> json)? get isolateFromJson => _patternFromJson;
 }
 
 class _Task extends FluentStorable {
@@ -79,7 +79,7 @@ class _TaskProvider extends FluentProvider<_Task> {
   _Task get modelSample => _Task(mood: _Mood.on);
 
   @override
-  _Task fromCacheJson(Map<String, dynamic> json) => _Task(id: json['id'] as int?, mood: json['mood'] as _Mood?);
+  _Task fromJson(Map<String, dynamic> json) => _Task(id: json['id'] as int?, mood: json['mood'] as _Mood?);
 }
 
 class _RequiredTask extends _Task {
@@ -97,7 +97,7 @@ class _RequiredTaskProvider extends FluentProvider<_RequiredTask> {
   _RequiredTask get modelSample => _RequiredTask(mood: _Mood.on);
 
   @override
-  _RequiredTask fromCacheJson(Map<String, dynamic> json) => _RequiredTask(id: json['id'] as int?, mood: json['mood'] as _Mood?);
+  _RequiredTask fromJson(Map<String, dynamic> json) => _RequiredTask(id: json['id'] as int?, mood: json['mood'] as _Mood?);
 }
 
 class _Reading extends FluentStorable {
@@ -119,7 +119,7 @@ class _ReadingProvider extends FluentProvider<_Reading> {
   _Reading get modelSample => _Reading(value: 1, at: DateTime(2000));
 
   @override
-  _Reading fromCacheJson(Map<String, dynamic> json) => _Reading(id: json['id'] as int?, value: json['value'] as double?, at: json['at'] as DateTime?);
+  _Reading fromJson(Map<String, dynamic> json) => _Reading(id: json['id'] as int?, value: json['value'] as double?, at: json['at'] as DateTime?);
 }
 
 /// A model that never carries its key in buildJson (the generated key lives in metadata).
@@ -140,16 +140,16 @@ class _KeylessProvider extends FluentProvider<_Keyless> {
   _Keyless get modelSample => _Keyless(title: '');
 
   @override
-  _Keyless fromCacheJson(Map<String, dynamic> json) => _Keyless(title: json['title'] as String);
+  _Keyless fromJson(Map<String, dynamic> json) => _Keyless(title: json['title'] as String);
 }
 
 class _RecordingTagProvider extends TagProvider {
   final List<Map<String, dynamic>> seen = [];
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) {
+  Tag fromJson(Map<String, dynamic> json) {
     seen.add(Map<String, dynamic>.of(json));
-    return super.fromCacheJson(json);
+    return super.fromJson(json);
   }
 }
 
@@ -291,7 +291,7 @@ void main() {
     expect((await readings.findAll()).map((r) => r.value), [double.infinity, double.negativeInfinity]);
   });
 
-  test('MAP-8 _unloaded_relations never reaches fromCacheJson but the model still knows its unloaded relations', () async {
+  test('MAP-8 _unloaded_relations never reaches fromJson but the model still knows its unloaded relations', () async {
     final tags = _RecordingTagProvider();
     await db.open([...relationProviders().where((p) => p is! TagProvider), tags]);
     await tags.save(Tag(label: 'x'));

@@ -25,6 +25,9 @@ extension _FluentNameCheck<T extends FluentStorable> on FluentProvider<T> {
   /// A quoted name in `orderBy` (its terms are columns only, see `_checkedOrderBy`), not table-qualified.
   static final RegExp _quoted = RegExp(r'(?<![.\w"])"((?:[^"]|"")+)"(?!\s*\.)');
 
+  /// The right side of `FluentFilter.compareColumns`.
+  static final RegExp _marked = RegExp(r'/\*col\*/"((?:[^"]|"")+)"');
+
   static String _name(RegExpMatch m) => m.group(1)!.replaceAll('""', '"');
 
   /// Fails with the "no such column" error of SQLite when [task] compares or sorts by a quoted name that no table has;
@@ -44,7 +47,8 @@ extension _FluentNameCheck<T extends FluentStorable> on FluentProvider<T> {
     if (columns == null) return _readTableColumns().then((_) => _checkNames(task) ?? Future<void>.value());
     final Map<String, String> names = {
       if (quotedWhere)
-        for (final RegExpMatch m in _compared.allMatches(where.replaceAll(_literal, "''"))) _name(m).toLowerCase(): _name(m),
+        for (final RegExp pattern in [_compared, _marked])
+          for (final RegExpMatch m in pattern.allMatches(where.replaceAll(_literal, "''"))) _name(m).toLowerCase(): _name(m),
       if (quotedOrder)
         for (final RegExpMatch m in _quoted.allMatches(orderBy)) _name(m).toLowerCase(): _name(m),
     }..removeWhere((lower, _) => columns.contains(lower) || _namesFound.contains(lower));

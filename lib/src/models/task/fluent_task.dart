@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../../core/fluent_sqlite_internal.dart';
+part of '../../core/fluent_sqflite_internal.dart';
 
 /// One call on a table, as the engine schedules and runs it: what to do ([action], [helper], [data]), which relations
 /// a read loads ([maxDepth], [ignoreLazy]), how it is scheduled ([policy]) and the [tag] of its change events.

@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../fluent_sqlite_internal.dart';
+part of '../fluent_sqflite_internal.dart';
 
 /// The stats table of every writable database file: one row per measured query shape (and per mapped table).
 const String _statsTable = '__fluent_stats';

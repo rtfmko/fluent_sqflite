@@ -88,7 +88,7 @@ class DayStatProvider extends FluentProvider<DayStat> {
   DayStat get modelSample => DayStat(userId: 0, day: '');
 
   @override
-  DayStat fromCacheJson(Map<String, dynamic> json) => DayStat(
+  DayStat fromJson(Map<String, dynamic> json) => DayStat(
     userId: json['user_id'] as int,
     day: json['day'] as String,
     views: json['views'] as int,
@@ -104,7 +104,7 @@ class CommentProvider extends FluentProvider<Comment> {
   Comment get modelSample => Comment(text: '');
 
   @override
-  Comment fromCacheJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
+  Comment fromJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
 }
 
 class PostProvider extends FluentProvider<Post> {
@@ -115,7 +115,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '');
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<Comment>() ?? const []);
+  Post fromJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String, comments: (json['comments'] as List?)?.cast<Comment>() ?? const []);
 }
 
 class PhotoProvider extends FluentProvider<Photo> {
@@ -126,7 +126,7 @@ class PhotoProvider extends FluentProvider<Photo> {
   Photo get modelSample => Photo(url: '');
 
   @override
-  Photo fromCacheJson(Map<String, dynamic> json) => Photo(id: json['id'] as int?, url: json['url'] as String, comments: (json['comments'] as List?)?.cast<Comment>() ?? const []);
+  Photo fromJson(Map<String, dynamic> json) => Photo(id: json['id'] as int?, url: json['url'] as String, comments: (json['comments'] as List?)?.cast<Comment>() ?? const []);
 }
 
 class VideoProvider extends FluentProvider<Video> {
@@ -137,7 +137,7 @@ class VideoProvider extends FluentProvider<Video> {
   Video get modelSample => Video(title: '');
 
   @override
-  Video fromCacheJson(Map<String, dynamic> json) => Video(id: json['id'] as int?, title: json['title'] as String);
+  Video fromJson(Map<String, dynamic> json) => Video(id: json['id'] as int?, title: json['title'] as String);
 }
 
 void main() {

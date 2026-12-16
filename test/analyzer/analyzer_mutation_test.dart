@@ -33,7 +33,7 @@ class SyncRowProvider extends FluentProvider<SyncRow> with FluentSyncable<SyncRo
   SyncRow get modelSample => _Sample(keyKind);
 
   @override
-  SyncRow fromCacheJson(Map<String, dynamic> json) => SyncRow(id: json['id'], sid: (json['sid'] as String?) ?? '');
+  SyncRow fromJson(Map<String, dynamic> json) => SyncRow(id: json['id'], sid: (json['sid'] as String?) ?? '');
 }
 
 class _Sample extends SyncRow {

@@ -26,7 +26,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item(title: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, title: json['title'] as String, score: json['score'] as int?, group: json['grp'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, title: json['title'] as String, score: json['score'] as int?, group: json['grp'] as String);
 }
 
 void main() {

@@ -4,7 +4,7 @@
 
 import 'package:flutter/foundation.dart';
 
-import '../core/fluent_sqlite_internal.dart';
+import '../core/fluent_sqflite_internal.dart';
 import '../exceptions/exceptions.dart';
 import '../interfaces/interfaces.dart';
 import '../utils/utils.dart';

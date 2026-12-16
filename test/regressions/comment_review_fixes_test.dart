@@ -54,7 +54,7 @@ class ReaderProvider extends FluentProvider<Reader> {
   Reader get modelSample => Reader(name: '', favourite: Book(title: ''));
 
   @override
-  Reader fromCacheJson(Map<String, dynamic> json) =>
+  Reader fromJson(Map<String, dynamic> json) =>
       Reader(id: json['id'] as int?, name: json['name'] as String, books: (json['books'] as List<Book>?) ?? const [], favourite: json['favourite'] as Book?);
 }
 
@@ -66,7 +66,7 @@ class BookProvider extends FluentProvider<Book> {
   Book get modelSample => Book(title: '');
 
   @override
-  Book fromCacheJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String);
+  Book fromJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class LoanProvider extends FluentProvider<Loan> {
@@ -77,7 +77,7 @@ class LoanProvider extends FluentProvider<Loan> {
   Loan get modelSample => Loan(title: '', reader: Reader(name: ''), book: Book(title: ''));
 
   @override
-  Loan fromCacheJson(Map<String, dynamic> json) => Loan(id: json['id'] as int?, title: json['title'] as String);
+  Loan fromJson(Map<String, dynamic> json) => Loan(id: json['id'] as int?, title: json['title'] as String);
 }
 
 void main() {

@@ -2,7 +2,7 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
-part of '../core/fluent_sqlite_internal.dart';
+part of '../core/fluent_sqflite_internal.dart';
 
 /// The wall clock of the library: timestamps, soft delete stamps, expiry, trash retention, sync freshness and the
 /// stats. One place, so tests can move time ([testNow]; for apps: `FluentTestClock` of the `fluent_sqflite_test`

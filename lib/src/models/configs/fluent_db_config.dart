@@ -4,8 +4,8 @@
 
 import 'package:meta/meta.dart' show internal;
 import '../../utils/fluent_enum.dart';
+import 'fluent_cache_size.dart';
 import 'fluent_diagnostics.dart';
-import 'sqlite_cache_size.dart';
 
 /// Settings of one database (`FluentGroup.config`): SQLite pragmas, plus overrides of the global [FluentConfig].
 ///
@@ -22,14 +22,14 @@ class FluentDbConfig {
   /// without them the library cleans dangling references itself.
   final bool enableForeignKeys;
 
-  /// The journal mode (default [SQLiteJournalMode.wal]: readers never block the writer, and parallel reads work).
-  final SQLiteJournalMode journalMode;
+  /// The journal mode (default [FluentJournalMode.wal]: readers never block the writer, and parallel reads work).
+  final FluentJournalMode journalMode;
 
-  /// How strictly writes are flushed to storage (default [SQLiteSynchronous.normal], safe with WAL).
-  final SQLiteSynchronous synchronous;
+  /// How strictly writes are flushed to storage (default [FluentSynchronous.normal], safe with WAL).
+  final FluentSynchronous synchronous;
 
   /// The memory budget of the page cache (default about 10 MB).
-  final SQLiteCacheSize cacheSize;
+  final FluentCacheSize cacheSize;
 
   /// Keeps temporary tables and indexes of sorting / grouping in memory (`PRAGMA temp_store = MEMORY`, default `true`).
   final bool tempStoreInMemory;
@@ -64,9 +64,9 @@ class FluentDbConfig {
   /// Creates the settings of a database.
   const FluentDbConfig({
     this.enableForeignKeys = true,
-    this.journalMode = SQLiteJournalMode.wal,
-    this.synchronous = SQLiteSynchronous.normal,
-    this.cacheSize = SQLiteCacheSize.defaultSize,
+    this.journalMode = FluentJournalMode.wal,
+    this.synchronous = FluentSynchronous.normal,
+    this.cacheSize = FluentCacheSize.defaultSize,
     this.tempStoreInMemory = true,
     this.busyTimeout = const Duration(seconds: 5),
     this.readConnections,
@@ -99,7 +99,7 @@ class FluentDbConfig {
 
   /// Data safety over speed, for records that must survive a crash or a power loss (payments, ledgers): rollback
   /// journal and `synchronous = FULL`. Reads run one at a time (no WAL).
-  static const FluentDbConfig highIntegrity = FluentDbConfig(journalMode: SQLiteJournalMode.delete, synchronous: SQLiteSynchronous.full, tempStoreInMemory: false);
+  static const FluentDbConfig highIntegrity = FluentDbConfig(journalMode: FluentJournalMode.delete, synchronous: FluentSynchronous.full, tempStoreInMemory: false);
 
   @override
   String toString() => 'FluentDbConfig{journal: ${journalMode.name}, sync: ${synchronous.name}, cache: $cacheSize'

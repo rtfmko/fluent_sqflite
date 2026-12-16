@@ -183,14 +183,14 @@ void main() {
 
   group('settings enums', () {
     test('journal mode and synchronous mode render their PRAGMA value', () {
-      for (final SQLiteJournalMode m in SQLiteJournalMode.values) {
+      for (final FluentJournalMode m in FluentJournalMode.values) {
         expect(m.value, m.name.toUpperCase());
       }
-      for (final SQLiteSynchronous s in SQLiteSynchronous.values) {
+      for (final FluentSynchronous s in FluentSynchronous.values) {
         expect(s.value, s.name.toUpperCase());
       }
-      expect(SQLiteJournalMode.wal.value, 'WAL');
-      expect(SQLiteSynchronous.full.value, 'FULL');
+      expect(FluentJournalMode.wal.value, 'WAL');
+      expect(FluentSynchronous.full.value, 'FULL');
     });
   });
 

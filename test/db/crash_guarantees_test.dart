@@ -37,7 +37,7 @@ class SyncNotes extends FluentProvider<SyncNote> with FluentSyncable<SyncNote> {
   SyncNote get modelSample => SyncNote(text: '');
 
   @override
-  SyncNote fromCacheJson(Map<String, dynamic> json) => SyncNote(id: json['id'] as int?, text: json['text'] as String);
+  SyncNote fromJson(Map<String, dynamic> json) => SyncNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// Every row of every user table (and the sync tombstones), as text, per table.

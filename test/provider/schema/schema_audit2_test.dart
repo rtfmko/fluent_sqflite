@@ -80,7 +80,7 @@ class Doc2Provider extends FluentProvider<Doc2> {
   Doc2 get modelSample => Doc2(title: '');
 
   @override
-  Doc2 fromCacheJson(Map<String, dynamic> json) => Doc2(id: json['id'] as int?, title: json['title'] as String);
+  Doc2 fromJson(Map<String, dynamic> json) => Doc2(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class Mark2Provider extends FluentProvider<Mark2> {
@@ -88,7 +88,7 @@ class Mark2Provider extends FluentProvider<Mark2> {
   Mark2 get modelSample => Mark2();
 
   @override
-  Mark2 fromCacheJson(Map<String, dynamic> json) => Mark2(id: json['id'] as int?, target: json['target'] as FluentStorable?);
+  Mark2 fromJson(Map<String, dynamic> json) => Mark2(id: json['id'] as int?, target: json['target'] as FluentStorable?);
 }
 
 void main() {

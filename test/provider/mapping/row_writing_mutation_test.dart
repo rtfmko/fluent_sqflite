@@ -37,7 +37,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc();
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, value: (json['value'] as Object?) ?? '');
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, value: (json['value'] as Object?) ?? '');
 }
 
 void main() {

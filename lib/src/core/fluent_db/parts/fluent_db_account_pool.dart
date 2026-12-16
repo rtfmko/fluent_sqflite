@@ -276,7 +276,7 @@ extension _FluentDbAccountPool on FluentDb {
       } else {
         _smallCache.remove(name);
       }
-      final int size = small ? -smallCacheKib : (FluentEngine().dbConfig(name)?.cacheSize ?? SQLiteCacheSize.defaultSize).rawValue;
+      final int size = small ? -smallCacheKib : (FluentEngine().dbConfig(name)?.cacheSize ?? FluentCacheSize.defaultSize).rawValue;
       main.rawQuery('PRAGMA cache_size = $size').then<void>(
         (_) {},
         onError: (Object e) => FluentLog.debug('The page cache of "$name" was not changed: $e', tag: _tag),

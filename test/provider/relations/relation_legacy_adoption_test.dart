@@ -22,7 +22,7 @@ class Item2Provider extends FluentProvider<Item2> {
   Item2 get modelSample => Item2();
 
   @override
-  Item2 fromCacheJson(Map<String, dynamic> json) => Item2(id: json['id'] as int?, name: json['name'] as String);
+  Item2 fromJson(Map<String, dynamic> json) => Item2(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// An automatic one-to-one pair: both sides hold the other as a single model.
@@ -53,7 +53,7 @@ class Card2Provider extends FluentProvider<Card2> {
   Card2 get modelSample => Card2(holder: Holder2());
 
   @override
-  Card2 fromCacheJson(Map<String, dynamic> json) => Card2(id: json['id'] as int?, label: json['label'] as String, holder: json['holder'] as Holder2?);
+  Card2 fromJson(Map<String, dynamic> json) => Card2(id: json['id'] as int?, label: json['label'] as String, holder: json['holder'] as Holder2?);
 }
 
 class Holder2Provider extends FluentProvider<Holder2> {
@@ -61,7 +61,7 @@ class Holder2Provider extends FluentProvider<Holder2> {
   Holder2 get modelSample => Holder2(card: Card2());
 
   @override
-  Holder2 fromCacheJson(Map<String, dynamic> json) => Holder2(id: json['id'] as int?, name: json['name'] as String, card: json['card'] as Card2?);
+  Holder2 fromJson(Map<String, dynamic> json) => Holder2(id: json['id'] as int?, name: json['name'] as String, card: json['card'] as Card2?);
 }
 
 void main() {

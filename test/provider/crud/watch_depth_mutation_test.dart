@@ -31,7 +31,7 @@ class LeaseProvider extends FluentProvider<Lease> {
   Lease get modelSample => Lease();
 
   @override
-  Lease fromCacheJson(Map<String, dynamic> json) => Lease(id: json['id'] as int?, val: json['val'] as String? ?? '');
+  Lease fromJson(Map<String, dynamic> json) => Lease(id: json['id'] as int?, val: json['val'] as String? ?? '');
 }
 
 void main() {

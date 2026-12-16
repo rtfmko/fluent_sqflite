@@ -1,4 +1,4 @@
-part of '../core/fluent_sqlite_internal.dart';
+part of '../core/fluent_sqflite_internal.dart';
 
 /// One built-in conversion between a Dart type SQLite cannot store and the stored value.
 ///

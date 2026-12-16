@@ -25,7 +25,7 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   Item get modelSample => Item(name: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Other extends FluentStorable {
@@ -46,7 +46,7 @@ class OtherProvider extends FluentProvider<Other> with FluentSyncable<Other> {
   Other get modelSample => Other(name: '');
 
   @override
-  Other fromCacheJson(Map<String, dynamic> json) => Other(id: json['id'] as int?, name: json['name'] as String);
+  Other fromJson(Map<String, dynamic> json) => Other(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Trashable extends FluentStorable with FluentSoftDeletable {
@@ -67,7 +67,7 @@ class TrashableProvider extends FluentProvider<Trashable> with FluentSyncable<Tr
   Trashable get modelSample => Trashable(name: '');
 
   @override
-  Trashable fromCacheJson(Map<String, dynamic> json) => Trashable(id: json['id'] as int?, name: json['name'] as String);
+  Trashable fromJson(Map<String, dynamic> json) => Trashable(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Stamped extends FluentStorable with FluentTimestamps {
@@ -91,7 +91,7 @@ class StampedProvider extends FluentProvider<Stamped> with FluentSyncable<Stampe
   Stamped get modelSample => Stamped(name: '');
 
   @override
-  Stamped fromCacheJson(Map<String, dynamic> json) => Stamped(id: json['id'] as int?, name: json['name'] as String);
+  Stamped fromJson(Map<String, dynamic> json) => Stamped(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// With an owned list: the graph writer stores the pulled rows.
@@ -129,7 +129,7 @@ class ShelfProvider extends FluentProvider<Shelf> with FluentSyncable<Shelf> {
   Shelf get modelSample => Shelf(name: '');
 
   @override
-  Shelf fromCacheJson(Map<String, dynamic> json) => Shelf(id: json['id'] as int?, name: json['name'] as String, books: (json['books'] as List?)?.cast<Book>());
+  Shelf fromJson(Map<String, dynamic> json) => Shelf(id: json['id'] as int?, name: json['name'] as String, books: (json['books'] as List?)?.cast<Book>());
 }
 
 class BookProvider extends FluentProvider<Book> {
@@ -140,7 +140,7 @@ class BookProvider extends FluentProvider<Book> {
   Book get modelSample => Book(title: '');
 
   @override
-  Book fromCacheJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String);
+  Book fromJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String);
 }
 
 /// A local id and the server's own id.
@@ -169,7 +169,7 @@ class TicketProvider extends FluentProvider<Ticket> with FluentSyncable<Ticket> 
   Ticket get modelSample => Ticket(title: '');
 
   @override
-  Ticket fromCacheJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
+  Ticket fromJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
 }
 
 void main() {

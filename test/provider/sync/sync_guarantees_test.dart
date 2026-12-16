@@ -35,7 +35,7 @@ class GItems extends FluentProvider<GItem> with FluentSyncable<GItem> {
   GItem get modelSample => GItem(name: '');
 
   @override
-  GItem fromCacheJson(Map<String, dynamic> json) => GItem(id: json['id'] as int?, name: json['name'] as String);
+  GItem fromJson(Map<String, dynamic> json) => GItem(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// No soft delete: a delete removes the row and leaves a tombstone.
@@ -60,7 +60,7 @@ class GNotes extends FluentProvider<GNote> with FluentSyncable<GNote> {
   GNote get modelSample => GNote(name: '');
 
   @override
-  GNote fromCacheJson(Map<String, dynamic> json) => GNote(id: json['id'] as int?, name: json['name'] as String);
+  GNote fromJson(Map<String, dynamic> json) => GNote(id: json['id'] as int?, name: json['name'] as String);
 }
 
 FakeServer<GItem> itemServer() => FakeServer<GItem>(idOf: (m) => m.id!, nameOf: (m) => m.name, make: (id, name) => GItem(id: id, name: name));

@@ -195,14 +195,27 @@ class FluentDb {
   /// [FluentErrorCode.databaseNotOpen] when [dbKey] names a database that is not open,
   /// [FluentErrorCode.ambiguousProvider] when several do and [dbKey] is missing.
   ///
+  /// [table] picks the table when one model is stored in several of them.
+  ///
   /// ```dart
   /// final FluentProvider<User> users = FluentDb.providerOf<User>();
+  /// final FluentProvider<Note> archive = FluentDb.providerOf<Note>(table: 'archived_notes');
   /// ```
   ///
   /// A model of an account group ([FluentGroup.account]) resolves to the provider of [account]'s database, else of the
   /// active account's; that database must be open (the async calls open it themselves).
-  static FluentProvider<T> providerOf<T extends FluentStorable>({FluentDbKey? dbKey, String? account}) =>
-      _resolveProvider(modelType: T, dbName: dbKey?.dbName, account: account) as FluentProvider<T>;
+  static FluentProvider<T> providerOf<T extends FluentStorable>({FluentDbKey? dbKey, String? account, String? table}) {
+    final FluentProvider found = _resolveProvider(modelType: table == null ? T : null, tableName: table, dbName: dbKey?.dbName, account: account);
+    if (found is FluentProvider<T>) return found;
+    throw FluentLog.raise(
+      FluentConfigException(
+        'Table "$table" stores ${found.modelType}, not $T.',
+        code: FluentErrorCode.providerNotFound,
+        hint: 'Ask for providerOf<${found.modelType}>(table: \'$table\'), or name a table of $T.',
+      ),
+      tag: 'FluentDb:resolve',
+    );
+  }
 
   /// The registered provider of class [P], to call methods you added to it.
   ///
@@ -262,7 +275,7 @@ class FluentDb {
             '$target is used for several tables: ${all.map((p) => '${p.tableName} (${p.runtimeType})').join(', ')}; a call by type cannot choose.',
             code: FluentErrorCode.ambiguousProvider,
             hint: sameClass
-                ? 'Keep a reference to each provider instance and call it directly (provider.find(...)).'
+                ? 'Keep a reference to each provider instance and call it directly, or FluentDb.providerOf<$target>(table: \'${all.first.tableName}\').'
                 : 'Call the provider itself: FluentDb.provider<${all.first.runtimeType}>().find(...), or keep a reference to it.',
           ),
           tag: 'FluentDb:resolve',
@@ -576,9 +589,10 @@ class FluentDb {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    Duration coalesce = const Duration(milliseconds: 16),
     FluentDbKey? dbKey,
     String? account,
-  }) => _callStream(dbKey, account, (FluentProvider<T> p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy), empty: () => <T>[]);
+  }) => _callStream(dbKey, account, (FluentProvider<T> p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => <T>[]);
 
   /// See [FluentWatch.watchById]: one model now and whenever it changes.
   static Stream<T?> watchById<T extends FluentStorable>(
@@ -587,9 +601,10 @@ class FluentDb {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
+    Duration coalesce = const Duration(milliseconds: 16),
     FluentDbKey? dbKey,
     String? account,
-  }) => _callStream(dbKey, account, (FluentProvider<T> p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy), empty: () => null);
+  }) => _callStream(dbKey, account, (FluentProvider<T> p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => null);
 
   /// See [FluentRead.findFirst].
   static Future<T?> findFirst<T extends FluentStorable>({
@@ -602,6 +617,17 @@ class FluentDb {
     FluentDbKey? dbKey,
     String? account,
   }) => _call(dbKey, account, (FluentProvider<T> p) => p.findFirst(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+
+  /// See [FluentRead.findOne]: the only model matching [where].
+  static Future<T?> findOne<T extends FluentStorable>(
+    FluentFilter where, {
+    bool includeExpired = false,
+    FluentLoad relations = FluentLoad.eager,
+    int maxDepth = 1,
+    ExecutionPolicy policy = const ExecutionPolicy(),
+    FluentDbKey? dbKey,
+    String? account,
+  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findOne(where, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.findAll].
   static Future<List<T>> findAll<T extends FluentStorable>({
@@ -738,8 +764,8 @@ class FluentDb {
   /// ```dart
   /// FluentDb.watchValue<Order, num>(() => FluentDb.sum<Order>('total')).listen((total) => debugPrint('$total'));
   /// ```
-  static Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], FluentDbKey? dbKey, String? account}) =>
-      _callStream(dbKey, account, (FluentProvider<T> p) => p.watchValue<R>(query, alsoOn: [for (final Type type in alsoOn) _resolveProvider(modelType: type, dbName: dbKey?.dbName)]));
+  static Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account}) =>
+      _callStream(dbKey, account, (FluentProvider<T> p) => p.watchValue<R>(query, alsoOn: [for (final Type type in alsoOn) _resolveProvider(modelType: type, dbName: dbKey?.dbName)], coalesce: coalesce));
 
   /// See [FluentRead.rawQuery]. [T] selects the database the query runs on.
   static Future<List<Map<String, dynamic>>> rawQuery<T extends FluentStorable>(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
@@ -1417,6 +1443,7 @@ class FluentDb {
     FluentRelationSyncMode? relationSync,
     int retries = 0,
     Duration retryDelay = const Duration(seconds: 1),
+    FluentCancelToken? cancel,
     FluentDbKey? dbKey,
     String? account,
   }) async =>
@@ -1431,12 +1458,13 @@ class FluentDb {
         relationSync: relationSync,
         retries: retries,
         retryDelay: retryDelay,
+        cancel: cancel,
       ) ??
       FluentSyncResult<T>(strategy: strategy, isSuccess: false, errorMessage: 'The provider of $T does not use FluentSyncable');
 
   /// See [FluentSyncable.watchSyncStatus]: the sync state of [T]'s table (an error event when [T] does not sync).
-  static Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>({FluentDbKey? dbKey, String? account}) => _callStream(dbKey, account, (FluentProvider<T> provider) {
-    if (provider is FluentSyncable) return (provider as FluentSyncable).watchSyncStatus();
+  static Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>({Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account}) => _callStream(dbKey, account, (FluentProvider<T> provider) {
+    if (provider is FluentSyncable) return (provider as FluentSyncable).watchSyncStatus(coalesce: coalesce);
     throw FluentLog.raise(
       FluentConfigException('watchSyncStatus<$T>: ${provider.runtimeType} does not sync.', code: FluentErrorCode.syncNotSupported, hint: 'Add `with FluentSyncable<$T>` to ${provider.runtimeType}.'),
       tag: 'FluentDb.watchSyncStatus',
@@ -1461,7 +1489,8 @@ class FluentDb {
 
   /// See [FluentWatchRemote.watchRemote].
   static Stream<FluentRemoteEvent<T>> watchRemote<T extends FluentStorable>({
-    required Future<FluentRemoteResponse<T>> Function() fetch,
+    Future<FluentRemoteResponse<T>> Function()? fetch,
+    Future<FluentRemoteResponse<T>> Function(FluentRemoteRequest request)? fetchPage,
     FluentFilter? where,
     String? orderBy,
     int? limit,
@@ -1484,6 +1513,7 @@ class FluentDb {
     account,
     (FluentProvider<T> p) => p.watchRemote(
       fetch: fetch,
+      fetchPage: fetchPage,
       where: where,
       orderBy: orderBy,
       limit: limit,
@@ -2021,6 +2051,14 @@ extension FluentDbInternals on FluentDb {
   /// Called by the app's sync engine after every run: the account statuses are counted again (pulls change no row they
   /// would see).
   static void syncRunEnded() => FluentDb._instance._statusChanged();
+
+  /// Whether the retired [accountId] holds nothing unsent (its databases are opened for the count: a closed one
+  /// would count as empty).
+  static Future<bool> hasNothingUnsent(String accountId) => FluentDb._instance._accountOp(() async {
+    if (!FluentDb._instance._retiredAccounts.containsKey(accountId)) return false;
+    await FluentDb._instance._openAccountDbs(accountId);
+    return await FluentDb._instance._unsentOf(accountId) == 0;
+  });
 
   /// The changes the open databases of [accountId] still hold unsent.
   static Future<int> unsentOf(String accountId) => FluentDb._instance._unsentOf(accountId);

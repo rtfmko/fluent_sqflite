@@ -24,7 +24,7 @@ class NoteProvider extends FluentProvider<Note> with FluentSyncable<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class Memo extends Note {
@@ -39,7 +39,7 @@ class MemoProvider extends FluentProvider<Memo> with FluentSyncable<Memo> {
   Memo get modelSample => Memo(text: '');
 
   @override
-  Memo fromCacheJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
+  Memo fromJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

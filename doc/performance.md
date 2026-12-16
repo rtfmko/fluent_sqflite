@@ -1,5 +1,8 @@
 # Performance
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart`; column types, converters and migrations are in `schema.dart`,
+logging, diagnostics and tuner settings in `diagnostics.dart`.
+
 Defaults are tuned for apps; you rarely need to change anything. This page explains what happens and the knobs.
 
 ## The engine
@@ -42,7 +45,7 @@ Turning thousands of rows into models takes time on the UI isolate. Two mechanis
 
 ```dart
 @override
-Note Function(Map<String, dynamic> json)? get isolateFactory => Note.fromJson; // static, no provider access
+Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson; // static, no provider access
 ```
 
 `FluentConfig.isolateMapping` (per table `FluentTableConfig.isolateMapping`) decides when: `smart` (default) measures the
@@ -100,7 +103,7 @@ Reads are judged by their average over 3 runs, never by one spike.
 | `unordered` | `limit` / `offset` without `orderBy` | an `orderBy`, or `findPage` |
 | `like` | a slow `LIKE '%…'` (`contains` / `endsWith`), by its average | `startsWith` with an index on a NOCASE column |
 | `relations` | reads loading nested relations take ≥ 100 ms on average | `maxDepth: 1`, `relations: FluentLoad.none`, `lazy: true` |
-| `isolate` | big lists are mapped on the UI isolate | an `isolateFactory` |
+| `isolate` | big lists are mapped on the UI isolate | an `isolateFromJson` |
 | `saveLoop` | ≥ 50 awaited single saves of one table within 2 s | `saveAll` |
 | `lookupLoop` | ≥ 30 awaited `findById` calls of one table within 2 s (N+1) | `findByIds(ids)` |
 | `flood` | ≥ 1000 calls queued at once | `saveAll`, awaiting the calls |

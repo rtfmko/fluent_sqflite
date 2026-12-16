@@ -13,6 +13,8 @@ metadata:
 
 # fluent_sqflite: sync
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/sync.dart`.
+
 ## Rules
 
 - For a screen that shows cached data and refreshes it from a server, use `watchRemote`. For two-way sync of local
@@ -74,7 +76,7 @@ Phases: `cached` → `fetching` → `fresh` or `failed` (`event.error` is a `Flu
 
 ```dart
 class NoteProvider extends FluentProvider<Note> with FluentSyncable<Note> {
-  // tableName, modelSample, fromCacheJson ...
+  // tableName, modelSample, fromJson ...
 }
 
 final FluentSyncResult<Note> result = await notes.syncWithServer(

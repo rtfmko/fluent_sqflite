@@ -13,6 +13,8 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../helpers/relation_models.dart';
+
 class Order extends FluentStorable {
   Order({this.id, required this.status});
 
@@ -31,7 +33,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
 }
 
 class Todo extends FluentStorable {
@@ -52,7 +54,7 @@ class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
   Todo get modelSample => Todo(title: '');
 
   @override
-  Todo fromCacheJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
+  Todo fromJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class Product extends FluentStorable {
@@ -73,7 +75,7 @@ class ProductProvider extends FluentProvider<Product> {
   Product get modelSample => Product(name: '');
 
   @override
-  Product fromCacheJson(Map<String, dynamic> json) => Product(id: json['id'] as int?, name: json['name'] as String);
+  Product fromJson(Map<String, dynamic> json) => Product(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Note extends FluentStorable with FluentSoftDeletable {
@@ -94,7 +96,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 String dbOf(String id) => 'user_${FluentAccountIds.short(id)}';
@@ -149,7 +151,10 @@ void main() {
 
   List<FluentGroup> groups() => [
     FluentGroup(dbKey: catalog, providerList: [ProductProvider()]),
-    FluentGroup.account(name: 'user', providers: [OrderProvider.new, TodoProvider.new, NoteProvider.new]),
+    FluentGroup.account(
+      name: 'user',
+      providers: [OrderProvider.new, TodoProvider.new, NoteProvider.new, PersonProvider.new, ProfileProvider.new, CommentProvider.new, TagProvider.new, ArticleProvider.new, CategoryProvider.new],
+    ),
   ];
 
   Future<void> init({Duration? drainFor = const Duration(days: 7), FluentConfig config = const FluentConfig()}) =>
@@ -265,6 +270,8 @@ void main() {
         () => FluentDb.execute<Order>('DELETE FROM orders', account: 'a'),
         () => FluentDb.transaction(() => FluentDb.save(Order(id: 3, status: 'x')), account: 'a'),
         () => held.save(Order(id: 4, status: 'x')),
+        () => FluentDb.attach(Article(id: 1, title: 'a'), 'tags', [Tag(id: 1, label: 't')], account: 'a'),
+        () => FluentDb.detach(Article(id: 1, title: 'a'), 'tags', [Tag(id: 1, label: 't')], account: 'a'),
       ]) {
         await expectLater(write(), failsWith(FluentErrorCode.accountClosed));
       }
@@ -283,6 +290,7 @@ void main() {
       await sync!.syncNow();
       await eventually(() => drained.isNotEmpty);
       expect(drained.single.$2.sent, 1);
+      await eventually(() async => await stateOf('a') == null); // the deletion ends before tearDown removes files
     });
   });
 
@@ -340,6 +348,23 @@ void main() {
       await FluentDb.signOut();
       await sync!.syncNow();
       expect(await stateOf('a'), FluentAccountState.retired);
+    });
+
+    test('without accountRoutes it is deleted once the app has sent everything, not after drainFor', () async {
+      await init();
+      await start(withAccounts: false);
+      await FluentDb.signIn('a');
+      await Todo(title: 'manual').save();
+      await FluentDb.signOut();
+
+      await FluentDb.syncWithServer<Todo>(strategy: FluentSyncStrategy.push, onPush: api.push, account: 'a');
+      expect(api.pushed, ['manual']);
+      await sync!.syncNow();
+
+      await eventually(() async => await stateOf('a') == null);
+      expect(File(await fileOf('a')).existsSync(), isFalse);
+      expect(drained.single.$2.expired, isFalse);
+      expect(drained.single.$2.left, 0);
     });
   });
 

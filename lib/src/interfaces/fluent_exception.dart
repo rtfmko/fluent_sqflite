@@ -4,7 +4,7 @@
 
 import 'package:flutter/foundation.dart';
 
-import '../core/fluent_sqlite_internal.dart';
+import '../core/fluent_sqflite_internal.dart';
 import '../exceptions/exceptions.dart';
 
 /// The base class of every error thrown by fluent_sqflite.

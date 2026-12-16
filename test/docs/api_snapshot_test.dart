@@ -10,24 +10,52 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/api_surface.dart';
 
-const String _snapshot = 'test/docs/api_snapshot.txt';
+/// Every public entry file of the library and its snapshot.
+const Map<String, String> _entries = {
+  'lib/fluent_sqflite.dart': 'test/docs/api_snapshot.txt',
+  'lib/accounts.dart': 'test/docs/api_snapshot_accounts.txt',
+  'lib/diagnostics.dart': 'test/docs/api_snapshot_diagnostics.txt',
+  'lib/schema.dart': 'test/docs/api_snapshot_schema.txt',
+  'lib/sync.dart': 'test/docs/api_snapshot_sync.txt',
+};
+
+/// Public in signatures, but never named by apps: exported by no entry file.
+const Set<String> _hidden = {'FluentValueKind', 'FluentUpdateOperation', 'FluentRedactedError'};
 
 void main() {
-  test('the public API matches test/docs/api_snapshot.txt', () async {
-    final String now = apiSurface(await loadLibrary('lib/fluent_sqflite.dart'));
-    final File file = File(_snapshot);
-    if (Platform.environment['FLUENT_UPDATE_API'] == '1') {
-      file.writeAsStringSync(now);
-      return;
-    }
-    expect(file.existsSync(), isTrue, reason: '$_snapshot is missing: run with FLUENT_UPDATE_API=1');
-    final List<String> diff = apiDiff(file.readAsStringSync().replaceAll('\r\n', '\n'), now);
+  for (final MapEntry<String, String> entry in _entries.entries) {
+    test('the public API of ${entry.key} matches ${entry.value}', () async {
+      final String now = apiSurface(await loadLibrary(entry.key));
+      final File file = File(entry.value);
+      if (Platform.environment['FLUENT_UPDATE_API'] == '1') {
+        file.writeAsStringSync(now);
+        return;
+      }
+      expect(file.existsSync(), isTrue, reason: '${entry.value} is missing: run with FLUENT_UPDATE_API=1');
+      final List<String> diff = apiDiff(file.readAsStringSync().replaceAll('\r\n', '\n'), now);
+      expect(
+        diff,
+        isEmpty,
+        reason: 'The public API changed. If that is wanted: update the snapshot (FLUENT_UPDATE_API=1 and run this test) '
+            'and doc/ai/migrations.md (renames and removals).\n${diff.join('\n')}',
+      );
+    });
+  }
+
+  test('the entry files are every file of lib/, share no name and export no hidden one', () async {
     expect(
-      diff,
-      isEmpty,
-      reason: 'The public API changed. If that is wanted: update the snapshot (FLUENT_UPDATE_API=1 and run this test) '
-          'and doc/ai/migrations.md (renames and removals).\n${diff.join('\n')}',
+      Directory('lib').listSync().whereType<File>().where((f) => f.path.endsWith('.dart')).map((f) => f.path.replaceAll('\\', '/')).toSet(),
+      _entries.keys.toSet(),
+      reason: 'a new entry file needs a snapshot here',
     );
+    final Map<String, String> from = {};
+    for (final String path in _entries.keys) {
+      for (final String name in exportedElements(await loadLibrary(path)).keys) {
+        expect(_hidden, isNot(contains(name)), reason: '$path exports a hidden name');
+        expect(from[name], isNull, reason: '$name is exported by ${from[name]} and $path');
+        from[name] = path;
+      }
+    }
   });
 
   group('the snapshot notices', () {

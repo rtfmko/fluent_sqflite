@@ -28,7 +28,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(title: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, title: json['title'] as String, score: json['score'] as int?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, title: json['title'] as String, score: json['score'] as int?);
 }
 
 /// A table with a column the model does not carry (buildJson leaves it out).
@@ -53,7 +53,7 @@ class WideProvider extends FluentProvider<Wide> {
   Wide get modelSample => Wide();
 
   @override
-  Wide fromCacheJson(Map<String, dynamic> json) => Wide(id: json['id'] as int?, name: json['name'] as String?);
+  Wide fromJson(Map<String, dynamic> json) => Wide(id: json['id'] as int?, name: json['name'] as String?);
 }
 
 void main() {

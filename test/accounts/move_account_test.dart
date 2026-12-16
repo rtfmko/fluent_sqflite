@@ -37,7 +37,7 @@ class CartItemProvider extends FluentProvider<CartItem> {
   CartItem get modelSample => CartItem(product: '', qty: 0);
 
   @override
-  CartItem fromCacheJson(Map<String, dynamic> json) => CartItem(product: json['product'] as String, qty: json['qty'] as int);
+  CartItem fromJson(Map<String, dynamic> json) => CartItem(product: json['product'] as String, qty: json['qty'] as int);
 }
 
 /// Synced, with a key the database makes and a server key: matched by `code`.
@@ -63,7 +63,7 @@ class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
   Todo get modelSample => Todo(code: '', title: '');
 
   @override
-  Todo fromCacheJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, code: json['code'] as String?, title: json['title'] as String);
+  Todo fromJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, code: json['code'] as String?, title: json['title'] as String);
 }
 
 /// Event route source (key made by the database).
@@ -85,7 +85,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
 }
 
 /// A model of a shared group (not an account's).
@@ -107,7 +107,7 @@ class ProductProvider extends FluentProvider<Product> {
   Product get modelSample => Product(name: '');
 
   @override
-  Product fromCacheJson(Map<String, dynamic> json) => Product(id: json['id'] as int?, name: json['name'] as String);
+  Product fromJson(Map<String, dynamic> json) => Product(id: json['id'] as int?, name: json['name'] as String);
 }
 
 String dbOf(String id) => 'user_${FluentAccountIds.short(id)}';

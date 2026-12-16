@@ -1,5 +1,7 @@
 # Errors and logging
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/diagnostics.dart`.
+
 ## Errors
 
 Every error is a `FluentException` with:
@@ -110,6 +112,6 @@ Levels, from verbose to severe: `sql`, `debug` (every step of the library, like 
 Output goes through `debugPrint`, with colors only where the console shows them (desktop terminals).
 
 SQL arguments are hidden from `args [` to the end of an error text. The `error` of a `FluentLogRecord` / `FluentIssue`
-that is not a `FluentException` arrives as a `FluentRedactedError` (`type` and the redacted `message`) unless
+that is not a `FluentException` arrives as a redacted stand-in (its `toString()` has the original type and the redacted message) unless
 `FluentLog.showSqlArguments` is on; database paths are shown only then as well (`<path hidden>`; `FluentGroup.toString`
 never shows the directory). The title, details and fix of issues delivered through `onIssue` / `report()` are redacted the same way.

@@ -4,6 +4,7 @@
 import 'dart:io';
 
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/schema.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -30,7 +31,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(title: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note.fromJson(json);
+  Note fromJson(Map<String, dynamic> json) => Note.fromJson(json);
 }
 
 // --- helpers --------------------------------------------------------------------------------------------------------
@@ -98,7 +99,7 @@ void main() {
     test('every Type.member named in README, doc/, skills/ and llms.txt exists in lib/', () {
       final String lib = _libSource();
       final List<File> docs = [..._markdownFiles().where((f) => !_isMigrationTable(f)), File('llms.txt')];
-      final RegExp call = RegExp(r'\b(Fluent\w+|ExecutionPolicy|SQLiteCacheSize|SQLiteJournalMode|SQLiteSynchronous)\.([a-zA-Z_]\w*)');
+      final RegExp call = RegExp(r'\b(Fluent\w+|ExecutionPolicy|FluentCacheSize|FluentJournalMode|FluentSynchronous)\.([a-zA-Z_]\w*)');
       final Set<String> missing = {};
       for (final File f in docs) {
         for (final RegExpMatch m in call.allMatches(f.readAsStringSync())) {

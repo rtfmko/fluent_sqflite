@@ -28,7 +28,7 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   Item get modelSample => Item(name: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// A second synced table: its tombstones must never be touched by the first.
@@ -50,7 +50,7 @@ class OtherProvider extends FluentProvider<Other> with FluentSyncable<Other> {
   Other get modelSample => Other(name: '');
 
   @override
-  Other fromCacheJson(Map<String, dynamic> json) => Other(id: json['id'] as int?, name: json['name'] as String);
+  Other fromJson(Map<String, dynamic> json) => Other(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Trashable extends FluentStorable with FluentSoftDeletable {
@@ -71,7 +71,7 @@ class TrashableProvider extends FluentProvider<Trashable> with FluentSyncable<Tr
   Trashable get modelSample => Trashable(name: '');
 
   @override
-  Trashable fromCacheJson(Map<String, dynamic> json) => Trashable(id: json['id'] as int?, name: json['name'] as String);
+  Trashable fromJson(Map<String, dynamic> json) => Trashable(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// Not synced: a plain cache table.
@@ -93,7 +93,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(name: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, name: json['name'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// A local id and the server's own id.
@@ -122,7 +122,7 @@ class TicketProvider extends FluentProvider<Ticket> with FluentSyncable<Ticket> 
   Ticket get modelSample => Ticket(title: '');
 
   @override
-  Ticket fromCacheJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
+  Ticket fromJson(Map<String, dynamic> json) => Ticket(id: json['id'] as int?, serverId: json['server_id'] as String?, title: json['title'] as String);
 }
 
 /// An owner with owned children, both syncable: removing the owner removes the children through the foreign key.
@@ -158,7 +158,7 @@ class FolderProvider extends FluentProvider<Folder> with FluentSyncable<Folder> 
   Folder get modelSample => Folder(name: '');
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<Page>());
+  Folder fromJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, pages: (json['pages'] as List?)?.cast<Page>());
 }
 
 class PageProvider extends FluentProvider<Page> with FluentSyncable<Page> {
@@ -169,7 +169,7 @@ class PageProvider extends FluentProvider<Page> with FluentSyncable<Page> {
   Page get modelSample => Page(text: '');
 
   @override
-  Page fromCacheJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String);
+  Page fromJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

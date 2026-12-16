@@ -128,7 +128,7 @@ class GAProvider extends FluentProvider<GA> {
   GA get modelSample => GA();
 
   @override
-  GA fromCacheJson(Map<String, dynamic> json) => _fill(GA(), json);
+  GA fromJson(Map<String, dynamic> json) => _fill(GA(), json);
 }
 
 class GBProvider extends FluentProvider<GB> {
@@ -139,7 +139,7 @@ class GBProvider extends FluentProvider<GB> {
   GB get modelSample => GB();
 
   @override
-  GB fromCacheJson(Map<String, dynamic> json) => _fill(GB(), json);
+  GB fromJson(Map<String, dynamic> json) => _fill(GB(), json);
 }
 
 class GCProvider extends FluentProvider<GC> {
@@ -150,7 +150,7 @@ class GCProvider extends FluentProvider<GC> {
   GC get modelSample => GC();
 
   @override
-  GC fromCacheJson(Map<String, dynamic> json) => _fill(GC(), json);
+  GC fromJson(Map<String, dynamic> json) => _fill(GC(), json);
 }
 
 class GSProvider extends FluentProvider<GS> {
@@ -161,7 +161,7 @@ class GSProvider extends FluentProvider<GS> {
   GS get modelSample => GS();
 
   @override
-  GS fromCacheJson(Map<String, dynamic> json) => _fill(GS(), json);
+  GS fromJson(Map<String, dynamic> json) => _fill(GS(), json);
 }
 
 /// A second table for the model of [GBProvider].
@@ -173,7 +173,7 @@ class GB2Provider extends FluentProvider<GB> {
   GB get modelSample => GB();
 
   @override
-  GB fromCacheJson(Map<String, dynamic> json) => _fill(GB(), json);
+  GB fromJson(Map<String, dynamic> json) => _fill(GB(), json);
 }
 
 /// Opens a test database with [providers] and returns it; [persistent] for restarts / read pools.

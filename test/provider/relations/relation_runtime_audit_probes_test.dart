@@ -48,7 +48,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '');
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(
+  Post fromJson(Map<String, dynamic> json) => Post(
     id: json['id'] as int?,
     title: json['title'] as String,
     notes: (json['notes'] as List?)?.cast<Note>(),
@@ -65,7 +65,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

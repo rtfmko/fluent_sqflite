@@ -62,7 +62,7 @@ class ShelfProvider extends FluentProvider<Shelf> {
   Shelf get modelSample => Shelf();
 
   @override
-  Shelf fromCacheJson(Map<String, dynamic> json) => Shelf(
+  Shelf fromJson(Map<String, dynamic> json) => Shelf(
     id: json['id'] as int?,
     name: json['name'] as String? ?? '',
     books: (json['books'] as List?)?.cast<Book>(),
@@ -82,7 +82,7 @@ class BookProvider extends FluentProvider<Book> {
   Book get modelSample => Book();
 
   @override
-  Book fromCacheJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String? ?? '');
+  Book fromJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String? ?? '');
 }
 
 class TopicProvider extends FluentProvider<Topic> {
@@ -93,7 +93,7 @@ class TopicProvider extends FluentProvider<Topic> {
   Topic get modelSample => Topic();
 
   @override
-  Topic fromCacheJson(Map<String, dynamic> json) => Topic(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Topic fromJson(Map<String, dynamic> json) => Topic(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 void main() {

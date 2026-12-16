@@ -21,11 +21,11 @@ class ProbeProvider extends DynamicProvider {
   Duration slowBuild = Duration.zero;
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) {
+  DynamicModel fromJson(Map<String, dynamic> json) {
     readZone ??= Zone.current;
     mapped.add(json['name']);
     activeReadsSeen = FluentEngine().stats.activeReads;
-    return super.fromCacheJson(json);
+    return super.fromJson(json);
   }
 
   @override

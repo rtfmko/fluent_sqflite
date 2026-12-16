@@ -32,7 +32,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, rank: json['rank'] as int?);
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, rank: json['rank'] as int?);
 }
 
 class Looser extends FluentStorable {
@@ -57,7 +57,7 @@ class Loose extends FluentProvider<Looser> {
   Looser get modelSample => Looser(name: '');
 
   @override
-  Looser fromCacheJson(Map<String, dynamic> json) => Looser(id: json['id'] as int?, name: json['name'] as String);
+  Looser fromJson(Map<String, dynamic> json) => Looser(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class Owner extends FluentStorable with FluentSoftDeletable, FluentRelations {
@@ -92,7 +92,7 @@ class OwnerProvider extends FluentProvider<Owner> {
   Owner get modelSample => Owner(name: '');
 
   @override
-  Owner fromCacheJson(Map<String, dynamic> json) => Owner(id: json['id'] as int?, name: json['name'] as String, parts: (json['parts'] as List?)?.cast<Part>());
+  Owner fromJson(Map<String, dynamic> json) => Owner(id: json['id'] as int?, name: json['name'] as String, parts: (json['parts'] as List?)?.cast<Part>());
 }
 
 class PartProvider extends FluentProvider<Part> {
@@ -103,7 +103,7 @@ class PartProvider extends FluentProvider<Part> {
   Part get modelSample => Part(label: '');
 
   @override
-  Part fromCacheJson(Map<String, dynamic> json) {
+  Part fromJson(Map<String, dynamic> json) {
     if (json['label'] == 'boom') throw StateError('cannot build this part');
     return Part(id: json['id'] as int?, label: json['label'] as String);
   }
@@ -299,7 +299,7 @@ void main() {
   });
 
   group('hydration of loaded relations', () {
-    test('a child that fromCacheJson cannot build leaves the relation unloaded and reports it; the owner is still returned', () async {
+    test('a child that fromJson cannot build leaves the relation unloaded and reports it; the owner is still returned', () async {
       final OwnerProvider owners = OwnerProvider();
       final PartProvider parts = PartProvider();
       await db.open([owners, parts]);

@@ -37,7 +37,7 @@ class ReadingProvider extends FluentProvider<Reading> {
   Reading get modelSample => Reading(at: DateTime(2000), ok: false);
 
   @override
-  Reading fromCacheJson(Map<String, dynamic> json) {
+  Reading fromJson(Map<String, dynamic> json) {
     if (slow > Duration.zero) {
       final Stopwatch sw = Stopwatch()..start();
       while (sw.elapsed < slow) {}
@@ -46,7 +46,7 @@ class ReadingProvider extends FluentProvider<Reading> {
   }
 
   @override
-  Reading Function(Map<String, dynamic> json)? get isolateFactory => withFactory ? Reading.fromJson : null;
+  Reading Function(Map<String, dynamic> json)? get isolateFromJson => withFactory ? Reading.fromJson : null;
 }
 
 void main() {
@@ -122,7 +122,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await sub.cancel();
       expect(hints.where((h) => h.key.startsWith('isolate:')), hasLength(1));
-      expect(hints.firstWhere((h) => h.key.startsWith('isolate:')).code, contains('get isolateFactory => Reading.fromJson'));
+      expect(hints.firstWhere((h) => h.key.startsWith('isolate:')).code, contains('get isolateFromJson => Reading.fromJson'));
     });
   });
 }

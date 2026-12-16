@@ -1,5 +1,7 @@
 # Sync
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/sync.dart`.
+
 Two tools: `watchRemote` for "show the cache, refresh it from the server" screens, and `FluentSyncable` for full
 two-way sync of local changes.
 

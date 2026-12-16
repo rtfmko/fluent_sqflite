@@ -666,7 +666,7 @@ void main() {
 
   // -------------------------------------------------------------------------------------------------------------------
   group('G29: models carry exactly their fields', () {
-    test('G29: relation rows reach fromCacheJson without internal columns; loaded models equal what was stored', () async {
+    test('G29: relation rows reach fromJson without internal columns; loaded models equal what was stored', () async {
       final _CapturingKids kids = _CapturingKids();
       await open(graph: Graph(kids: kids));
       final Owner o = await g.owners.loadRelations((await g.owners.findById(fx.o1))!, names: ['kids', 'allKids']);
@@ -688,7 +688,7 @@ void main() {
     });
 
     test(
-      'G29: the expiry column does not reach fromCacheJson (direct reads and relation loads)',
+      'G29: the expiry column does not reach fromJson (direct reads and relation loads)',
       () async {
         final _CapturingKids kids = _CapturingKids();
         await open(graph: Graph(kids: kids));
@@ -707,8 +707,8 @@ class _CapturingKids extends KidProvider {
   final List<Map<String, dynamic>> seen = [];
 
   @override
-  Kid fromCacheJson(Map<String, dynamic> json) {
+  Kid fromJson(Map<String, dynamic> json) {
     seen.add(Map.of(json));
-    return super.fromCacheJson(json);
+    return super.fromJson(json);
   }
 }

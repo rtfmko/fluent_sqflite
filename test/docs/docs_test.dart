@@ -2,6 +2,7 @@
 // and the error-code and issue tables covering every FluentErrorCode / FluentIssueKind.
 import 'dart:io';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -95,12 +96,17 @@ void main() {
         if (f is File && f.path.endsWith('.md')) f.readAsStringSync(),
     ].join('\n');
     final String public = File('lib/fluent_sqflite.dart').readAsStringSync();
-    final Set<String> hidden = {for (final RegExpMatch m in RegExp(r'hide([^;]*);').allMatches(public)) ...RegExp(r'\w+').allMatches(m[1]!).map((w) => w[0]!)};
+    // A name the main file hides but another entry file (accounts, sync, ...) shows is public all the same.
+    final Set<String> shown = {
+      for (final File f in Directory('lib').listSync().whereType<File>())
+        for (final RegExpMatch m in RegExp(r'show([^;]*);').allMatches(f.readAsStringSync())) ...RegExp(r'\w+').allMatches(m[1]!).map((w) => w[0]!),
+    };
+    final Set<String> hidden = {for (final RegExpMatch m in RegExp(r'hide([^;]*);').allMatches(public)) ...RegExp(r'\w+').allMatches(m[1]!).map((w) => w[0]!)}..removeAll(shown);
     // Not exported (src/internal.dart only), or only reached through a documented member (enum behind FluentUpdate.*, …).
     const Set<String> notForAgents = {
       'FluentAnalyzer', 'FluentEngine', 'FluentLog', 'FluentSqlSanitizer', 'FluentTableStatsTracker', 'FluentTask',
       'FluentTuner', 'FluentTypeCodecs', 'FluentClockTimer', 'FluentClockAlarm', 'TableHelper', 'FluentTouchedTable', 'FluentTransactionScope', 'FluentReadScope',
-      'FluentAggregateFunction', 'FluentQueryCost', 'FluentUpdateOperation', 'FluentValueKind', 'MigrationPlanCallback',
+      'FluentAggregateFunction', 'FluentQueryCost', 'FluentUpdateOperation', 'FluentValueKind', 'FluentMigrationPlanCallback',
     };
     final List<String> missing = [];
     for (final File f in Directory('lib/src').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))) {

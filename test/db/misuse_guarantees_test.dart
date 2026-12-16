@@ -29,7 +29,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// One wrong setting: [group] is the database part, [global] the library part.
@@ -85,15 +85,15 @@ final List<Setting> settings = [
   const Setting('busyTimeout negative', group: FluentDbConfig(busyTimeout: Duration(seconds: -5)), fallback: true),
   const Setting('busyTimeout huge', group: FluentDbConfig(busyTimeout: Duration(days: 100000))),
   const Setting('busyTimeout null', group: FluentDbConfig(busyTimeout: null)),
-  Setting('cacheSize 0 pages', group: FluentDbConfig(cacheSize: SQLiteCacheSize.pages(0))),
-  Setting('cacheSize 0 kB', group: FluentDbConfig(cacheSize: SQLiteCacheSize.kiloBytes(0))),
-  Setting('cacheSize negative pages (abs)', group: FluentDbConfig(cacheSize: SQLiteCacheSize.pages(-100))),
-  Setting('cacheSize huge MB', group: FluentDbConfig(cacheSize: SQLiteCacheSize.megaBytes(1 << 40))),
-  Setting('cacheSize huge pages', group: FluentDbConfig(cacheSize: SQLiteCacheSize.pages(1 << 62))),
-  const Setting('journal off', group: FluentDbConfig(journalMode: SQLiteJournalMode.off)),
-  const Setting('journal memory', group: FluentDbConfig(journalMode: SQLiteJournalMode.memory)),
-  const Setting('journal truncate + synchronous off', group: FluentDbConfig(journalMode: SQLiteJournalMode.truncate, synchronous: SQLiteSynchronous.off)),
-  const Setting('journal persist + extra', group: FluentDbConfig(journalMode: SQLiteJournalMode.persist, synchronous: SQLiteSynchronous.extra)),
+  Setting('cacheSize 0 pages', group: FluentDbConfig(cacheSize: FluentCacheSize.pages(0))),
+  Setting('cacheSize 0 kB', group: FluentDbConfig(cacheSize: FluentCacheSize.kiloBytes(0))),
+  Setting('cacheSize negative pages (abs)', group: FluentDbConfig(cacheSize: FluentCacheSize.pages(-100))),
+  Setting('cacheSize huge MB', group: FluentDbConfig(cacheSize: FluentCacheSize.megaBytes(1 << 40))),
+  Setting('cacheSize huge pages', group: FluentDbConfig(cacheSize: FluentCacheSize.pages(1 << 62))),
+  const Setting('journal off', group: FluentDbConfig(journalMode: FluentJournalMode.off)),
+  const Setting('journal memory', group: FluentDbConfig(journalMode: FluentJournalMode.memory)),
+  const Setting('journal truncate + synchronous off', group: FluentDbConfig(journalMode: FluentJournalMode.truncate, synchronous: FluentSynchronous.off)),
+  const Setting('journal persist + extra', group: FluentDbConfig(journalMode: FluentJournalMode.persist, synchronous: FluentSynchronous.extra)),
   const Setting('foreign keys off + indexReferences + autoRelations', group: FluentDbConfig(enableForeignKeys: false, indexReferences: true, autoRelations: true)),
   const Setting('high integrity preset', group: FluentDbConfig.highIntegrity),
   const Setting('diagnostics off', global: FluentConfig(diagnostics: FluentDiagnostics.none)),
@@ -165,7 +165,7 @@ class ProbeProvider extends FluentProvider<ProbeModel> {
   ProbeModel get modelSample => probe.sample?.call(probe) ?? ProbeModel(probe);
 
   @override
-  ProbeModel fromCacheJson(Map<String, dynamic> json) => probe.read?.call(probe, json) ?? ProbeModel(probe, json);
+  ProbeModel fromJson(Map<String, dynamic> json) => probe.read?.call(probe, json) ?? ProbeModel(probe, json);
 }
 
 /// A model that no provider is registered for.
@@ -209,7 +209,7 @@ final List<BadModel> badModels = [
   BadModel('buildJson throws', one(Probe(build: (_) => throw StateError('boom'))), mustReport: false),
   BadModel('buildJson returns a field the table does not have', one(Probe(build: (v) => {...v, 'extra': 1})), mustReport: false),
   BadModel('modelSample throws', one(Probe(sample: (_) => throw StateError('no sample')))),
-  BadModel('fromCacheJson throws', one(Probe(read: (_, _) => throw StateError('cannot read'))), mustReport: false),
+  BadModel('fromJson throws', one(Probe(read: (_, _) => throw StateError('cannot read'))), mustReport: false),
   BadModel('two providers for one table', () => [ProbeProvider(goodProbe), ProbeProvider(goodProbe)]),
   BadModel('two providers of different models for one table', () => [ProbeProvider(goodProbe), ProbeProvider(Probe(columns: () => [FluentDbColumn.integer('other')]))]),
   BadModel('relation to an unregistered model', one(Probe(relations: [FluentRelation.one<ProbeModel, Orphan>('orphan', (m) => null)]))),
@@ -404,9 +404,9 @@ void main() {
         );
         FluentDbConfig groupOf(FluentFuzz f) => FluentDbConfig(
           enableForeignKeys: f.chance(0.8),
-          journalMode: f.pick(const [SQLiteJournalMode.wal, SQLiteJournalMode.delete, SQLiteJournalMode.truncate, SQLiteJournalMode.memory, SQLiteJournalMode.persist]),
-          synchronous: f.pick(SQLiteSynchronous.values),
-          cacheSize: f.pick([SQLiteCacheSize.pages(0), SQLiteCacheSize.kiloBytes(1), SQLiteCacheSize.megaBytes(1 << 30), SQLiteCacheSize.defaultSize]),
+          journalMode: f.pick(const [FluentJournalMode.wal, FluentJournalMode.delete, FluentJournalMode.truncate, FluentJournalMode.memory, FluentJournalMode.persist]),
+          synchronous: f.pick(FluentSynchronous.values),
+          cacheSize: f.pick([FluentCacheSize.pages(0), FluentCacheSize.kiloBytes(1), FluentCacheSize.megaBytes(1 << 30), FluentCacheSize.defaultSize]),
           busyTimeout: f.pick(const [null, Duration.zero, Duration(seconds: -1), Duration(seconds: 5), Duration(days: 99999)]),
           readConnections: f.pick(const [null, -1, 0, 2, 9]),
           trashRetention: f.pick(const [null, Duration(days: -3), Duration(days: 30)]),

@@ -117,6 +117,27 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     return found.isEmpty ? null : found.first;
   }
 
+  /// The only model matching [where], or `null` when none does. Fails with a [FluentQueryException] when several
+  /// match: use it where the condition is meant to name one row (a unique column); [findFirst] takes the first of many.
+  ///
+  /// ```dart
+  /// final User? user = await users.findOne(FluentFilter.eq('email', email));
+  /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T?> findOne(FluentFilter where, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findOne(where, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    final List<T> found = await find(where: where, limit: 2, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy);
+    if (found.length < 2) return found.firstOrNull;
+    throw FluentLog.raise(
+      FluentQueryException(
+        'findOne on "$tableName" matched several rows (${where.description}).',
+        code: FluentErrorCode.invalidArgument,
+        hint: 'Narrow the condition to a unique column, or use findFirst(where: ..., orderBy: ...) / find.',
+      ),
+      tag: '$tableName:findOne',
+    );
+  }
+
   /// All models, ordered by [orderBy], at most [limit].
   /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<List<T>> findAll({String? orderBy, int? limit, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) {
@@ -355,7 +376,10 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   }) async {
     if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findPage(where: where, orderBy: orderBy, descending: descending, limit: limit, after: after, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
     final List<String> keys = keyColumnNames.toList();
-    final String column = orderBy ?? keys.first;
+    // A direction written in orderBy (a FluentOrder such as `Note.createdAt.desc`, or 'created_at DESC') wins.
+    final RegExpMatch? directed = orderBy == null ? null : FluentProvider._pageOrder.firstMatch(orderBy);
+    if (directed != null) descending = directed[3]!.toUpperCase() == 'DESC';
+    final String column = directed != null ? (directed[1]?.replaceAll('""', '"') ?? directed[2]!) : orderBy ?? keys.first;
     // Columns the model does not carry (type metadata, archives, the expiry computed on save, sync versions) cannot
     // give the cursor its value: refused before reading, not after the first page.
     final ({String version, String synced, String changed})? sync = _syncColumns;

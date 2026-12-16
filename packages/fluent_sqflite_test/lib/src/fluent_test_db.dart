@@ -78,7 +78,7 @@ class FluentTestDb {
     Duration? archiveRetention = const Duration(days: 30),
     int historyLimit = 100,
     bool resetOnSchemaError = false,
-    MigrationPlanCallback? onMigrationPlan,
+    FluentMigrationPlanCallback? onMigrationPlan,
   }) async {
     if (isOpen) {
       await _shut();
@@ -103,7 +103,7 @@ class FluentTestDb {
     Duration? archiveRetention = const Duration(days: 30),
     int historyLimit = 100,
     bool resetOnSchemaError = false,
-    MigrationPlanCallback? onMigrationPlan,
+    FluentMigrationPlanCallback? onMigrationPlan,
   }) async {
     if (!persistent) fail('FluentTestDb.restart needs FluentTestDb(persistent: true): a database in memory is gone after the close.');
     await _shut();
@@ -141,7 +141,7 @@ class FluentTestDb {
     Duration? archiveRetention,
     int historyLimit,
     bool resetOnSchemaError,
-    MigrationPlanCallback? onMigrationPlan,
+    FluentMigrationPlanCallback? onMigrationPlan,
   ) async {
     FluentDbInternals.reset();
     _current = this;

@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:sqflite/sqflite.dart';
 

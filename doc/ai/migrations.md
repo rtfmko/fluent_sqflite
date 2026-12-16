@@ -15,6 +15,30 @@ compile unchanged but act differently.
 In the examples `p` is a provider (`FluentProvider<T>`); the same change applies to the `FluentDb.*<T>` statics and to
 the model extensions (`item.save()`, …). Provider methods no longer take `dbName:`; `FluentDb` statics take `dbKey:`.
 
+## Imports
+
+The single public file was split (2.0.0-dev.7). A name the analyzer no longer finds needs one more import:
+import sync.dart / accounts.dart / diagnostics.dart / schema.dart (all `package:fluent_sqflite/...`).
+
+| File | Moved there |
+|---|---|
+| `accounts.dart` | `FluentAccountsConfig`, `FluentAccount`, `FluentAccountState`, `FluentAccountStatus`, `FluentAccountDb`, `FluentAccountGroup`, `FluentAccountData`, `FluentStartAccount`, `FluentStartAccountId`, `FluentMoveConflicts`, `FluentMoveReport`, `FluentDrainReport` |
+| `sync.dart` | `FluentSyncSetup`, `FluentRoute`, `FluentSend`, `FluentSendResult`, `FluentSendOutcome`, `FluentSyncBatch`, `FluentPushResult`, `FluentPullRequest`, `FluentPullResult`, `FluentConflictPolicy`, `FluentAutoSync`, `FluentAutoSyncStatus`, `FluentSyncProgress`, `FluentSyncResult`, `FluentSyncError`, `FluentSyncState`, `FluentSyncStatus`, `FluentSyncStrategy`, `FluentRemoteDeleteBehavior`, `FluentRemoteStore`, `FluentCancelToken`, `FluentOutboxEntry`, `FluentOutboxStatus`, `FluentAfterSignOut`, `FluentReachability`, `FluentSyncStats`, `FluentRouteStats`, `FluentSyncRunReport`, `FluentSyncAttempt`, `FluentRemoteEvent`, `FluentRemotePhase`, `FluentRemoteSource`, `FluentRemoteRequest`, `FluentRemoteResponse`, `FluentHttpResponse`, `FluentWindow`, `FluentRunRetention`, `FluentSyncRunner`, `FluentSyncSkip`, `FluentOutboxKind` |
+| `schema.dart` | `FluentDbMigration`, `FluentMigrationPlan`, `FluentMigrationPlanCallback`, `FluentConverter`, `FluentJsonConverter`, `FluentEnumConverter`, `FluentIsoDateTimeConverter`, `FluentEpochDateTimeConverter`, `FluentCollation`, `FluentFullText`, `FluentSchemaChange`, `FluentSchemaChangeKind`, `FluentTableSnapshot`, `FluentSchemaHistoryEntry`, `FluentSchemaReport`, `FluentArchivedColumn`, `FluentCheck`, `FluentDbDataType`, `FluentDateTimeFormat`, `FluentColumnRemoval` |
+| `diagnostics.dart` | `FluentDiagnostics`, `FluentLogLevel`, `FluentLogRecord`, `FluentIssue`, `FluentTuning`, `FluentQueryCost`, `FluentQueryStats`, `FluentEngineStats`, `FluentIssueKind`, `FluentIssueImpact`, `FluentIssueType`, `FluentChangeEvent`, `FluentChangeKind` |
+
+No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedError` (a redacted error's
+`toString()` has the original type and message).
+
+| Old name | New name | Deprecated in | Removed in | Search for | Before → After |
+|---|---|---|---|---|---|
+| `SQLiteJournalMode` | `FluentJournalMode` | — | 2.0.0-dev.7 | `SQLiteJournalMode` | `SQLiteJournalMode.delete` → `FluentJournalMode.delete` |
+| `SQLiteSynchronous` | `FluentSynchronous` | — | 2.0.0-dev.7 | `SQLiteSynchronous` | `SQLiteSynchronous.full` → `FluentSynchronous.full` |
+| `SQLiteCacheSize` | `FluentCacheSize` | — | 2.0.0-dev.7 | `SQLiteCacheSize` | `SQLiteCacheSize.megaBytes(20)` → `FluentCacheSize.megaBytes(20)` |
+| `MigrationPlanCallback` | `FluentMigrationPlanCallback` | 2.0.0-dev.7 | — | `MigrationPlanCallback` | `MigrationPlanCallback cb` → `FluentMigrationPlanCallback cb` |
+| `fromCacheJson` | `fromJson` | 2.0.0-dev.7 | — | `fromCacheJson` | `Note fromCacheJson(json)` → `Note fromJson(json)` in the provider (a call of a same-named static needs its class: `Note.fromJson(json)`) |
+| `isolateFactory` | `isolateFromJson` | 2.0.0-dev.7 | — | `isolateFactory` | `get isolateFactory => Note.fromJson` → `get isolateFromJson => Note.fromJson` |
+
 ## Reading
 
 | Old name | New name | Deprecated in | Removed in | Search for | Before → After |
@@ -226,6 +250,10 @@ These compile unchanged but act differently; check the code that depends on them
 * An empty relation list on a model the app built (not read, e.g. `Article(id: 1, comments: [])` or a `copyWith` whose
   list has no read behind it) no longer removes the stored children / links; they are kept and reported
   (`relationListKept`). Save with `relationSync: FluentRelationSyncMode.replace` to clear (2.0.0-dev.3).
+* A retired account of an app without `accountRoutes` is deleted once nothing is left unsent, at the sync engine's next
+  run, instead of after `drainFor` (2.0.0-dev.7).
+* `findOne` is back with another meaning (2.0.0-dev.7): `findOne(where)` returns the only row matching a filter, `null`
+  for none, and throws `FluentQueryException` when several match. The 1.x `findOne()` without a filter stays `findFirst`.
 * Expired rows are hidden from **every** read unless `includeExpired: true`.
 * `syncWithServer` pushes in batches of 500 by default (`batchSize: null` sends everything at once), in key order.
 * `deletedKeys` (push and pull) are server keys (`FluentTableConfig.serverKey`, else the primary key).

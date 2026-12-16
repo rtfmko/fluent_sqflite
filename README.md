@@ -38,6 +38,16 @@ Works on Android and iOS (sqflite). For desktop use [sqflite_common_ffi](https:/
 
 ## Quick start
 
+One import covers the quick start; the rest is imported next to it when you need it:
+
+| Import (`package:fluent_sqflite/...`) | For |
+|---|---|
+| `fluent_sqflite.dart` | models, providers, `FluentDb`, reads and writes, relations, soft delete, `FluentDbConfig`, exceptions |
+| `accounts.dart` | several users: `FluentAccountGroup`, `FluentAccountsConfig`, account status and moves |
+| `sync.dart` | server sync: `FluentSyncSetup`, push / pull, conflicts, outbox, `watchRemote` events |
+| `schema.dart` | `FluentDbMigration`, converters, column types and options, full-text, schema reports |
+| `diagnostics.dart` | logging, issues, `FluentDiagnostics` and tuner, costs, change events |
+
 **1. A model** — a plain class that says how it is stored:
 
 ```dart
@@ -66,10 +76,10 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(title: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note.fromJson(json);
+  Note fromJson(Map<String, dynamic> json) => Note.fromJson(json);
 
   @override
-  Note Function(Map<String, dynamic> json)? get isolateFactory => Note.fromJson; // optional: big lists in the background
+  Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson; // optional: big lists in the background
 }
 ```
 

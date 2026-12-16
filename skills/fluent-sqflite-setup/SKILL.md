@@ -15,6 +15,9 @@ metadata:
 
 # fluent_sqflite: setup, settings and lifecycle
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart`; column types, converters and migrations are in `schema.dart`,
+logging, diagnostics and tuner settings in `diagnostics.dart`.
+
 ## Rules
 
 - `await FluentDb.init([...])` once, before `runApp` and before any database call
@@ -49,7 +52,7 @@ await FluentDb.init([
 
 | `FluentGroup` | Meaning |
 |---|---|
-| `dbKey`, `providerList` | the database and its tables |
+| `dbKey`, `providerList` | the database (optional for a single one: `fluent.db`) and its tables |
 | `config` | `FluentDbConfig` of this database |
 | `directory` | folder of the file (default: the platform's databases folder) |
 | `inMemory` | no file; gone on close (tests, throw-away caches) |
@@ -71,7 +74,7 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `diagnostics` | `FluentDiagnostics.recommend` | what is measured, suggested, tuned (below) |
 | `defaultPolicy` | `ExecutionPolicy()` | policy of calls that set none |
 | `readConnections` | `null` (2, or by cores with tuning) | read-only connections per database (WAL only) |
-| `isolateMapping` | `FluentIsolateMapping.smart` | `smart` / `always` / `never`: map big lists in a background isolate (`isolateFactory`) |
+| `isolateMapping` | `FluentIsolateMapping.smart` | `smart` / `always` / `never`: map big lists in a background isolate (`isolateFromJson`) |
 | `sliceAfterRows`, `frameBudget` | 300, 4 ms | lists mapped on the UI isolate yield to frames |
 | `transactionWatchdog` | 2 s | a transaction idle this long (no database call: it waits for something outside it) gets the reads waiting for it (with a warning) |
 | `committedReadTimeout` | 30 s | sync reads wait this long for a transaction, then fail with `databaseBusy` (transient) |
@@ -84,9 +87,9 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 
 | `FluentDbConfig` (per database) | Default | Meaning |
 |---|---|---|
-| `journalMode` | `SQLiteJournalMode.wal` | `wal` (parallel reads), `delete`, `truncate`, `persist`, `memory`, `off` |
-| `synchronous` | `SQLiteSynchronous.normal` | `off`, `normal` (safe with WAL), `full`, `extra` |
-| `cacheSize` | about 10 MB | `SQLiteCacheSize.megaBytes(20)`, `.kiloBytes(...)`, `.pages(...)` |
+| `journalMode` | `FluentJournalMode.wal` | `wal` (parallel reads), `delete`, `truncate`, `persist`, `memory`, `off` |
+| `synchronous` | `FluentSynchronous.normal` | `off`, `normal` (safe with WAL), `full`, `extra` |
+| `cacheSize` | about 10 MB | `FluentCacheSize.megaBytes(20)`, `.kiloBytes(...)`, `.pages(...)` |
 | `busyTimeout` | 5 s | wait for a lock held by another connection |
 | `enableForeignKeys` | `true` | relation deletes rely on it (off: the library cleans dangling references) |
 | `tempStoreInMemory` | `true` | sorting / grouping temp data in memory |

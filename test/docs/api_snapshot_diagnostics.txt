@@ -1,0 +1,221 @@
+class FluentChangeEvent<T>
+  FluentChangeEvent<T>({required Type modelType, required String table, required String dbName, required FluentChangeKind kind, List<T> items = const [], Object? tag})
+  FluentChangeKind get kind
+  List<T> get items
+  Object? get tag
+  String get dbName
+  String get table
+  Type get modelType
+enum FluentChangeKind
+  FluentChangeKind get clear
+  FluentChangeKind get delete
+  FluentChangeKind get restore
+  FluentChangeKind get save
+  FluentChangeKind get update
+  FluentChangeKind()
+  List<FluentChangeKind> get values
+class FluentDiagnostics
+  FluentDiagnostics copyWith({bool? hints, bool? hintsInRelease, bool? costModel, FluentTuning? tuning})
+  FluentDiagnostics get auto
+  FluentDiagnostics get none
+  FluentDiagnostics get quiet
+  FluentDiagnostics get recommend
+  FluentDiagnostics({bool hints = true, bool hintsInRelease = false, bool costModel = true, FluentTuning tuning = FluentTuning.off})
+  FluentTuning get tuning
+  bool get costModel
+  bool get hints
+  bool get hintsInRelease
+class FluentEngineStats
+  FluentEngineStats({required int queued, required int activeReads, required int activeWrites, required int completed, required int collapsedReads, required int mergedSaves, required int batchedLookups, required int splitBatches, required int adoptedReads, required double averageWaitMs, required int maxWaitMs, List<FluentQueryCost> slowestQueries = const []})
+  List<FluentQueryCost> get slowestQueries
+  double get averageWaitMs
+  int get activeReads
+  int get activeWrites
+  int get adoptedReads
+  int get batchedLookups
+  int get collapsedReads
+  int get completed
+  int get maxWaitMs
+  int get mergedSaves
+  int get queued
+  int get splitBatches
+class FluentIssue
+  FluentIssue({required FluentIssueKind kind, required String title, String? details, String? fix, String? code, String? database, String? table, String? subject, FluentIssueImpact? impact, Object? error, StackTrace? stackTrace})
+  FluentIssueImpact get priority
+  FluentIssueImpact? get impact
+  FluentIssueKind get kind
+  FluentIssueType get type
+  Object? get error
+  StackTrace? get stackTrace
+  String get key
+  String get title
+  String? get code
+  String? get database
+  String? get details
+  String? get fix
+  String? get subject
+  String? get table
+enum FluentIssueImpact
+  FluentIssueImpact get high
+  FluentIssueImpact get low
+  FluentIssueImpact get medium
+  FluentIssueImpact()
+  List<FluentIssueImpact> get values
+enum FluentIssueKind
+  FluentIssueImpact get impact
+  FluentIssueKind get accountsOverLimit
+  FluentIssueKind get apiFailed
+  FluentIssueKind get asciiCaseOnly
+  FluentIssueKind get autoRelations
+  FluentIssueKind get batchKeysMismatch
+  FluentIssueKind get bigRead
+  FluentIssueKind get brokenTrigger
+  FluentIssueKind get callbackFailed
+  FluentIssueKind get circularReference
+  FluentIssueKind get clearRetried
+  FluentIssueKind get closeFailed
+  FluentIssueKind get columnArchived
+  FluentIssueKind get columnKeptNullable
+  FluentIssueKind get columnRestorable
+  FluentIssueKind get columnTypeChanged
+  FluentIssueKind get configFallback
+  FluentIssueKind get conflictOn
+  FluentIssueKind get crossDatabase
+  FluentIssueKind get danglingReferences
+  FluentIssueKind get databaseRecreated
+  FluentIssueKind get deepOffset
+  FluentIssueKind get deletedAtIgnored
+  FluentIssueKind get duplicateGroup
+  FluentIssueKind get engineFailure
+  FluentIssueKind get enumValues
+  FluentIssueKind get fileDeleteFailed
+  FluentIssueKind get flood
+  FluentIssueKind get foreignKeysOff
+  FluentIssueKind get fullTextFallback
+  FluentIssueKind get fullTextOff
+  FluentIssueKind get fullTextSkipped
+  FluentIssueKind get ignoredCall
+  FluentIssueKind get indexSkipped
+  FluentIssueKind get initFailed
+  FluentIssueKind get isolate
+  FluentIssueKind get isolateFallback
+  FluentIssueKind get largeValue
+  FluentIssueKind get legacyNameAdopted
+  FluentIssueKind get like
+  FluentIssueKind get lookupLoop
+  FluentIssueKind get maintenanceFailed
+  FluentIssueKind get mappingValue
+  FluentIssueKind get migrationSkipped
+  FluentIssueKind get missingIndex
+  FluentIssueKind get moveUnfinished
+  FluentIssueKind get noGroups
+  FluentIssueKind get polling
+  FluentIssueKind get possibleRename
+  FluentIssueKind get precisionLost
+  FluentIssueKind get pullClock
+  FluentIssueKind get queueResumed
+  FluentIssueKind get queueWait
+  FluentIssueKind get readPoolFallback
+  FluentIssueKind get redundantIndex
+  FluentIssueKind get refIndex
+  FluentIssueKind get relationChanged
+  FluentIssueKind get relationDataMoved
+  FluentIssueKind get relationDeclaration
+  FluentIssueKind get relationListKept
+  FluentIssueKind get relationLoadFailed
+  FluentIssueKind get relationSoftDelete
+  FluentIssueKind get relationValue
+  FluentIssueKind get relations
+  FluentIssueKind get remoteDeleteKept
+  FluentIssueKind get rowsQuarantined
+  FluentIssueKind get saveLoop
+  FluentIssueKind get schemaFallback
+  FluentIssueKind get secretsKeyLost
+  FluentIssueKind get secretsLostPurged
+  FluentIssueKind get secretsNoKey
+  FluentIssueKind get secretsRepaired
+  FluentIssueKind get secretsTooLarge
+  FluentIssueKind get secretsUnavailable
+  FluentIssueKind get serverKeyIgnored
+  FluentIssueKind get sharedModelType
+  FluentIssueKind get shutdownTimeout
+  FluentIssueKind get slowRead
+  FluentIssueKind get slowWrite
+  FluentIssueKind get sqlInjection
+  FluentIssueKind get sqlValues
+  FluentIssueKind get stepOnNewTable
+  FluentIssueKind get storedFormatAdopted
+  FluentIssueKind get syncFailed
+  FluentIssueKind get syncKey
+  FluentIssueKind get syncStoreFailed
+  FluentIssueKind get tombstoneWithoutKey
+  FluentIssueKind get transactionWatchdog
+  FluentIssueKind get trashRevived
+  FluentIssueKind get trashStays
+  FluentIssueKind get tuned
+  FluentIssueKind get tuningReverted
+  FluentIssueKind get unordered
+  FluentIssueKind get unsentChangesDiscarded
+  FluentIssueKind get unusedLinkTable
+  FluentIssueKind get viewOrTrigger
+  FluentIssueKind(FluentIssueType type, {FluentIssueImpact impact = FluentIssueImpact.medium, bool repeats = false})
+  FluentIssueType get type
+  List<FluentIssueKind> get values
+  bool get repeats
+enum FluentIssueType
+  FluentIssueType get autoFix
+  FluentIssueType get error
+  FluentIssueType get hint
+  FluentIssueType get warning
+  FluentIssueType()
+  List<FluentIssueType> get values
+enum FluentLogLevel
+  FluentLogLevel get autoFix
+  FluentLogLevel get debug
+  FluentLogLevel get error
+  FluentLogLevel get hint
+  FluentLogLevel get info
+  FluentLogLevel get sql
+  FluentLogLevel get warning
+  FluentLogLevel()
+  List<FluentLogLevel> get values
+class FluentLogRecord
+  DateTime get time
+  FluentErrorCode? get code
+  FluentIssue? get issue
+  FluentLogLevel get level
+  FluentLogRecord({required FluentLogLevel level, required String message, required DateTime time, String? tag, String? hint, Map<String, dynamic>? context, Object? error, StackTrace? stackTrace, FluentIssue? issue})
+  Map<String, dynamic>? get context
+  Object? get error
+  StackTrace? get stackTrace
+  String format({bool colors = false, String Function(String)? redact, int stackLines = 8})
+  String get message
+  String? get hint
+  String? get tag
+class FluentQueryCost
+  FluentQueryCost({required String database, required String table, required String action, required String shape, required double averageMs, required int samples, required int failures, double? averageRows})
+  String get action
+  String get database
+  String get shape
+  String get table
+  double get averageMs
+  double? get averageRows
+  int get failures
+  int get samples
+class FluentQueryStats
+  FluentQueryStats(List<FluentQueryCost> queries)
+  List<FluentQueryCost> get queries
+class FluentTuning
+  FluentTuning copyWith({bool? indexes, int? maxIndexes, bool? readConnections, bool? memory, bool? background, bool? checkpoints, bool? frameBudget})
+  FluentTuning get full
+  FluentTuning get noIndexes
+  FluentTuning get off
+  FluentTuning({bool indexes = false, int maxIndexes = 5, bool readConnections = false, bool memory = false, bool background = false, bool checkpoints = false, bool frameBudget = false})
+  bool get background
+  bool get checkpoints
+  bool get frameBudget
+  bool get indexes
+  bool get isOff
+  bool get memory
+  bool get readConnections
+  int get maxIndexes

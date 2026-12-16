@@ -38,7 +38,7 @@ class MemberProvider extends FluentProvider<Member> {
   Member get modelSample => Member(email: '', name: '');
 
   @override
-  Member fromCacheJson(Map<String, dynamic> json) => Member(id: json['id'] as int?, email: json['email'] as String, name: json['name'] as String);
+  Member fromJson(Map<String, dynamic> json) => Member(id: json['id'] as int?, email: json['email'] as String, name: json['name'] as String);
 }
 
 class Post extends FluentStorable {
@@ -59,7 +59,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '');
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String);
+  Post fromJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String);
 }
 
 /// A composite key of its own (user + day): equal keys in both accounts are the same row.
@@ -85,7 +85,7 @@ class DayStatProvider extends FluentProvider<DayStat> {
   DayStat get modelSample => DayStat(userId: 0, day: '');
 
   @override
-  DayStat fromCacheJson(Map<String, dynamic> json) => DayStat(userId: json['user_id'] as int, day: json['day'] as String, views: json['views'] as int);
+  DayStat fromJson(Map<String, dynamic> json) => DayStat(userId: json['user_id'] as int, day: json['day'] as String, views: json['views'] as int);
 }
 
 /// A polymorphic reference to a post (key made by the database) or a day stat (composite key).
@@ -111,7 +111,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, target: json['target'] as FluentStorable?);
 }
 
 /// Second account group: its own key (the phone) and a UNIQUE e-mail.
@@ -140,7 +140,7 @@ class ContactProvider extends FluentProvider<Contact> {
   Contact get modelSample => Contact(phone: '', email: '');
 
   @override
-  Contact fromCacheJson(Map<String, dynamic> json) => Contact(phone: json['phone'] as String, email: json['email'] as String, name: json['name'] as String? ?? '');
+  Contact fromJson(Map<String, dynamic> json) => Contact(phone: json['phone'] as String, email: json['email'] as String, name: json['name'] as String? ?? '');
 }
 
 Matcher failsWith(FluentErrorCode code) => throwsA(isA<FluentException>().having((e) => e.code, 'code', code));

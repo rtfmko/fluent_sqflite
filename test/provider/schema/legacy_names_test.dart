@@ -74,7 +74,7 @@ class HTTPAuthorProvider extends FluentProvider<HTTPAuthor> {
   HTTPAuthor get modelSample => HTTPAuthor(name: '');
 
   @override
-  HTTPAuthor fromCacheJson(Map<String, dynamic> json) => HTTPAuthor(id: json['id'] as int?, name: json['name'] as String);
+  HTTPAuthor fromJson(Map<String, dynamic> json) => HTTPAuthor(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class LabelProvider extends FluentProvider<Label> {
@@ -82,7 +82,7 @@ class LabelProvider extends FluentProvider<Label> {
   Label get modelSample => Label(text: '');
 
   @override
-  Label fromCacheJson(Map<String, dynamic> json) => Label(id: json['id'] as int?, text: json['text'] as String);
+  Label fromJson(Map<String, dynamic> json) => Label(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class RemarkProvider extends FluentProvider<Remark> {
@@ -90,7 +90,7 @@ class RemarkProvider extends FluentProvider<Remark> {
   Remark get modelSample => Remark(text: '');
 
   @override
-  Remark fromCacheJson(Map<String, dynamic> json) => Remark(id: json['id'] as int?, text: json['text'] as String);
+  Remark fromJson(Map<String, dynamic> json) => Remark(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class Note2Provider extends FluentProvider<Note2> {
@@ -98,7 +98,7 @@ class Note2Provider extends FluentProvider<Note2> {
   Note2 get modelSample => Note2(title: '');
 
   @override
-  Note2 fromCacheJson(Map<String, dynamic> json) => Note2(
+  Note2 fromJson(Map<String, dynamic> json) => Note2(
     id: json['id'] as int?,
     title: json['title'] as String,
     mainWriterV2: json['mainWriterV2'] as HTTPAuthor?,
@@ -112,7 +112,7 @@ class Pin2Provider extends FluentProvider<Pin2> {
   Pin2 get modelSample => Pin2();
 
   @override
-  Pin2 fromCacheJson(Map<String, dynamic> json) => Pin2(id: json['id'] as int?, target: json['pinTarget'] as FluentStorable?);
+  Pin2 fromJson(Map<String, dynamic> json) => Pin2(id: json['id'] as int?, target: json['pinTarget'] as FluentStorable?);
 }
 
 void main() {

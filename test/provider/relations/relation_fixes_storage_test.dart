@@ -50,7 +50,7 @@ class PUserProvider extends FluentProvider<PUser> {
   PUser get modelSample => PUser(name: '', profile: PProfile(bio: ''));
 
   @override
-  PUser fromCacheJson(Map<String, dynamic> json) => PUser(id: json['id'] as int?, name: json['name'] as String, profile: json['profile'] as PProfile?);
+  PUser fromJson(Map<String, dynamic> json) => PUser(id: json['id'] as int?, name: json['name'] as String, profile: json['profile'] as PProfile?);
 }
 
 class PProfileProvider extends FluentProvider<PProfile> {
@@ -61,7 +61,7 @@ class PProfileProvider extends FluentProvider<PProfile> {
   PProfile get modelSample => PProfile(bio: '', user: PUser(name: ''));
 
   @override
-  PProfile fromCacheJson(Map<String, dynamic> json) => PProfile(id: json['id'] as int?, bio: json['bio'] as String, user: json['user'] as PUser?);
+  PProfile fromJson(Map<String, dynamic> json) => PProfile(id: json['id'] as int?, bio: json['bio'] as String, user: json['user'] as PUser?);
 }
 
 class PNoteProvider extends FluentProvider<PNote> {
@@ -72,7 +72,7 @@ class PNoteProvider extends FluentProvider<PNote> {
   PNote get modelSample => PNote(text: '', profile: PProfile(bio: ''));
 
   @override
-  PNote fromCacheJson(Map<String, dynamic> json) => PNote(id: json['id'] as int?, text: json['text'] as String, profile: json['profile'] as PProfile?);
+  PNote fromJson(Map<String, dynamic> json) => PNote(id: json['id'] as int?, text: json['text'] as String, profile: json['profile'] as PProfile?);
 }
 
 // ---- declared relations that change their kind between versions ----------------------------------------------
@@ -112,7 +112,7 @@ class DUserProvider extends FluentProvider<DUser> {
   DUser get modelSample => DUser(name: '');
 
   @override
-  DUser fromCacheJson(Map<String, dynamic> json) => DUser(id: json['id'] as int?, name: json['name'] as String, profile: json['profile'] as DProfile?);
+  DUser fromJson(Map<String, dynamic> json) => DUser(id: json['id'] as int?, name: json['name'] as String, profile: json['profile'] as DProfile?);
 }
 
 class DProfileProvider extends FluentProvider<DProfile> {
@@ -123,7 +123,7 @@ class DProfileProvider extends FluentProvider<DProfile> {
   DProfile get modelSample => DProfile(bio: '');
 
   @override
-  DProfile fromCacheJson(Map<String, dynamic> json) => DProfile(id: json['id'] as int?, bio: json['bio'] as String);
+  DProfile fromJson(Map<String, dynamic> json) => DProfile(id: json['id'] as int?, bio: json['bio'] as String);
 }
 
 List<FluentRelation> asReference({String? foreignKey}) => [FluentRelation.one<DUser, DProfile>('profile', (u) => u.profile, foreignKey: foreignKey)];
@@ -158,7 +158,7 @@ class NodeProvider extends FluentProvider<Node> {
   Node get modelSample => Node(name: '');
 
   @override
-  Node fromCacheJson(Map<String, dynamic> json) => Node(id: json['id'] as int?, name: json['name'] as String, children: (json['children'] as List?)?.cast<Node>());
+  Node fromJson(Map<String, dynamic> json) => Node(id: json['id'] as int?, name: json['name'] as String, children: (json['children'] as List?)?.cast<Node>());
 }
 
 Future<Map<String, String>> foreignKeys(FluentProvider p) async => {

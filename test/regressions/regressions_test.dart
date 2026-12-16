@@ -22,7 +22,7 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   @override
   Item get modelSample => Item(name: '');
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// A shop whose wares block its deletion (ON DELETE RESTRICT); the table name sorts before the children.
@@ -51,7 +51,7 @@ class ShopProvider extends FluentProvider<Shop> {
   @override
   Shop get modelSample => Shop(name: '');
   @override
-  Shop fromCacheJson(Map<String, dynamic> json) => Shop(id: json['id'] as int?, name: json['name'] as String, wares: (json['wares'] as List?)?.cast<Ware>());
+  Shop fromJson(Map<String, dynamic> json) => Shop(id: json['id'] as int?, name: json['name'] as String, wares: (json['wares'] as List?)?.cast<Ware>());
 }
 
 class WareProvider extends FluentProvider<Ware> {
@@ -60,7 +60,7 @@ class WareProvider extends FluentProvider<Ware> {
   @override
   Ware get modelSample => Ware(label: '');
   @override
-  Ware fromCacheJson(Map<String, dynamic> json) => Ware(id: json['id'] as int?, label: json['label'] as String);
+  Ware fromJson(Map<String, dynamic> json) => Ware(id: json['id'] as int?, label: json['label'] as String);
 }
 
 /// A cache matched with the server by a date (not a String / int key).
@@ -81,7 +81,7 @@ class DayProvider extends FluentProvider<Day> {
   @override
   Day get modelSample => Day(date: DateTime(2026), note: '');
   @override
-  Day fromCacheJson(Map<String, dynamic> json) => Day(id: json['id'] as int?, date: json['date'] as DateTime, note: json['note'] as String);
+  Day fromJson(Map<String, dynamic> json) => Day(id: json['id'] as int?, date: json['date'] as DateTime, note: json['note'] as String);
 }
 
 /// A subclass with its own table.
@@ -95,7 +95,7 @@ class SpecialProvider extends FluentProvider<Special> {
   @override
   Special get modelSample => Special(text: '');
   @override
-  Special fromCacheJson(Map<String, dynamic> json) => Special(id: json['id'] as int?, text: json['text'] as String);
+  Special fromJson(Map<String, dynamic> json) => Special(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

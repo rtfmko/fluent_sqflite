@@ -33,7 +33,7 @@ class MemoProvider extends FluentProvider<Memo> {
   Memo get modelSample => Memo(text: '');
 
   @override
-  Memo fromCacheJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
+  Memo fromJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class DraftProvider extends FluentProvider<Draft> {
@@ -44,7 +44,7 @@ class DraftProvider extends FluentProvider<Draft> {
   Draft get modelSample => Draft(text: '');
 
   @override
-  Draft fromCacheJson(Map<String, dynamic> json) => Draft(id: json['id'] as int?, text: json['text'] as String);
+  Draft fromJson(Map<String, dynamic> json) => Draft(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

@@ -26,7 +26,7 @@ class Owner extends FluentStorable with FluentRelations {
   final int? id;
   final String name;
 
-  /// Defaults to `[]` like many apps' `fromCacheJson` do (the case of an unloaded relation).
+  /// Defaults to `[]` like many apps' `fromJson` do (the case of an unloaded relation).
   List<Item> items;
   List<Tag> tags;
 
@@ -70,7 +70,7 @@ class OwnerProvider extends FluentProvider<Owner> {
   Owner get modelSample => Owner(name: '');
 
   @override
-  Owner fromCacheJson(Map<String, dynamic> json) => Owner(
+  Owner fromJson(Map<String, dynamic> json) => Owner(
     id: json['id'] as int?,
     name: json['name'] as String,
     items: (json['items'] as List?)?.cast<Item>(),
@@ -86,7 +86,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item(text: '');
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, text: json['text'] as String, size: json['size'] as int? ?? 0);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, text: json['text'] as String, size: json['size'] as int? ?? 0);
 }
 
 class TagProvider extends FluentProvider<Tag> {
@@ -97,7 +97,7 @@ class TagProvider extends FluentProvider<Tag> {
   Tag get modelSample => Tag(label: '');
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String, color: json['color'] as String? ?? '');
+  Tag fromJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String, color: json['color'] as String? ?? '');
 }
 
 void main() {

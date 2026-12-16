@@ -342,7 +342,7 @@ void main() {
       db = FluentTestDb(name: 'no_wal', persistent: true);
       await db!.open(
         [GadgetProvider()],
-        config: const FluentDbConfig(journalMode: SQLiteJournalMode.delete, readConnections: 2),
+        config: const FluentDbConfig(journalMode: FluentJournalMode.delete, readConnections: 2),
       );
       await FluentDb.save<Gadget>(Gadget(name: 'x'));
       expect(await FluentDb.count<Gadget>(), 1);

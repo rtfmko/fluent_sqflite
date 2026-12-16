@@ -38,7 +38,7 @@ class RItemProvider extends FluentProvider<RItem> with FluentSyncable<RItem> {
   RItem get modelSample => RItem(uid: '');
 
   @override
-  RItem fromCacheJson(Map<String, dynamic> json) => RItem(id: json['id'] as int?, uid: json['uid'] as String, name: (json['name'] as String?) ?? '');
+  RItem fromJson(Map<String, dynamic> json) => RItem(id: json['id'] as int?, uid: json['uid'] as String, name: (json['name'] as String?) ?? '');
 }
 
 /// The same row without sync (a plain cache table).
@@ -64,7 +64,7 @@ class CItemProvider extends FluentProvider<CItem> {
   CItem get modelSample => CItem(uid: '');
 
   @override
-  CItem fromCacheJson(Map<String, dynamic> json) => CItem(id: json['id'] as int?, uid: json['uid'] as String, name: (json['name'] as String?) ?? '');
+  CItem fromJson(Map<String, dynamic> json) => CItem(id: json['id'] as int?, uid: json['uid'] as String, name: (json['name'] as String?) ?? '');
 }
 
 /// Plain integer-keyed syncable rows (push batches, pull pages).
@@ -86,7 +86,7 @@ class PNoteProvider extends FluentProvider<PNote> with FluentSyncable<PNote> {
   PNote get modelSample => PNote(text: '');
 
   @override
-  PNote fromCacheJson(Map<String, dynamic> json) => PNote(id: json['id'] as int?, text: json['text'] as String);
+  PNote fromJson(Map<String, dynamic> json) => PNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 void main() {

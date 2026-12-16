@@ -125,11 +125,11 @@ await comments.find(where: FluentFilter.notRelated('target'));                  
 
 ## Reading relation values
 
-The loaded value arrives in `fromCacheJson` under the relation name:
+The loaded value arrives in `fromJson` under the relation name:
 
 ```dart
 @override
-Article fromCacheJson(Map<String, dynamic> json) => Article(
+Article fromJson(Map<String, dynamic> json) => Article(
   id: json['id'] as int?,
   title: json['title'] as String,
   author: json['author'] as Person?,
@@ -194,7 +194,7 @@ What a save never removes (children and links are only removed when the list rea
 
 A list the app builds with items (`[...list]`, `list.where(...).toList()`, a new list) is the full state like a read
 list: under a relation without `limit` it replaces the owned children / links. Edit the read list in place (or keep
-it) when only the read view should change; `fromCacheJson` defaults like `?? []` (a new list per model) keep the load
+it) when only the read view should change; `fromJson` defaults like `?? []` (a new list per model) keep the load
 info, a shared `const []` cannot carry it.
 
 ```dart

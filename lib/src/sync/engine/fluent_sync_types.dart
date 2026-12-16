@@ -10,7 +10,7 @@ import 'dart:io' show HttpDate, Socket;
 
 import '../../accounts/fluent_account.dart';
 import '../../core/core.dart';
-import '../../core/fluent_sqlite_internal.dart';
+import '../../core/fluent_sqflite_internal.dart';
 import '../../exceptions/exceptions.dart';
 import '../../interfaces/interfaces.dart';
 import '../../models/models.dart';

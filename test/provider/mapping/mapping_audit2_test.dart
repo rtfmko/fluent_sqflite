@@ -33,7 +33,7 @@ class _CfgProvider extends DynamicProvider {
   DynamicModel get modelSample => _CfgModel(spec, config);
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) => _CfgModel(spec, config, values: json);
+  DynamicModel fromJson(Map<String, dynamic> json) => _CfgModel(spec, config, values: json);
 
   @override
   DynamicModel row(Map<String, dynamic> values) => _CfgModel(spec, config, values: values);

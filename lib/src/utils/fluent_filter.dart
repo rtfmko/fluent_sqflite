@@ -1,9 +1,11 @@
 import 'dart:collection';
 
-import '../core/fluent_sqlite_internal.dart';
+import '../core/fluent_sqflite_internal.dart';
+import '../exceptions/exceptions.dart';
 import '../interfaces/fluent_storable.dart';
 import '../models/configs/fluent_table_config.dart';
 import '../models/db/fluent_key.dart';
+import '../models/fluent_issue.dart';
 import 'fluent_identifier.dart';
 
 /// A `WHERE` condition for reads, writes, deletes and watches of a [FluentProvider] (and the `FluentDb` statics).
@@ -202,9 +204,13 @@ class FluentFilter {
   /// final FluentFilter filter = FluentFilter.eq('status', OrderStatus.paid);
   /// // WHERE "status" = ?   (argument: 'paid', or the converter's / enum's stored form)
   /// ```
-  static FluentFilter eq(String column, Object? value, {FluentTableConfig? config}) {
+  ///
+  /// [ignoreCase] compares text without the case of ASCII letters (`COLLATE NOCASE`); for other alphabets use
+  /// [search] on a full-text index.
+  static FluentFilter eq(String column, Object? value, {FluentTableConfig? config, bool ignoreCase = false}) {
     if (value == null) return isNull(column);
-    return FluentFilter('${column.quotedIfPlain} = ?', _values(column, [value], config));
+    if (ignoreCase) _hintCase(column, value);
+    return FluentFilter('${column.quotedIfPlain} = ?${ignoreCase ? ' COLLATE NOCASE' : ''}', _values(column, [value], config));
   }
 
   /// Creates a condition where [column] does not equal [value] (` != `).
@@ -216,10 +222,57 @@ class FluentFilter {
   /// final FluentFilter filter = FluentFilter.notEq('role', 'guest');
   /// // WHERE "role" != ?
   /// ```
-  static FluentFilter notEq(String column, Object? value, {FluentTableConfig? config}) {
+  static FluentFilter notEq(String column, Object? value, {FluentTableConfig? config, bool ignoreCase = false}) {
     if (value == null) return isNotNull(column);
-    return FluentFilter('${column.quotedIfPlain} != ?', _values(column, [value], config));
+    if (ignoreCase) _hintCase(column, value);
+    return FluentFilter('${column.quotedIfPlain} != ?${ignoreCase ? ' COLLATE NOCASE' : ''}', _values(column, [value], config));
   }
+
+  /// Rows that do not match [filter] (`NOT (...)`). As in SQL, a comparison with a `NULL` column is neither true nor
+  /// false, so such rows match neither [filter] nor its negation. `not` of [empty] matches nothing.
+  ///
+  /// ```dart
+  /// FluentFilter.not(FluentFilter.related('comments').and(FluentFilter.eq('draft', true)));
+  /// ```
+  static FluentFilter not(FluentFilter filter) {
+    if (filter.whereClause.isEmpty) return const FluentFilter('1 = 0');
+    final String clause = 'NOT (${filter.whereClause})';
+    return filter._deferred.isEmpty ? FluentFilter(clause, filter._args) : FluentFilter._withDeferred(clause, filter._args, filter._deferred);
+  }
+
+  /// Every one of [filters] ([and]); no filters match every row.
+  static FluentFilter allOf(Iterable<FluentFilter> filters) => filters.fold(empty, (all, f) => all.and(f));
+
+  /// At least one of [filters] ([or]; empty ones are left out); no filters match nothing.
+  static FluentFilter anyOf(Iterable<FluentFilter> filters) =>
+      filters.isEmpty ? const FluentFilter('1 = 0') : filters.fold(empty, (any, f) => any.or(f));
+
+  /// Compares two columns of the same row: [operator] is `=`, `!=`, `<`, `<=`, `>` or `>=`.
+  ///
+  /// ```dart
+  /// FluentFilter.compareColumns('updated_at', '>', 'sent_at');
+  /// ```
+  static FluentFilter compareColumns(String column, String operator, String other) {
+    if (!const {'=', '!=', '<', '<=', '>', '>='}.contains(operator)) {
+      throw FluentArgumentException('operator', 'compareColumns takes =, !=, <, <=, > or >=, got "$operator"', hint: "FluentFilter.compareColumns('a', '>', 'b')");
+    }
+    // The mark lets the name check see the right side too (phones read an unknown quoted name as a string).
+    final String right = other.quotedIfPlain;
+    return FluentFilter('${column.quotedIfPlain} $operator ${right.startsWith('"') ? '/*col*/' : ''}$right');
+  }
+
+  /// The SQL of the value at [path] inside the JSON column [column], to use as a column name:
+  /// `FluentFilter.eq(FluentFilter.jsonPath('meta', 'address.city'), 'Kyiv')`. [path] is keys separated by dots, with
+  /// `[index]` for lists. Needs SQLite's JSON functions (iOS, desktop, Android 11+; older Android may lack them).
+  /// Such conditions cannot use an index.
+  static String jsonPath(String column, String path) {
+    if (!_jsonPath.hasMatch(path)) {
+      throw FluentArgumentException('path', 'a JSON path is keys of letters, digits and _ separated by dots, with [index] for lists, got "$path"', hint: "e.g. jsonPath('meta', 'tags[0].name')");
+    }
+    return "json_extract(${column.quotedIfPlain}, '\$${path.startsWith('[') ? '' : '.'}$path')";
+  }
+
+  static final RegExp _jsonPath = RegExp(r'^(?:\w+|\[\d+\])(?:\.\w+|\[\d+\])*$');
 
   /// Creates a condition where [column] is strictly greater than [value] (` > `).
   ///
@@ -329,7 +382,10 @@ class FluentFilter {
   /// final FluentFilter filter = FluentFilter.like('name', 'J%n');
   /// // WHERE "name" LIKE ?
   /// ```
-  static FluentFilter like(String column, String value) => FluentFilter('${column.quotedIfPlain} LIKE ?', [value]);
+  static FluentFilter like(String column, String value) {
+    _hintCase(column, value);
+    return FluentFilter('${column.quotedIfPlain} LIKE ?', [value]);
+  }
 
   /// Creates a condition where [column] contains the text [value] (case-insensitive for ASCII, like `LIKE`); `%`, `_`
   /// and `\` in [value] are plain text.
@@ -362,7 +418,22 @@ class FluentFilter {
   static FluentFilter endsWith(String column, String value) => _likeText(column, '%${_escapeLike(value)}');
 
   /// A `LIKE` with an escaped pattern; the pattern is not a column value, so no column conversion applies to it.
-  static FluentFilter _likeText(String column, String pattern) => FluentFilter("${column.quotedIfPlain} LIKE ? ESCAPE '\\'", [pattern]);
+  static FluentFilter _likeText(String column, String pattern) {
+    _hintCase(column, pattern);
+    return FluentFilter("${column.quotedIfPlain} LIKE ? ESCAPE '\\'", [pattern]);
+  }
+
+  /// A hint when [value] has letters whose case SQLite does not fold (everything outside ASCII).
+  static void _hintCase(String column, Object value) {
+    if (value is! String || !value.runes.any((r) => r > 127 && String.fromCharCode(r).toLowerCase() != String.fromCharCode(r).toUpperCase())) return;
+    FluentLog.issue(
+      FluentIssueKind.asciiCaseOnly,
+      'A case-insensitive condition on "$column" got letters outside ASCII: SQLite ignores the case of ASCII letters only, so "A" matches "a" but not every letter does.',
+      subject: column,
+      tag: 'FluentFilter:case',
+      hint: "Declare FluentIndex.fullText(['$column']) on the model and use FluentFilter.search(text), which ignores the case of every alphabet.",
+    );
+  }
 
   /// [value] with the `LIKE` wildcards (and the escape character itself) escaped by `\`.
   static String _escapeLike(String value) => value.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');

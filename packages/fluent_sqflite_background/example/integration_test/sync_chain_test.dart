@@ -14,7 +14,10 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
+import 'package:fluent_sqflite/schema.dart';
+import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,7 +47,7 @@ class NoteProvider extends FluentProvider<Note> with FluentSyncable<Note> {
   Note get modelSample => Note(id: '', title: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as String, title: json['title'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as String, title: json['title'] as String);
 }
 
 class Order extends FluentStorable {
@@ -65,7 +68,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
 }
 
 enum ChainDb implements FluentDbKey {

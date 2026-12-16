@@ -1,0 +1,177 @@
+class FluentArchivedColumn
+  DateTime get removedAt
+  FluentArchivedColumn({required String original, required String archivedAs, required String type, required int revision, required DateTime removedAt})
+  FluentArchivedColumn.fromJson(Map<String, dynamic> json)
+  Map<String, dynamic> toJson()
+  String get archivedAs
+  String get original
+  String get type
+  int get revision
+class FluentCheck
+  FluentCheck(String expression, {String? name})
+  String get expression
+  String get sql
+  String? get name
+enum FluentCollation
+  FluentCollation get binary
+  FluentCollation get noCase
+  FluentCollation get rTrim
+  FluentCollation(String sql)
+  List<FluentCollation> get values
+  String get sql
+enum FluentColumnRemoval
+  FluentColumnRemoval get archive
+  FluentColumnRemoval get drop
+  FluentColumnRemoval()
+  List<FluentColumnRemoval> get values
+abstract class FluentConverter<D, S>
+  D fromSql(S value)
+  FluentConverter<D, S>()
+  FluentDbDataType get sqlType
+  Object? decode(Object? value)
+  Object? encode(Object? value)
+  S toSql(D value)
+  bool acceptsValue(Object? value)
+enum FluentDateTimeFormat
+  FluentDateTimeFormat get iso8601
+  FluentDateTimeFormat get timestamp
+  FluentDateTimeFormat()
+  List<FluentDateTimeFormat> get values
+enum FluentDbDataType
+  FluentDbDataType fromType(dynamic value)
+  FluentDbDataType get blob
+  FluentDbDataType get custom
+  FluentDbDataType get integer
+  FluentDbDataType get real
+  FluentDbDataType get text
+  FluentDbDataType(String sql)
+  List<FluentDbDataType> get values
+  String get sql
+class FluentDbMigration
+  FluentDbMigration({int? version, String? id, List<String> rawSql = const [], List<String> dropColumns = const [], Map<String, String> restoreColumns = const {}, Future<void> Function(Transaction)? onMigrate})
+  Future<void> Function(Transaction)? get onMigrate
+  List<String> get dropColumns
+  List<String> get rawSql
+  Map<String, String> get restoreColumns
+  String get contentHash
+  String? get id
+  String? get label
+  bool get hasSteps
+  int? get version
+class FluentEnumConverter<E extends Enum> extends FluentConverter<E, Object>
+  E fromSql(Object value)
+  Enum? lookup(List<Enum> values, Object stored)
+  FluentDbDataType get sqlType
+  FluentEnumConverter<E>(List<E> values, {bool byName = true, bool nullIfUnknown = false})
+  List<E> get values
+  Object toSql(E value)
+  Object? encode(Object? value)
+  bool get byName
+  bool get nullIfUnknown
+class FluentEpochDateTimeConverter extends FluentConverter<DateTime, int>
+  DateTime fromSql(int value)
+  FluentDbDataType get sqlType
+  FluentEpochDateTimeConverter({bool utc = false})
+  bool get utc
+  int toSql(DateTime value)
+enum FluentFullText
+  FluentFullText get auto
+  FluentFullText get fts4
+  FluentFullText get off
+  FluentFullText()
+  List<FluentFullText> get values
+class FluentIsoDateTimeConverter extends FluentConverter<DateTime, String>
+  DateTime fromSql(String value)
+  FluentDbDataType get sqlType
+  FluentIsoDateTimeConverter({bool toUtc = true})
+  String toSql(DateTime value)
+  bool get toUtc
+class FluentJsonConverter<D> extends FluentConverter<D, String>
+  D Function(Object?)? get fromJson
+  D fromSql(String value)
+  FluentDbDataType get sqlType
+  FluentJsonConverter<D>({D Function(Object?)? fromJson})
+  String toSql(D value)
+class FluentMigrationPlan
+  FluentException? get failure
+  FluentMigrationPlan({required String database, required List<FluentSchemaChange> changes, required List<FluentIssue> issues, bool isNewDatabase = false, List<String> skippedCode = const [], FluentException? failure})
+  List<FluentIssue> get issues
+  List<FluentIssue> get warnings
+  List<FluentSchemaChange> changesOf(String table)
+  List<FluentSchemaChange> get changes
+  List<String> get skippedCode
+  String get database
+  bool get isEmpty
+  bool get isNewDatabase
+  bool get losesData
+  bool get rebuilds
+typedef FluentMigrationPlanCallback = FutureOr<bool> Function(FluentMigrationPlan)
+class FluentSchemaChange
+  FluentSchemaChange({required FluentSchemaChangeKind kind, required String table, required String description, String? subject})
+  FluentSchemaChangeKind get kind
+  String get description
+  String get table
+  String? get subject
+  bool get losesData
+enum FluentSchemaChangeKind
+  FluentSchemaChangeKind get addColumn
+  FluentSchemaChangeKind get archiveColumn
+  FluentSchemaChangeKind get changeColumn
+  FluentSchemaChangeKind get constraints
+  FluentSchemaChangeKind get createIndex
+  FluentSchemaChangeKind get createTable
+  FluentSchemaChangeKind get dropColumn
+  FluentSchemaChangeKind get dropIndex
+  FluentSchemaChangeKind get fullText
+  FluentSchemaChangeKind get linkTable
+  FluentSchemaChangeKind get moveRelationData
+  FluentSchemaChangeKind get primaryKey
+  FluentSchemaChangeKind get purgeArchive
+  FluentSchemaChangeKind get quarantineRows
+  FluentSchemaChangeKind get rebuildTable
+  FluentSchemaChangeKind get renameColumn
+  FluentSchemaChangeKind get renameTable
+  FluentSchemaChangeKind get restoreColumn
+  FluentSchemaChangeKind get runStep
+  FluentSchemaChangeKind get viewOrTriggerLost
+  FluentSchemaChangeKind()
+  List<FluentSchemaChangeKind> get values
+class FluentSchemaHistoryEntry
+  DateTime get appliedAt
+  FluentSchemaHistoryEntry({required String table, required int fromRevision, required int toRevision, required List<String> changes, required bool success, required DateTime appliedAt, String? error, int durationMs = 0})
+  List<String> get changes
+  String get table
+  String? get error
+  bool get success
+  int get durationMs
+  int get fromRevision
+  int get toRevision
+class FluentSchemaReport
+  FluentSchemaReport({required String database, required List<FluentTableSnapshot> tables, required List<FluentSchemaHistoryEntry> history})
+  List<FluentSchemaHistoryEntry> get history
+  List<FluentTableSnapshot> get tables
+  String get database
+class FluentTableSnapshot
+  FluentTableSnapshot({required String table, int revision = 0, Map<String, String>? columns, List<String>? key, List<String>? checks, bool withoutRowId = false, Map<String, String>? indexes, List<FluentArchivedColumn>? archived, Set<String>? pendingNotNull, Map<String, String>? steps, Map<String, String>? relations, Map<String, String>? swaps, String? fingerprint, String? tableSql})
+  FluentTableSnapshot.fromJson(String table, int revision, String raw)
+  List<FluentArchivedColumn> get archived
+  List<String> get checks
+  List<String> get key
+  Map<String, String> get columns
+  Map<String, String> get indexes
+  Map<String, String> get relations
+  Map<String, String> get steps
+  Map<String, String> get swaps
+  Set<String> get pendingNotNull
+  String get table
+  String toJson()
+  String? get fingerprint
+  String? get tableSql
+  bool get withoutRowId
+  int get revision
+  set fingerprint(String? value)
+  set revision(int value)
+  set tableSql(String? value)
+  set withoutRowId(bool value)
+typedef MigrationPlanCallback = FutureOr<bool> Function(FluentMigrationPlan)
+  @deprecated

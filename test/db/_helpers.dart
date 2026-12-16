@@ -28,7 +28,7 @@ class GadgetProvider extends FluentProvider<Gadget> {
   Gadget get modelSample => Gadget(name: '');
 
   @override
-  Gadget fromCacheJson(Map<String, dynamic> json) => Gadget(id: json['id'] as int?, name: json['name'] as String, qty: (json['qty'] as int?) ?? 0);
+  Gadget fromJson(Map<String, dynamic> json) => Gadget(id: json['id'] as int?, name: json['name'] as String, qty: (json['qty'] as int?) ?? 0);
 }
 
 /// A second provider class for the same model.
@@ -59,7 +59,7 @@ class PageProvider extends FluentProvider<Page> {
   Page get modelSample => Page(title: '');
 
   @override
-  Page fromCacheJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, title: json['title'] as String);
+  Page fromJson(Map<String, dynamic> json) => Page(id: json['id'] as int?, title: json['title'] as String);
 }
 
 /// A syncable model.
@@ -82,7 +82,7 @@ class RemoteProvider extends FluentProvider<Remote> with FluentSyncable<Remote> 
   Remote get modelSample => Remote(name: '');
 
   @override
-  Remote fromCacheJson(Map<String, dynamic> json) => Remote(id: json['id'] as int?, name: json['name'] as String);
+  Remote fromJson(Map<String, dynamic> json) => Remote(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// A model nobody registers.
@@ -111,7 +111,7 @@ class ExpiringProvider extends FluentProvider<Expiring> {
   Expiring get modelSample => Expiring(name: '');
 
   @override
-  Expiring fromCacheJson(Map<String, dynamic> json) => Expiring(id: json['id'] as int?, name: json['name'] as String);
+  Expiring fromJson(Map<String, dynamic> json) => Expiring(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// Two models that reference each other.
@@ -151,7 +151,7 @@ class CycleAProvider extends FluentProvider<CycleA> {
   CycleA get modelSample => CycleA();
 
   @override
-  CycleA fromCacheJson(Map<String, dynamic> json) => CycleA(id: json['id'] as int?, b: json['b'] as CycleB?);
+  CycleA fromJson(Map<String, dynamic> json) => CycleA(id: json['id'] as int?, b: json['b'] as CycleB?);
 }
 
 /// Provider of [CycleB].
@@ -163,5 +163,5 @@ class CycleBProvider extends FluentProvider<CycleB> {
   CycleB get modelSample => CycleB();
 
   @override
-  CycleB fromCacheJson(Map<String, dynamic> json) => CycleB(id: json['id'] as int?, a: json['a'] as CycleA?);
+  CycleB fromJson(Map<String, dynamic> json) => CycleB(id: json['id'] as int?, a: json['a'] as CycleA?);
 }

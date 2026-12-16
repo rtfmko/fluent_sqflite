@@ -1,5 +1,7 @@
 # Schema and migrations
 
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/schema.dart`.
+
 You do not write `CREATE TABLE` or `ALTER TABLE`. On every start, `FluentDb.init` compares each model with the schema it
 applied last time (stored in `__fluent_schema`) and applies only the difference. An unchanged schema costs three reads
 and no transaction: every table keeps a fingerprint of its model, steps, relations and settings.

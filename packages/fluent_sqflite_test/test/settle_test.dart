@@ -23,7 +23,7 @@ class _Notes extends FluentProvider<_Note> {
   _Note get modelSample => _Note();
 
   @override
-  _Note fromCacheJson(Map<String, dynamic> json) => _Note(id: json['id'] as int?);
+  _Note fromJson(Map<String, dynamic> json) => _Note(id: json['id'] as int?);
 }
 
 void main() {

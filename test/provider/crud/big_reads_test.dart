@@ -31,7 +31,7 @@ class Docs extends FluentProvider<Doc> {
   Doc get modelSample => Doc();
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, body: json['body'] as String, kind: json['kind'] as String);
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, body: json['body'] as String, kind: json['kind'] as String);
 }
 
 class Box extends FluentStorable with FluentRelations {
@@ -56,7 +56,7 @@ class Boxes extends FluentProvider<Box> {
   Box get modelSample => Box();
 
   @override
-  Box fromCacheJson(Map<String, dynamic> json) => Box(id: json['id'] as int?, name: json['name'] as String, docs: (json['docs'] as List<Object?>?)?.cast<Doc>());
+  Box fromJson(Map<String, dynamic> json) => Box(id: json['id'] as int?, name: json['name'] as String, docs: (json['docs'] as List<Object?>?)?.cast<Doc>());
 }
 
 void main() {

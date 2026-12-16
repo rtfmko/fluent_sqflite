@@ -70,7 +70,7 @@ class NoteProvider extends FluentProvider<Note> {
   );
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(
+  Note fromJson(Map<String, dynamic> json) => Note(
     id: json['id'] as int?,
     title: json['title'] as String,
     done: json['done'] as bool,
@@ -88,7 +88,7 @@ class NoteProvider extends FluentProvider<Note> {
 /// Reads `done` with the wrong type: hydration must fail with a readable error.
 class BrokenNoteProvider extends NoteProvider {
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(title: json['title'] as String, done: (json['done'] as int) == 1, createdAt: DateTime(2000));
+  Note fromJson(Map<String, dynamic> json) => Note(title: json['title'] as String, done: (json['done'] as int) == 1, createdAt: DateTime(2000));
 }
 
 void main() {
@@ -233,7 +233,7 @@ void main() {
     expect(await notes.count(), 0);
   });
 
-  test('a fromCacheJson type mismatch fails with the received types and a hint', () async {
+  test('a fromJson type mismatch fails with the received types and a hint', () async {
     await notes.save(full());
     final other = FluentTestDb(name: 'serialization_broken_${DateTime.now().microsecondsSinceEpoch}');
     final broken = BrokenNoteProvider();

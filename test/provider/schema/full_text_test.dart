@@ -31,7 +31,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, body: json['body'] as String, views: json['views'] as int);
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String, body: json['body'] as String, views: json['views'] as int);
 }
 
 Future<bool> hasFts4(DocProvider docs) async {

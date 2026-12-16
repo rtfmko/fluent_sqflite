@@ -63,6 +63,12 @@ Filter builders: `eq`, `notEq`, `gt`, `gte`, `lt`, `lte`, `between`, `inList`, `
 `like`, `contains`, `startsWith`, `endsWith`; combine with `.and(...)` / `.or(...)`; raw: `FluentFilter('"a" > ?', [1])`; a column with a space / dash goes quoted: `FluentFilter.eq('"first name"', 'Ann')`.
 Several keys: `FluentFilter.ids([1, 2, 3])` (composite keys: `FluentKey`s).
 
+Also `eq/notEq(..., ignoreCase: true)` (ASCII only; other letters: `search`), `FluentFilter.not(f)`, `allOf([...])`,
+`anyOf([...])`, `compareColumns('a', '>', 'b')`, `jsonPath('meta', 'address.city')` (in place of a column name).
+Typed columns (preferred when the model declares them): `static const FluentColumn<bool> done = FluentColumn('done');`
+then `Note.done.eq(false).and(Note.title.contains('x'))`, `orderBy: Note.createdAt.desc.then(Note.title.asc)`.
+`findOne(where)` returns the only match (`null` for none, `FluentQueryException` for several).
+
 ## Paging
 
 ```dart

@@ -32,7 +32,7 @@ class _Provider extends DynamicProvider {
   DynamicModel get modelSample => _Model(spec, config);
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) => build?.call(json) ?? _Model(spec, config, values: json);
+  DynamicModel fromJson(Map<String, dynamic> json) => build?.call(json) ?? _Model(spec, config, values: json);
 
   @override
   DynamicModel row(Map<String, dynamic> values) => _Model(spec, config, values: values);
@@ -92,7 +92,7 @@ void main() {
       await db.open([p]);
       await p.execute("INSERT INTO boom (label) VALUES ('cast'), ('other')");
       await expectLater(p.find(where: FluentFilter.eq('label', 'cast')), throwsA(isA<FluentSchemaException>().having((e) => e.hint, 'hint', allOf(contains('as T?'), contains('List<dynamic>')))));
-      await expectLater(p.find(where: FluentFilter.eq('label', 'other')), throwsA(isA<FluentSchemaException>().having((e) => e.hint, 'hint', contains('fromCacheJson of the provider')).having((e) => e.cause, 'cause', isA<FormatException>())));
+      await expectLater(p.find(where: FluentFilter.eq('label', 'other')), throwsA(isA<FluentSchemaException>().having((e) => e.hint, 'hint', contains('fromJson of the provider')).having((e) => e.cause, 'cause', isA<FormatException>())));
     });
   });
 

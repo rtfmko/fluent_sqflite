@@ -33,7 +33,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note();
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, title: json['title'] as String? ?? '', rank: json['rank'] as int?, body: json['body'] as String? ?? '');
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, title: json['title'] as String? ?? '', rank: json['rank'] as int?, body: json['body'] as String? ?? '');
 }
 
 class Cell extends FluentStorable {
@@ -60,7 +60,7 @@ class CellProvider extends FluentProvider<Cell> {
   Cell get modelSample => Cell(0, 0);
 
   @override
-  Cell fromCacheJson(Map<String, dynamic> json) => Cell(json['a'] as int, json['b'] as int);
+  Cell fromJson(Map<String, dynamic> json) => Cell(json['a'] as int, json['b'] as int);
 }
 
 void main() {

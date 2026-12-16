@@ -39,7 +39,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item();
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) =>
+  Item fromJson(Map<String, dynamic> json) =>
       Item(id: json['id'] as int?, code: json['code'] as String?, name: json['name'] as String? ?? '', qty: json['qty'] as int?, note: json['note'] as String?);
 }
 
@@ -69,7 +69,7 @@ class PairProvider extends FluentProvider<Pair> {
   Pair get modelSample => Pair(0, 0);
 
   @override
-  Pair fromCacheJson(Map<String, dynamic> json) => Pair(json['a'] as int, json['b'] as int, json['v'] as String? ?? '');
+  Pair fromJson(Map<String, dynamic> json) => Pair(json['a'] as int, json['b'] as int, json['v'] as String? ?? '');
 }
 
 class Strict extends FluentStorable {
@@ -93,7 +93,7 @@ class StrictProvider extends FluentProvider<Strict> {
   Strict get modelSample => Strict(name: '');
 
   @override
-  Strict fromCacheJson(Map<String, dynamic> json) => Strict(id: json['id'] as int?, name: json['name'] as String?);
+  Strict fromJson(Map<String, dynamic> json) => Strict(id: json['id'] as int?, name: json['name'] as String?);
 }
 
 void main() {

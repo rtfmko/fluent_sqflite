@@ -50,7 +50,7 @@ class _ServerKeyedProvider extends FluentProvider<_ServerKeyed> with FluentSynca
   _ServerKeyed get modelSample => _ServerKeyed();
 
   @override
-  _ServerKeyed fromCacheJson(Map<String, dynamic> json) => _ServerKeyed(id: json['id'] as int?, code: json['code'] as String?);
+  _ServerKeyed fromJson(Map<String, dynamic> json) => _ServerKeyed(id: json['id'] as int?, code: json['code'] as String?);
 }
 
 void main() {

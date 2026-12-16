@@ -25,7 +25,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String);
 }
 
 class Todo extends FluentStorable {
@@ -46,7 +46,7 @@ class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
   Todo get modelSample => Todo(title: '');
 
   @override
-  Todo fromCacheJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
+  Todo fromJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
 }
 
 void main() {

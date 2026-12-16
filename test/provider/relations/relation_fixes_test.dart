@@ -111,7 +111,7 @@ class WriterProvider extends FluentProvider<Writer> {
   Writer get modelSample => Writer(name: '');
 
   @override
-  Writer fromCacheJson(Map<String, dynamic> json) => Writer(id: json['id'] as int?, name: json['name'] as String);
+  Writer fromJson(Map<String, dynamic> json) => Writer(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class BookProvider extends FluentProvider<Book> {
@@ -122,7 +122,7 @@ class BookProvider extends FluentProvider<Book> {
   Book get modelSample => Book(title: '');
 
   @override
-  Book fromCacheJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as Writer?);
+  Book fromJson(Map<String, dynamic> json) => Book(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as Writer?);
 }
 
 class NoteProvider extends FluentProvider<Note> {
@@ -133,7 +133,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, writer: json['writer'] as Writer?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String, writer: json['writer'] as Writer?);
 }
 
 class LoanProvider extends FluentProvider<Loan> {
@@ -144,7 +144,7 @@ class LoanProvider extends FluentProvider<Loan> {
   Loan get modelSample => Loan();
 
   @override
-  Loan fromCacheJson(Map<String, dynamic> json) => Loan(id: json['id'] as int?, reader: json['reader'] as Reader?, book: json['book'] as Book?);
+  Loan fromJson(Map<String, dynamic> json) => Loan(id: json['id'] as int?, reader: json['reader'] as Reader?, book: json['book'] as Book?);
 }
 
 class DayStatProvider extends FluentProvider<DayStat> {
@@ -155,7 +155,7 @@ class DayStatProvider extends FluentProvider<DayStat> {
   DayStat get modelSample => DayStat(userId: 0, day: '');
 
   @override
-  DayStat fromCacheJson(Map<String, dynamic> json) => DayStat(userId: json['user_id'] as int, day: json['day'] as String);
+  DayStat fromJson(Map<String, dynamic> json) => DayStat(userId: json['user_id'] as int, day: json['day'] as String);
 }
 
 class ReaderProvider extends FluentProvider<Reader> {
@@ -166,7 +166,7 @@ class ReaderProvider extends FluentProvider<Reader> {
   Reader get modelSample => Reader(name: '');
 
   @override
-  Reader fromCacheJson(Map<String, dynamic> json) => Reader(
+  Reader fromJson(Map<String, dynamic> json) => Reader(
     id: json['id'] as int?,
     name: json['name'] as String,
     favorites: (json['favorites'] as List?)?.cast<Book>(),

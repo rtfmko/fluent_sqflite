@@ -28,7 +28,7 @@ class GKeyProvider extends FluentProvider<GKey> {
   GKey get modelSample => GKey();
 
   @override
-  GKey fromCacheJson(Map<String, dynamic> json) => GKey(region: json['region'] as String, code: json['code'] as int);
+  GKey fromJson(Map<String, dynamic> json) => GKey(region: json['region'] as String, code: json['code'] as int);
 }
 
 void main() {

@@ -3,7 +3,7 @@ name: fluent-sqflite-troubleshooting
 description: >-
   Use when the user hits a fluent_sqflite error or warning, or wants to debug or speed up database code:
   FluentException and FluentErrorCode, FluentIssue (hints, automatic changes, warnings) and onIssue, FluentDb.report,
-  setupLogging / onRecord / mute, FluentDiagnostics and the tuner, slow queries, janky lists, isolateFactory, read
+  setupLogging / onRecord / mute, FluentDiagnostics and the tuner, slow queries, janky lists, isolateFromJson, read
   connections, engineStats and FluentBenchmark.
 license: Apache-2.0
 metadata:
@@ -12,6 +12,8 @@ metadata:
 ---
 
 # fluent_sqflite: errors, logs and performance
+
+Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflite/diagnostics.dart`.
 
 ## Rules
 
@@ -31,8 +33,8 @@ metadata:
   earlier version were converted once at start; nothing to do.
 - Guarantees (what the library promises and its limits): `doc/guarantees.md` of the package. `FluentErrorCode.deadlock`: a call that would close a wait cycle between databases is refused; take the databases in one order.
 
-- `FluentLogRecord.error` / `FluentIssue.error` of a foreign error is a `FluentRedactedError` (`type`, redacted
-  `message`) unless `FluentLog.showSqlArguments` is on; send that to crash reporters.
+- `FluentLogRecord.error` / `FluentIssue.error` of a foreign error is a redacted stand-in (`toString()`: type and redacted
+  message) unless `FluentLog.showSqlArguments` is on; send that to crash reporters.
 
 - `brokenTrigger`: drop and recreate the trigger with SQL that uses the current columns (the issue has both).
   `legacyNameAdopted`: a 1.x table / column got its 2.0 name, nothing to do. `precisionLost`: use iso8601 or round to
@@ -63,7 +65,7 @@ in `FluentTuning` (`FluentTuning.full.copyWith(indexes: false)`); every change i
 
 Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` of a slow read), `slowRead`, `bigRead` /
 `deepOffset` / `unordered` (use `findPage`), `like` (`startsWith`), `relations` (`maxDepth: 1`, `lazy`), `isolate`
-(`isolateFactory`), `saveLoop` (`saveAll`), `lookupLoop` (`findByIds(ids)`), `flood`, `polling` (`watch`), `queueWait`,
+(`isolateFromJson`), `saveLoop` (`saveAll`), `lookupLoop` (`findByIds(ids)`), `flood`, `polling` (`watch`), `queueWait`,
 `slowWrite` (smaller transactions / chunks), `refIndex` (`indexReferences`), `fullTextOff`, `pullClock` (return
 `serverTime`); at `init`: `enumValues`, `redundantIndex`, `syncKey`, `autoRelations` (relations decided for you),
 `columnRestorable`, `stepOnNewTable`, `unusedLinkTable`. Every kind with its type is in
@@ -75,12 +77,12 @@ Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` o
 |---|---|---|
 | `notInitialized` at start | a call before `init` finished | `await FluentDb.init([...])` before `runApp` |
 | `schemaConflict` with a field table at init | a field is `null` in `modelSample` | give it a value or declare it in `missingColumns` |
-| `TypeError` text in a `schemaConflict` | `fromCacheJson` casts a wrong type | use the types listed in the message (`as List`, `as DateTime`, `as Enum?`) |
+| `TypeError` text in a `schemaConflict` | `fromJson` casts a wrong type | use the types listed in the message (`as List`, `as DateTime`, `as Enum?`) |
 | enum field comes back as `String` | `enumValues` missing | `Map<String, List<Enum>> get enumValues => {'status': Status.values};` |
 | `ambiguousProvider` | the model is in two databases / tables | pass `dbKey:` or call the provider itself |
 | `uniqueViolation` on server data | same unique value, other id | `saveAll(rows, conflictOn: ['email'])` |
-| a relation is always `null` | not in `fromCacheJson`, or `lazy: true`, or provider not in the group | read `json['name']`; `loadRelations`; same `FluentGroup` |
-| list scrolls with jank | mapping big lists on the UI isolate | add `isolateFactory` (static factory); page with `findPage` |
+| a relation is always `null` | not in `fromJson`, or `lazy: true`, or provider not in the group | read `json['name']`; `loadRelations`; same `FluentGroup` |
+| list scrolls with jank | mapping big lists on the UI isolate | add `isolateFromJson` (static factory); page with `findPage` |
 | slow filter | no index | follow the index hint, or `FluentIndex([...])` / `indexed: true` |
 | a call hangs, then a transaction warning | awaiting an outside Future inside `FluentDb.transaction` | make the call inside the transaction, or await it before |
 | `engineClosed` | a call after `FluentDb.close()` | await pending work before closing; `init` again |
@@ -95,7 +97,7 @@ Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` o
 
 ```dart
 @override
-Note Function(Map<String, dynamic> json)? get isolateFactory => Note.fromJson; // background mapping of big lists
+Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson; // background mapping of big lists
 
 final FluentEngineStats stats = FluentDb.engineStats();       // queue, waits, merged / collapsed calls
 debugPrint('${FluentDb.report()}');                            // every current issue with how to fix it

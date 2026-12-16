@@ -41,7 +41,7 @@ class SoftDocProvider extends FluentProvider<SoftDoc> {
   SoftDoc get modelSample => SoftDoc();
 
   @override
-  SoftDoc fromCacheJson(Map<String, dynamic> json) => SoftDoc(id: json['id'] as int?, code: json['code'] as String? ?? '', name: json['name'] as String? ?? '');
+  SoftDoc fromJson(Map<String, dynamic> json) => SoftDoc(id: json['id'] as int?, code: json['code'] as String? ?? '', name: json['name'] as String? ?? '');
 }
 
 Future<Map<String, String>> indexSql(Database db, String table) async => {

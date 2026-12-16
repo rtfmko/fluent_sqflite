@@ -28,7 +28,7 @@ class MemoProvider extends FluentProvider<Memo> {
   Memo get modelSample => Memo(text: '');
 
   @override
-  Memo fromCacheJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
+  Memo fromJson(Map<String, dynamic> json) => Memo(id: json['id'] as int?, text: json['text'] as String);
 }
 
 /// Soft delete in a table that stores DateTime values as ISO text.
@@ -53,7 +53,7 @@ class IsoMemoProvider extends FluentProvider<IsoMemo> {
   IsoMemo get modelSample => IsoMemo(text: '');
 
   @override
-  IsoMemo fromCacheJson(Map<String, dynamic> json) => IsoMemo(id: json['id'] as int?, text: json['text'] as String);
+  IsoMemo fromJson(Map<String, dynamic> json) => IsoMemo(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class Event extends FluentStorable {
@@ -77,7 +77,7 @@ class EventProvider extends FluentProvider<Event> {
   Event get modelSample => Event(at: DateTime(2000));
 
   @override
-  Event fromCacheJson(Map<String, dynamic> json) => Event(id: json['id'] as int?, at: json['at'] as DateTime);
+  Event fromJson(Map<String, dynamic> json) => Event(id: json['id'] as int?, at: json['at'] as DateTime);
 }
 
 /// Owner in an ISO table, its owned children in a millisecond table.
@@ -116,7 +116,7 @@ class FolderProvider extends FluentProvider<Folder> {
   Folder get modelSample => Folder(name: '');
 
   @override
-  Folder fromCacheJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, docs: (json['docs'] as List?)?.cast<Doc>());
+  Folder fromJson(Map<String, dynamic> json) => Folder(id: json['id'] as int?, name: json['name'] as String, docs: (json['docs'] as List?)?.cast<Doc>());
 }
 
 class DocProvider extends FluentProvider<Doc> {
@@ -127,7 +127,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String);
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String);
 }
 
 /// A base model and a subtype stored in its own table.
@@ -153,7 +153,7 @@ class ShapeProvider extends FluentProvider<Shape> {
   Shape get modelSample => Shape(name: '');
 
   @override
-  Shape fromCacheJson(Map<String, dynamic> json) => Shape(id: json['id'] as int?, name: json['name'] as String);
+  Shape fromJson(Map<String, dynamic> json) => Shape(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class CircleProvider extends FluentProvider<Circle> {
@@ -164,7 +164,7 @@ class CircleProvider extends FluentProvider<Circle> {
   Circle get modelSample => Circle(name: '');
 
   @override
-  Circle fromCacheJson(Map<String, dynamic> json) => Circle(id: json['id'] as int?, name: json['name'] as String);
+  Circle fromJson(Map<String, dynamic> json) => Circle(id: json['id'] as int?, name: json['name'] as String);
 }
 
 /// Pages through [read] until the last page; at most [maxPages].

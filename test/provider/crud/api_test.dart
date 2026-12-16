@@ -29,7 +29,7 @@ class SessionProvider extends FluentProvider<Session> {
   Session get modelSample => Session(token: '');
 
   @override
-  Session fromCacheJson(Map<String, dynamic> json) => Session(id: json['id'] as int?, token: json['token'] as String);
+  Session fromJson(Map<String, dynamic> json) => Session(id: json['id'] as int?, token: json['token'] as String);
 }
 
 /// Every row of this table lives one hour after its last save.
@@ -54,7 +54,7 @@ class CacheProvider extends FluentProvider<CacheEntry> {
   CacheEntry get modelSample => CacheEntry(value: '');
 
   @override
-  CacheEntry fromCacheJson(Map<String, dynamic> json) => CacheEntry(id: json['id'] as int?, value: json['value'] as String);
+  CacheEntry fromJson(Map<String, dynamic> json) => CacheEntry(id: json['id'] as int?, value: json['value'] as String);
 }
 
 void main() {

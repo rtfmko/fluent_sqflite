@@ -44,7 +44,7 @@ class EventProvider extends FluentProvider<Event> {
   Event get modelSample => Event(title: '', at: DateTime(2000), day: DateTime(2000));
 
   @override
-  Event fromCacheJson(Map<String, dynamic> json) =>
+  Event fromJson(Map<String, dynamic> json) =>
       Event(id: json['id'] as int?, title: json['title'] as String, at: json['at'] as DateTime, day: json['day'] as DateTime, level: json['level'] as Level);
 }
 
@@ -69,7 +69,7 @@ class ItemProvider extends FluentProvider<Item> {
   Item get modelSample => Item(title: '', when: DateTime(2000));
 
   @override
-  Item fromCacheJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, title: json['title'] as String, when: json['when'] as DateTime, n: json['n'] as int);
+  Item fromJson(Map<String, dynamic> json) => Item(id: json['id'] as int?, title: json['title'] as String, when: json['when'] as DateTime, n: json['n'] as int);
 }
 
 class Doc extends FluentStorable {
@@ -93,7 +93,7 @@ class DocProvider extends FluentProvider<Doc> {
   Doc get modelSample => Doc(title: '');
 
   @override
-  Doc fromCacheJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String);
+  Doc fromJson(Map<String, dynamic> json) => Doc(id: json['id'] as int?, title: json['title'] as String);
 }
 
 DynamicProvider pairs() => DynamicProvider.spec(

@@ -30,7 +30,7 @@ class TaskProvider extends FluentProvider<Task> with FluentSyncable<Task> {
   Task get modelSample => Task(title: '');
 
   @override
-  Task fromCacheJson(Map<String, dynamic> json) => Task(id: json['id'] as int?, title: json['title'] as String, level: json['level'] as Level);
+  Task fromJson(Map<String, dynamic> json) => Task(id: json['id'] as int?, title: json['title'] as String, level: json['level'] as Level);
 }
 
 void main() {

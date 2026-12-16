@@ -114,7 +114,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
       'Batched lookups on "$tableName" found a row whose stored key matches none of the requested keys; the key of its model was used.',
       table: tableName,
       tag: '$tableName:findById',
-      hint: 'The model built from the row has another key than the row (its fromCacheJson or a numeric/text form of the key). '
+      hint: 'The model built from the row has another key than the row (its fromJson or a numeric/text form of the key). '
           'Read keys from the models for this table to be exact: FluentTableConfig get tableConfig => const FluentTableConfig(batchKeys: FluentBatchKeys.fromModels);',
       code: '@override\nFluentTableConfig get tableConfig => const FluentTableConfig(batchKeys: FluentBatchKeys.fromModels);',
     );

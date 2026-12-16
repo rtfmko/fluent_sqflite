@@ -46,7 +46,7 @@ class OwnerProvider extends FluentProvider<Owner> {
   Owner get modelSample => Owner(pet: Pet());
 
   @override
-  Owner fromCacheJson(Map<String, dynamic> json) => Owner(id: json['id'] as int?);
+  Owner fromJson(Map<String, dynamic> json) => Owner(id: json['id'] as int?);
 }
 
 class TablePetProvider extends FluentProvider<Pet> {
@@ -61,7 +61,7 @@ class TablePetProvider extends FluentProvider<Pet> {
   Pet get modelSample => Pet();
 
   @override
-  Pet fromCacheJson(Map<String, dynamic> json) => Pet(id: json['id'] as int?, name: (json['name'] as String?) ?? '');
+  Pet fromJson(Map<String, dynamic> json) => Pet(id: json['id'] as int?, name: (json['name'] as String?) ?? '');
 }
 
 class PetProvider extends FluentProvider<Pet> {
@@ -72,7 +72,7 @@ class PetProvider extends FluentProvider<Pet> {
   Pet get modelSample => Pet();
 
   @override
-  Pet fromCacheJson(Map<String, dynamic> json) => Pet(id: json['id'] as int?, name: (json['name'] as String?) ?? '');
+  Pet fromJson(Map<String, dynamic> json) => Pet(id: json['id'] as int?, name: (json['name'] as String?) ?? '');
 }
 
 Future<String> fileOf(String name) async => join(await databaseFactory.getDatabasesPath(), '$name.db');
@@ -443,7 +443,7 @@ void main() {
     test('a file that is not in WAL mode gets no pool, and no warning', () async {
       final DynamicProvider p = items('pool_nowal');
       final String n = name('pool_nowal');
-      await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [p], config: const FluentDbConfig(readConnections: 2, journalMode: SQLiteJournalMode.delete))]);
+      await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [p], config: const FluentDbConfig(readConnections: 2, journalMode: FluentJournalMode.delete))]);
       expect(FluentEngine().readConnectionCount(n), 0);
       expect(ofKind(FluentIssueKind.readPoolFallback), isEmpty);
     });

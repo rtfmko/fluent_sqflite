@@ -13,7 +13,7 @@ import 'fluent_sql_expression.dart';
 /// ```dart
 /// FluentDbColumn.converted('status', FluentEnumConverter(OrderStatus.values));
 /// ```
-/// The model keeps working with its Dart type in `buildJson()` / `fromCacheJson()`; the library applies [toSql]
+/// The model keeps working with its Dart type in `buildJson()` / `fromJson()`; the library applies [toSql]
 /// when writing (also to `FluentFilter` values on the column) and [fromSql] when reading. A filter value that is
 /// not a [D] (already the stored form) is used as it is; a [D] that [toSql] fails on is a `FluentArgumentException`.
 abstract class FluentConverter<D, S> {

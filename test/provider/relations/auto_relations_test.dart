@@ -84,7 +84,7 @@ class UserProvider extends FluentProvider<User> {
   User get modelSample => User(name: '', profile: Profile(bio: ''));
 
   @override
-  User fromCacheJson(Map<String, dynamic> json) => User(
+  User fromJson(Map<String, dynamic> json) => User(
     id: json['id'] as int?,
     name: json['name'] as String,
     posts: (json['posts'] as List?)?.cast<Post>() ?? const [],
@@ -100,7 +100,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '', author: User(name: ''));
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) =>
+  Post fromJson(Map<String, dynamic> json) =>
       Post(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as User?, tags: (json['tags'] as List?)?.cast<Tag>() ?? const []);
 }
 
@@ -112,7 +112,7 @@ class ProfileProvider extends FluentProvider<Profile> {
   Profile get modelSample => Profile(bio: '', user: User(name: ''));
 
   @override
-  Profile fromCacheJson(Map<String, dynamic> json) => Profile(id: json['id'] as int?, bio: json['bio'] as String, user: json['user'] as User?);
+  Profile fromJson(Map<String, dynamic> json) => Profile(id: json['id'] as int?, bio: json['bio'] as String, user: json['user'] as User?);
 }
 
 class TagProvider extends FluentProvider<Tag> {
@@ -123,7 +123,7 @@ class TagProvider extends FluentProvider<Tag> {
   Tag get modelSample => Tag(label: '');
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String, posts: (json['posts'] as List?)?.cast<Post>() ?? const []);
+  Tag fromJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String, posts: (json['posts'] as List?)?.cast<Post>() ?? const []);
 }
 
 class NoteProvider extends FluentProvider<Note> {
@@ -134,7 +134,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note(text: '');
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?, text: json['text'] as String);
 }
 
 Future<List<String>> columnsOf(FluentProvider p, String table) async => [for (final r in await p.db.rawQuery('PRAGMA table_info("$table")')) r['name']! as String];

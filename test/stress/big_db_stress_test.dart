@@ -59,7 +59,7 @@ class WideProvider extends FluentProvider<Wide> {
   Wide get modelSample => Wide(id: 0, name: '', n: 0, price: 0.5, flag: false, at: DateTime.utc(2000), blob: Uint8List(1), body: '', tags: const ['']);
 
   @override
-  Wide fromCacheJson(Map<String, dynamic> json) => Wide(
+  Wide fromJson(Map<String, dynamic> json) => Wide(
     id: json['id'] as int,
     name: json['name'] as String,
     n: json['n'] as int,

@@ -161,8 +161,8 @@ class _BenchProvider extends FluentProvider<_BenchItem> {
   _BenchItem get modelSample => _BenchItem(label: '', n: 0, at: DateTime(2000), tags: const ['']);
 
   @override
-  _BenchItem fromCacheJson(Map<String, dynamic> json) => _BenchItem.fromJson(json);
+  _BenchItem fromJson(Map<String, dynamic> json) => _BenchItem.fromJson(json);
 
   @override
-  _BenchItem Function(Map<String, dynamic> json)? get isolateFactory => _BenchItem.fromJson;
+  _BenchItem Function(Map<String, dynamic> json)? get isolateFromJson => _BenchItem.fromJson;
 }

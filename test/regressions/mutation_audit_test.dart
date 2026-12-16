@@ -66,8 +66,8 @@ void main() {
   });
 
   test('cacheSize and synchronous reach the connection', () async {
-    await open(config: FluentDbConfig(cacheSize: SQLiteCacheSize.kiloBytes(1234)));
-    expect((await articles.db.rawQuery('PRAGMA cache_size')).single.values.single, SQLiteCacheSize.kiloBytes(1234).rawValue);
+    await open(config: FluentDbConfig(cacheSize: FluentCacheSize.kiloBytes(1234)));
+    expect((await articles.db.rawQuery('PRAGMA cache_size')).single.values.single, FluentCacheSize.kiloBytes(1234).rawValue);
     expect((await articles.db.rawQuery('PRAGMA synchronous')).single.values.single, 1, reason: 'NORMAL');
   });
 }

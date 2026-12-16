@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 
+import 'package:fluent_sqflite/diagnostics.dart';
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 // ignore: implementation_imports
 import 'package:fluent_sqflite/src/internal.dart' show FluentClock, FluentLog;
@@ -27,7 +28,7 @@ class NoteProvider extends FluentProvider<Note> {
   Note get modelSample => Note();
 
   @override
-  Note fromCacheJson(Map<String, dynamic> json) => Note(id: json['id'] as int?);
+  Note fromJson(Map<String, dynamic> json) => Note(id: json['id'] as int?);
 }
 
 void main() {

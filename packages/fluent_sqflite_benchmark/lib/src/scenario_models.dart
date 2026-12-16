@@ -117,7 +117,7 @@ class BenchPersonProvider extends FluentProvider<BenchPerson> {
   BenchPerson get modelSample => BenchPerson(name: '');
 
   @override
-  BenchPerson fromCacheJson(Map<String, dynamic> json) => BenchPerson(id: json['id'] as int?, name: json['name'] as String);
+  BenchPerson fromJson(Map<String, dynamic> json) => BenchPerson(id: json['id'] as int?, name: json['name'] as String);
 }
 
 class BenchTagProvider extends FluentProvider<BenchTag> {
@@ -128,7 +128,7 @@ class BenchTagProvider extends FluentProvider<BenchTag> {
   BenchTag get modelSample => BenchTag(label: '');
 
   @override
-  BenchTag fromCacheJson(Map<String, dynamic> json) => BenchTag(id: json['id'] as int?, label: json['label'] as String);
+  BenchTag fromJson(Map<String, dynamic> json) => BenchTag(id: json['id'] as int?, label: json['label'] as String);
 }
 
 class BenchCommentProvider extends FluentProvider<BenchComment> {
@@ -139,7 +139,7 @@ class BenchCommentProvider extends FluentProvider<BenchComment> {
   BenchComment get modelSample => BenchComment(text: '');
 
   @override
-  BenchComment fromCacheJson(Map<String, dynamic> json) =>
+  BenchComment fromJson(Map<String, dynamic> json) =>
       BenchComment(id: json['id'] as int?, text: json['text'] as String, likes: (json['likes'] as int?) ?? 0, author: json['author'] as BenchPerson?);
 }
 
@@ -155,7 +155,7 @@ class BenchPostProvider extends FluentProvider<BenchPost> {
   BenchPost get modelSample => BenchPost(title: '', only: only);
 
   @override
-  BenchPost fromCacheJson(Map<String, dynamic> json) => BenchPost(
+  BenchPost fromJson(Map<String, dynamic> json) => BenchPost(
     id: json['id'] as int?,
     title: json['title'] as String,
     author: json['author'] as BenchPerson?,
@@ -173,7 +173,7 @@ class BenchNoteProvider extends FluentProvider<BenchNote> {
   BenchNote get modelSample => BenchNote(text: '');
 
   @override
-  BenchNote fromCacheJson(Map<String, dynamic> json) => BenchNote(id: json['id'] as int?, text: json['text'] as String);
+  BenchNote fromJson(Map<String, dynamic> json) => BenchNote(id: json['id'] as int?, text: json['text'] as String);
 }
 
 class BenchEntryProvider extends FluentProvider<BenchEntry> {
@@ -184,7 +184,7 @@ class BenchEntryProvider extends FluentProvider<BenchEntry> {
   BenchEntry get modelSample => BenchEntry(title: '');
 
   @override
-  BenchEntry fromCacheJson(Map<String, dynamic> json) =>
+  BenchEntry fromJson(Map<String, dynamic> json) =>
       BenchEntry(id: json['id'] as int?, title: json['title'] as String, notes: (json['notes'] as List<dynamic>?)?.cast<BenchNote>());
 }
 
@@ -196,5 +196,5 @@ class BenchAccountProvider extends FluentProvider<BenchAccount> {
   BenchAccount get modelSample => BenchAccount(email: '', name: '');
 
   @override
-  BenchAccount fromCacheJson(Map<String, dynamic> json) => BenchAccount(id: json['id'] as int?, email: json['email'] as String, name: json['name'] as String);
+  BenchAccount fromJson(Map<String, dynamic> json) => BenchAccount(id: json['id'] as int?, email: json['email'] as String, name: json['name'] as String);
 }

@@ -18,9 +18,9 @@ class FlakyProvider extends DynamicProvider {
   bool failMapping = false;
 
   @override
-  DynamicModel fromCacheJson(Map<String, dynamic> json) {
+  DynamicModel fromJson(Map<String, dynamic> json) {
     if (failMapping) throw StateError('cannot map');
-    return super.fromCacheJson(json);
+    return super.fromJson(json);
   }
 }
 

@@ -55,7 +55,7 @@ class AlphaProvider extends FluentProvider<Alpha> {
   Alpha get modelSample => Alpha();
 
   @override
-  Alpha fromCacheJson(Map<String, dynamic> json) => Alpha(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Alpha fromJson(Map<String, dynamic> json) => Alpha(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 class BetaProvider extends FluentProvider<Beta> {
@@ -66,7 +66,7 @@ class BetaProvider extends FluentProvider<Beta> {
   Beta get modelSample => Beta(name: '');
 
   @override
-  Beta fromCacheJson(Map<String, dynamic> json) => Beta(id: json['id'] as int?, name: json['name'] as String?);
+  Beta fromJson(Map<String, dynamic> json) => Beta(id: json['id'] as int?, name: json['name'] as String?);
 }
 
 class BaseProvider extends FluentProvider<Base> {
@@ -77,7 +77,7 @@ class BaseProvider extends FluentProvider<Base> {
   Base get modelSample => Base();
 
   @override
-  Base fromCacheJson(Map<String, dynamic> json) => Base(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Base fromJson(Map<String, dynamic> json) => Base(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 class SpecialProvider extends FluentProvider<Special> {
@@ -88,7 +88,7 @@ class SpecialProvider extends FluentProvider<Special> {
   Special get modelSample => Special();
 
   @override
-  Special fromCacheJson(Map<String, dynamic> json) => Special(id: json['id'] as int?, name: json['name'] as String? ?? '');
+  Special fromJson(Map<String, dynamic> json) => Special(id: json['id'] as int?, name: json['name'] as String? ?? '');
 }
 
 void main() {

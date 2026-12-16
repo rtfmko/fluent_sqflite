@@ -56,7 +56,7 @@ class UserProvider extends FluentProvider<User> {
   User get modelSample => User(name: '');
 
   @override
-  User fromCacheJson(Map<String, dynamic> json) => User(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<Post>() ?? const []);
+  User fromJson(Map<String, dynamic> json) => User(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<Post>() ?? const []);
 }
 
 class PostProvider extends FluentProvider<Post> {
@@ -67,7 +67,7 @@ class PostProvider extends FluentProvider<Post> {
   Post get modelSample => Post(title: '');
 
   @override
-  Post fromCacheJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String);
+  Post fromJson(Map<String, dynamic> json) => Post(id: json['id'] as int?, title: json['title'] as String);
 }
 
 class OwnedUserProvider extends FluentProvider<OwnedUser> {
@@ -78,7 +78,7 @@ class OwnedUserProvider extends FluentProvider<OwnedUser> {
   OwnedUser get modelSample => OwnedUser(name: '');
 
   @override
-  OwnedUser fromCacheJson(Map<String, dynamic> json) =>
+  OwnedUser fromJson(Map<String, dynamic> json) =>
       OwnedUser(id: json['id'] as int?, name: json['name'] as String, posts: (json['posts'] as List?)?.cast<OwnedPost>() ?? const []);
 }
 
@@ -90,7 +90,7 @@ class OwnedPostProvider extends FluentProvider<OwnedPost> {
   OwnedPost get modelSample => OwnedPost(title: '', author: OwnedUser(name: ''));
 
   @override
-  OwnedPost fromCacheJson(Map<String, dynamic> json) => OwnedPost(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as OwnedUser?);
+  OwnedPost fromJson(Map<String, dynamic> json) => OwnedPost(id: json['id'] as int?, title: json['title'] as String, author: json['author'] as OwnedUser?);
 }
 
 /// Owns its posts through `posts.owner_id` (an explicit list: ON DELETE CASCADE).
@@ -127,7 +127,7 @@ class BlogProvider extends FluentProvider<Blog> {
   Blog get modelSample => Blog(title: '');
 
   @override
-  Blog fromCacheJson(Map<String, dynamic> json) => Blog(id: json['id'] as int?, title: json['title'] as String, posts: (json['posts'] as List?)?.cast<Post>());
+  Blog fromJson(Map<String, dynamic> json) => Blog(id: json['id'] as int?, title: json['title'] as String, posts: (json['posts'] as List?)?.cast<Post>());
 }
 
 class PlainBlogProvider extends FluentProvider<PlainBlog> {
@@ -138,7 +138,7 @@ class PlainBlogProvider extends FluentProvider<PlainBlog> {
   PlainBlog get modelSample => PlainBlog(title: '');
 
   @override
-  PlainBlog fromCacheJson(Map<String, dynamic> json) => PlainBlog(id: json['id'] as int?, title: json['title'] as String);
+  PlainBlog fromJson(Map<String, dynamic> json) => PlainBlog(id: json['id'] as int?, title: json['title'] as String);
 }
 
 void main() {

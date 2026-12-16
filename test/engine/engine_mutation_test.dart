@@ -45,7 +45,7 @@ class ProbeProvider extends FluentProvider<Probe> {
   Probe get modelSample => Probe(table: table);
 
   @override
-  Probe fromCacheJson(Map<String, dynamic> json) => Probe(id: json['id'] as int?, table: table);
+  Probe fromJson(Map<String, dynamic> json) => Probe(id: json['id'] as int?, table: table);
 }
 
 void main() {

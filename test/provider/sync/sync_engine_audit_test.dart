@@ -36,7 +36,7 @@ class OrderProvider extends FluentProvider<Order> {
   Order get modelSample => Order(status: '');
 
   @override
-  Order fromCacheJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String, photo: json['photo'] as Uint8List?);
+  Order fromJson(Map<String, dynamic> json) => Order(id: json['id'] as int?, status: json['status'] as String, photo: json['photo'] as Uint8List?);
 }
 
 class Todo extends FluentStorable {
@@ -57,7 +57,7 @@ class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
   Todo get modelSample => Todo(title: '');
 
   @override
-  Todo fromCacheJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
+  Todo fromJson(Map<String, dynamic> json) => Todo(id: json['id'] as int?, title: json['title'] as String);
 }
 
 const FluentWindow hold = FluentWindow(quiet: Duration(hours: 1), maxWait: Duration(hours: 1), maxItems: 1000000);

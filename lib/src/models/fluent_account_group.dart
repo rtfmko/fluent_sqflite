@@ -38,7 +38,7 @@ final class FluentAccountGroup extends FluentGroup {
     bool resetOnSchemaError = false,
     FluentRelationType autoRelationFallback = FluentRelationType.manyToMany,
     bool inMemory = false,
-    MigrationPlanCallback? onMigrationPlan,
+    FluentMigrationPlanCallback? onMigrationPlan,
   }) : this._(
          name,
          List<FluentProviderFactory>.unmodifiable(providers),
@@ -155,7 +155,7 @@ final class FluentAccountGroup extends FluentGroup {
     resetOnSchemaError: resetOnSchemaError ?? this.resetOnSchemaError,
     autoRelationFallback: autoRelationFallback ?? this.autoRelationFallback,
     inMemory: inMemory ?? this.inMemory,
-    onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as MigrationPlanCallback?,
+    onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as FluentMigrationPlanCallback?,
   );
 
   /// "Keep the current value" in [copyWith].
@@ -216,7 +216,7 @@ final class FluentAccountDatabase extends FluentGroup {
     resetOnSchemaError: resetOnSchemaError ?? this.resetOnSchemaError,
     autoRelationFallback: autoRelationFallback ?? this.autoRelationFallback,
     inMemory: inMemory ?? this.inMemory,
-    onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as MigrationPlanCallback?,
+    onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as FluentMigrationPlanCallback?,
   );
 
   /// "Keep the current value" in [copyWith].

@@ -120,7 +120,7 @@ class PersonProvider extends FluentProvider<Person> {
   Person get modelSample => Person(name: '');
 
   @override
-  Person fromCacheJson(Map<String, dynamic> json) =>
+  Person fromJson(Map<String, dynamic> json) =>
       Person(id: json['id'] as int?, name: json['name'] as String, manager: json['manager'] as Person?, profile: json['profile'] as Profile?);
 }
 
@@ -132,7 +132,7 @@ class ProfileProvider extends FluentProvider<Profile> {
   Profile get modelSample => Profile(bio: '');
 
   @override
-  Profile fromCacheJson(Map<String, dynamic> json) => Profile(id: json['id'] as int?, bio: json['bio'] as String);
+  Profile fromJson(Map<String, dynamic> json) => Profile(id: json['id'] as int?, bio: json['bio'] as String);
 }
 
 class CommentProvider extends FluentProvider<Comment> {
@@ -143,7 +143,7 @@ class CommentProvider extends FluentProvider<Comment> {
   Comment get modelSample => Comment(text: '');
 
   @override
-  Comment fromCacheJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String, likes: (json['likes'] as int?) ?? 0);
+  Comment fromJson(Map<String, dynamic> json) => Comment(id: json['id'] as int?, text: json['text'] as String, likes: (json['likes'] as int?) ?? 0);
 }
 
 class TagProvider extends FluentProvider<Tag> {
@@ -154,7 +154,7 @@ class TagProvider extends FluentProvider<Tag> {
   Tag get modelSample => Tag(label: '');
 
   @override
-  Tag fromCacheJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String, articles: (json['articles'] as List?)?.cast<Article>());
+  Tag fromJson(Map<String, dynamic> json) => Tag(id: json['id'] as int?, label: json['label'] as String, articles: (json['articles'] as List?)?.cast<Article>());
 }
 
 class ArticleProvider extends FluentProvider<Article> {
@@ -165,7 +165,7 @@ class ArticleProvider extends FluentProvider<Article> {
   Article get modelSample => Article(title: '');
 
   @override
-  Article fromCacheJson(Map<String, dynamic> json) => Article(
+  Article fromJson(Map<String, dynamic> json) => Article(
     id: json['id'] as int?,
     title: json['title'] as String,
     author: json['author'] as Person?,
@@ -184,7 +184,7 @@ class CategoryProvider extends FluentProvider<Category> {
   Category get modelSample => Category(name: '');
 
   @override
-  Category fromCacheJson(Map<String, dynamic> json) =>
+  Category fromJson(Map<String, dynamic> json) =>
       Category(id: json['id'] as int?, name: json['name'] as String, parent: json['parent'] as Category?, children: (json['children'] as List?)?.cast<Category>());
 }
 

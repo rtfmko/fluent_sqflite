@@ -31,10 +31,11 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `relations` | hint | medium | once per run | Reads load relations several levels deep and are slow. |
 | `bigRead` | hint | medium | once per run | An unpaged read returns thousands of rows. |
 | `deepOffset` | hint | medium | once per run | A deep `offset`: keyset paging (`findPage`) costs the same on every page. |
+| `asciiCaseOnly` | hint | medium | once per run | A case-insensitive condition (`ignoreCase`, `like`, `contains`, `startsWith`, `endsWith`) has non-ASCII letters: SQLite folds ASCII only, use `search`. |
 | `like` | hint | medium | once per run | `LIKE '%…'` cannot use an index: full-text search can. |
 | `polling` | hint | medium | once per run | The same query polled while nothing changed: `watch` reads only after changes. |
 | `slowWrite` | hint | medium | once per run | A single write took long. |
-| `isolate` | hint | medium | once per run | Big lists would map faster in a background isolate (`isolateFactory`). |
+| `isolate` | hint | medium | once per run | Big lists would map faster in a background isolate (`isolateFromJson`). |
 | `refIndex` | hint | medium | once per run | A relation filter needs an index on the reference column (`indexReferences` is off). |
 | `enumValues` | hint | medium | once per run | An enum field without `enumValues` comes back as a String. |
 | `unordered` | hint | low | once per run | Paged reads without `orderBy` can repeat or skip rows. |
