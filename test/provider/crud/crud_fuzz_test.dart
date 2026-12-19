@@ -109,7 +109,7 @@ Future<void> _docSequence(int seed) async {
   final DocProvider docs = DocProvider();
   final LeaseProvider leases = LeaseProvider();
   // One base per seed, later seeds later: soft-delete stamps never go back within the process (see the guarantee tests).
-  final DateTime base = DateTime.utc(2026, 1, 1).add(Duration(days: 10 * (seed % 5000)));
+  final DateTime base = DateTime.utc(2026).add(Duration(days: 10 * (seed % 5000)));
   db.clock.set(base);
   await db.open([docs, leases]);
   addTearDown(db.close);
@@ -322,7 +322,7 @@ Future<void> _docSequence(int seed) async {
   ({Map<String, Object?> fields, void Function(RefDoc) apply, String text}) randomFields(FluentFuzz f) {
     final Map<String, Object?> fields = {};
     final List<void Function(RefDoc)> steps = [];
-    final List<String> columns = f.subset(['title', 'qty', 'note', 'flag', 'seen'], keep: 0.5);
+    final List<String> columns = f.subset(['title', 'qty', 'note', 'flag', 'seen']);
     if (columns.isEmpty) columns.add(f.pick(['title', 'qty', 'note', 'flag', 'seen']));
     for (final String c in columns) {
       switch (c) {
@@ -399,9 +399,7 @@ Future<void> _docSequence(int seed) async {
       final int count = await docs.updateWhere(p.filter, spec.fields);
       final List<RefDoc> hit = live().where(p.test).toList();
       // The predicate is evaluated before the fields change.
-      for (final RefDoc r in hit) {
-        spec.apply(r);
-      }
+      hit.forEach(spec.apply);
       expect(count, hit.length);
     });
   }
@@ -763,7 +761,7 @@ Future<void> _pagingSequence(int seed) async {
   final FluentTestDb db = FluentTestDb(name: 'page_fuzz_$seed');
   final DocProvider docs = DocProvider();
   final StampProvider stamps = StampProvider();
-  db.clock.set(DateTime.utc(2026, 1, 1).add(Duration(days: 10 * (seed % 5000))));
+  db.clock.set(DateTime.utc(2026).add(Duration(days: 10 * (seed % 5000))));
   await db.open([docs, stamps]);
   try {
     // ---- Doc table: ints with ties, text, nullable DateTime, library timestamps, the key.

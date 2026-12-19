@@ -61,6 +61,21 @@ void main() {
       expect(issue.code, contains("'score': 'points'"));
     });
 
+    test('a removed column the library never recorded (added by hand, listed first) does not hide the possible rename of the next one', () async {
+      final v1 = DynamicProvider('t', cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('nick')]));
+      await db.open([v1]);
+      await v1.db.insert('t', {'name': 'a', 'nick': 'nn'});
+      // The same table, rebuilt by hand with an extra column in front of "nick": the library's record does not know "extra".
+      await v1.db.execute('ALTER TABLE t RENAME TO t_old');
+      await v1.db.execute('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, extra TEXT, nick TEXT)');
+      await v1.db.execute('INSERT INTO t (id, name, extra, nick) SELECT id, name, \'x\', nick FROM t_old');
+      await v1.db.execute('DROP TABLE t_old');
+      final v2 = DynamicProvider('t', cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('handle')]));
+      await db.restart([v2]);
+      final FluentIssue issue = issuesOf(db, FluentIssueKind.possibleRename).single;
+      expect(issue.code, contains("'nick': 'handle'"));
+    });
+
     test('with removedColumns: drop the possible-rename hint says the values are gone and points at oldName', () async {
       final v1 = DynamicProvider('t', cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('nick')]));
       await db.open([v1], removedColumns: FluentColumnRemoval.drop);

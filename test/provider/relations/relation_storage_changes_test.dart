@@ -168,17 +168,76 @@ void main() {
   });
 
   group('composite keys', () {
-    test('a list owned by a composite-key model that became a reference is not moved and says why', () async {
+    test('dev.8 C3: a list owned by a composite-key model that became a reference moves its keys', () async {
       GK.declared = () => [FluentRelation.many<GK, GB>('x', (GK k) => k.bs)];
       GKProvider k = GKProvider();
       db = await openG([k, GBProvider()], persistent: true);
       await k.save(GK(region: 'eu', code: 1)..bs = [GB(name: 'child')]);
+      await k.save(GK(region: 'us', code: 1)); // same code, other region: no child
       GK.declared = () => [FluentRelation.one<GK, GB>('x', (GK k) => null)];
       k = GKProvider();
       final GBProvider b = GBProvider();
       await db.restart([k, b]);
-      expect(_changed(db, 'its keys have several columns').single.subject, 'x');
+      expect(_changed(db, 'several columns'), isEmpty);
+      expect([for (final FluentIssue i in db.issues) if (i.kind == FluentIssueKind.relationDataMoved) i.subject], ['x']);
+      final List<Map<String, Object?>> rows = await k.db.rawQuery('SELECT region, code, x_id FROM g_k ORDER BY region');
+      expect(rows.map((r) => (r['region'], r['x_id'] != null)), [('eu', true), ('us', false)], reason: 'only the owner of the child gets the reference');
       expect(await b.count(), 1);
+    });
+
+    test('a composite reference that became an owned child copies the keys; a child with an owner already is left', () async {
+      GK.declared = () => [FluentRelation.one<GK, GB>('x', (GK k) => null)];
+      GKProvider k = GKProvider();
+      final GBProvider b0 = GBProvider();
+      db = await openG([k, b0], persistent: true);
+      await b0.save(GB(name: 'one'));
+      final int childId = (await b0.findAll()).single.id!;
+      await k.db.insert('g_k', {'region': 'eu', 'code': 1, 'x_id': childId});
+      await k.db.insert('g_k', {'region': 'eu', 'code': 2, 'x_id': null});
+      GK.declared = () => [FluentRelation.oneOwned<GK, GB>('x', (GK k) => null)];
+      k = GKProvider();
+      final GBProvider b = GBProvider();
+      await db.restart([k, b]);
+      expect(_changed(db, 'several columns'), isEmpty);
+      final Map<String, Object?> child = (await b.db.rawQuery('SELECT * FROM g_b')).single;
+      expect(child.entries.where((e) => e.key.startsWith('gk_')).map((e) => e.value), containsAll(['eu', 1]), reason: 'both parts of the owner key are set');
+    });
+
+    test('an owned list of a composite-key model that became many-to-many copies the links, and back', () async {
+      GK.declared = () => [FluentRelation.many<GK, GB>('x', (GK k) => k.bs)];
+      GKProvider k = GKProvider();
+      db = await openG([k, GBProvider()], persistent: true);
+      await k.save(GK(region: 'eu', code: 1)..bs = [GB(name: 'a'), GB(name: 'b')]);
+      await k.save(GK(region: 'us', code: 1)..bs = [GB(name: 'c')]);
+      GK.declared = () => [FluentRelation.manyToMany<GK, GB>('x', (GK k) => k.bs, linkTable: 'x_links')];
+      k = GKProvider();
+      await db.restart([k, GBProvider()]);
+      expect(_changed(db, 'several columns'), isEmpty);
+      final List<Map<String, Object?>> links = await k.db.rawQuery('SELECT * FROM x_links');
+      expect(links, hasLength(3));
+      expect({for (final Map<String, Object?> l in links) l.values.whereType<String>().join()}, {'eu', 'us'}, reason: 'both parts of the owner key are in the link');
+
+      GK.declared = () => [FluentRelation.many<GK, GB>('x', (GK k) => k.bs)];
+      k = GKProvider();
+      final GBProvider b = GBProvider();
+      await db.restart([k, b]);
+      final List<Map<String, Object?>> children = await b.db.rawQuery('SELECT name, gk_region, gk_code FROM g_b ORDER BY name');
+      expect(children.map((c) => (c['name'], c['gk_region'], c['gk_code'])), [('a', 'eu', 1), ('b', 'eu', 1), ('c', 'us', 1)]);
+    });
+
+    test('a child shared by several composite owners stays where it was and is reported', () async {
+      GK.declared = () => [FluentRelation.one<GK, GB>('x', (GK k) => null)];
+      GKProvider k = GKProvider();
+      final GBProvider b0 = GBProvider();
+      db = await openG([k, b0], persistent: true);
+      await b0.save(GB(name: 'shared'));
+      final int childId = (await b0.findAll()).single.id!;
+      await k.db.insert('g_k', {'region': 'eu', 'code': 1, 'x_id': childId});
+      await k.db.insert('g_k', {'region': 'eu', 'code': 2, 'x_id': childId});
+      GK.declared = () => [FluentRelation.oneOwned<GK, GB>('x', (GK k) => null)];
+      k = GKProvider();
+      await db.restart([k, GBProvider()]);
+      expect(_changed(db, 'referenced by several GK rows'), hasLength(1));
     });
   });
 }

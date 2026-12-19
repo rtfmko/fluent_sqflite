@@ -375,6 +375,7 @@ void main() {
       final String name = await FluentDbInternals.openAccount('u1');
       await starting;
       expect(FluentDb.isOpen(dbKey: FluentDbKey(name)), isTrue);
+      expect(await FluentDbInternals.openAccount('u1'), name, reason: 'opened again: the same database, not a second one');
     });
 
     test('an empty id fails and opens nothing', () async {

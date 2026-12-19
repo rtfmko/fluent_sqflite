@@ -47,6 +47,10 @@ class FluentTableConfig {
   /// model's `fromJson` changes the key); `null` follows the database / global setting.
   final FluentBatchKeys? batchKeys;
 
+  /// The size in bytes from which a text / blob value of this table is read in chunks at once, without the failing
+  /// first attempt (a table that holds big values); `null` follows the database / global setting.
+  final int? bigValueBytes;
+
   /// Creates the settings of a table.
   const FluentTableConfig({
     this.dateTimeFormat = FluentDateTimeFormat.timestamp,
@@ -58,5 +62,6 @@ class FluentTableConfig {
     this.isolateMapping,
     this.serverKey,
     this.batchKeys,
+    this.bigValueBytes,
   });
 }

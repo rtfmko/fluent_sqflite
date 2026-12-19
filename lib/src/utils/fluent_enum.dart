@@ -59,14 +59,16 @@ enum FluentDbDataType {
 
 /// Where big lists are turned into models (see `FluentConfig.isolateMapping`).
 enum FluentIsolateMapping {
-  /// Measure the mapping cost per table; lists that would block the UI longer than half a frame are mapped in a
-  /// background isolate (when the provider has an `isolateFromJson`; otherwise a hint suggests one).
+  /// Kept for old code; it maps on the UI isolate like [never]. Measured on a phone (Samsung SM-S908B), a background isolate
+  /// never beat mapping in slices on the UI isolate (the copy of the rows and models between isolates costs more than the
+  /// mapping), so the library no longer chooses it by itself.
   smart,
 
-  /// Every list of a provider with an `isolateFromJson` is mapped in a background isolate.
+  /// Every list of a provider with an `isolateFromJson` is mapped in a background isolate. Measured, not recommended: slower
+  /// than the sliced UI isolate for light models; it can pay off only for a very heavy `fromJson`.
   always,
 
-  /// Always on the UI isolate (big lists are still sliced, see `FluentConfig.sliceAfterRows`).
+  /// Always on the UI isolate (the default) (big lists are still sliced, see `FluentConfig.sliceAfterRows`).
   never,
 }
 

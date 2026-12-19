@@ -140,6 +140,24 @@ void main() {
       expect((await sync!.entries()).single.status, FluentOutboxStatus.sent);
     });
 
+    test('one route that loses the connection several times in a run does not stop the others (only several lost routes mean the connection is down)', () async {
+      int pushes = 0;
+      await start(
+        setupOf([
+          orderRoute(maxAttempts: 1, concurrency: 4, send: (e) => throw const SocketException('no route to host')),
+          FluentRoute.state<Todo>(window: FluentWindow.immediate, onPush: (b) async {
+            pushes++;
+            return const FluentPushResult.accepted();
+          }),
+        ]),
+      );
+      await orders.saveAll([for (int i = 1; i <= 4; i++) Order(id: i, status: 'a')]);
+      await todos.save(Todo(id: 1, title: 'x'));
+      final FluentSyncRunReport r = await sync!.syncNow();
+      expect(r.failed, greaterThanOrEqualTo(3), reason: 'the orders route lost its calls: ${r.errors}');
+      expect(pushes, greaterThan(0), reason: 'the other route still ran');
+    });
+
     test('401 (maxAttempts 1) keeps the entry pending, counts it failed; an automatic run does not try the route again until syncNow', () async {
       int calls = 0;
       bool signedIn = false;
@@ -657,7 +675,7 @@ void main() {
       final other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       await other.rawUpdate("UPDATE __fluent_sync_owner SET owner = 'app-x', kind = 'app', alive_until = ?, wanted = 0", [db.clock.now.add(const Duration(minutes: 5)).millisecondsSinceEpoch]);
       await other.close();
-      final FluentSyncRunReport r = await FluentDb.runSync(() => worker(name, [orderRoute(window: FluentWindow.immediate)]));
+      final FluentSyncRunReport r = await FluentDb.runSync(() => worker(name, [orderRoute()]));
       expect((r.skipped, r.sent), (FluentSyncSkip.appActive, 0));
       await FluentDb.close();
       expect(await rawRows(path, "SELECT id FROM __fluent_outbox WHERE status = 'pending'"), hasLength(1));
@@ -674,7 +692,7 @@ void main() {
       await FluentDb.close();
       final String name = db.name;
       db.clock.advance(const Duration(hours: 3));
-      final FluentSyncRunReport r = await FluentDb.runSync(() => worker(name, [orderRoute(window: FluentWindow.immediate, send: (e) => e.rowKey == 3 ? throw FluentSyncException('worker boom', statusCode: 500) : const FluentSendResult.sent())]));
+      final FluentSyncRunReport r = await FluentDb.runSync(() => worker(name, [orderRoute(send: (e) => e.rowKey == 3 ? throw FluentSyncException('worker boom', statusCode: 500) : const FluentSendResult.sent())]));
       expect((r.sent, r.failed), (1, 1));
       await FluentDb.close();
       expect(await rawRows(path, "SELECT id FROM __fluent_outbox WHERE status = 'sent'"), hasLength(2), reason: 'the old sent entry stays: only the app purges');
@@ -896,6 +914,26 @@ void main() {
       await eventually(() => sync!.current.pending == 0, 'sent');
     });
 
+    test('a retry that falls due while the engine plans its next wake-up runs at once (no idle back-off for it)', () async {
+      int calls = 0;
+      bool moved = false;
+      // The clock moves between the look for the next due time and the use of its answer: the entry was not due when
+      // looked at, and is due when the answer is used. It must run, not wait out the idle pause (a test clock never moves
+      // past it; a real one made the retry up to 5 s late).
+      FluentSyncEngine.beforeScheduleUse = () {
+        if (calls >= 1 && !moved) {
+          moved = true;
+          db.clock.advance(const Duration(seconds: 30));
+        }
+      };
+      addTearDown(() => FluentSyncEngine.beforeScheduleUse = null);
+      await start(setupOf([orderRoute(send: (e) => ++calls == 1 ? const FluentSendResult.retryLater(after: Duration(seconds: 30)) : const FluentSendResult.sent())]));
+      await orders.save(Order(id: 1, status: 'a'));
+      await eventually(() => moved, 'the clock moved during the planning');
+      await eventually(() => calls == 2, 'the retry ran when it fell due');
+      await eventually(() => sync!.current.pending == 0, 'sent');
+    });
+
     /// Runs that find nothing to send must not follow each other without a pause: counts the runs of a quiet moment.
     Future<int> runsWhileQuiet(List<FluentRoute> routes, Future<void> Function() act, {FutureOr<bool> Function()? ready}) async {
       int probes = 0;
@@ -996,7 +1034,7 @@ void main() {
 
     test('entries of a killed sync go again by themselves when their lease ran out', () async {
       int calls = 0;
-      await start(setupOf([orderRoute(window: const FluentWindow(quiet: Duration(seconds: 10)), send: (e) {
+      await start(setupOf([orderRoute(window: const FluentWindow(), send: (e) {
         calls++;
         return const FluentSendResult.sent();
       })]));

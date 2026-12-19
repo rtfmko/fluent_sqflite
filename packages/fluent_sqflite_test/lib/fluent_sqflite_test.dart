@@ -28,6 +28,8 @@
 /// ```
 library;
 
+// Counts the statements of a call (N+1 guards): install it before the database is opened.
+export 'package:fluent_sqflite/diagnostics.dart' show FluentStatementCounter;
 export 'src/fluent_test_clock.dart';
 export 'src/fluent_test_db.dart';
 export 'src/setup.dart';

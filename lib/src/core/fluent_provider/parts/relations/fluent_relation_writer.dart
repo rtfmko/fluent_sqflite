@@ -141,6 +141,7 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
 
       // 2. The rows themselves.
       final List<Map<String, dynamic>> rows = [];
+      final _FluentSlicer slicer = _FluentSlicer(todo.length); // long lists give the UI a frame between slices
       for (final int i in todo) {
         final Map<String, dynamic> row = _prepareSqlJson(items[i]);
         for (final FluentRelationLink link in _links) {
@@ -160,10 +161,11 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
           row.addAll(_zipKey(link.columnsFor(ref.$1), link.targets[ref.$1]!.keyColumnNames.toList(), ref.$2));
         }
         rows.add(row);
+        await slicer.tick();
       }
       // conflictOn applies to the models passed by the caller (related tables are saved without it).
       final List<_WrittenRow> written = await _writeRows(txn, rows, saveStrategy, conflictOn: conflictOn, synced: task.helper?.syncWrite ?? false);
-      _injectKeys([for (final int i in todo) items[i]], written);
+      await _injectKeys([for (final int i in todo) items[i]], written);
       // The owner key each row's children / links are written with: none for a skipped row (not written, or an
       // existing row `insertOnly` left alone: its stored children and links stay as they are).
       final List<Object?> ownerIds = List<Object?>.filled(items.length, null);
@@ -325,9 +327,13 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
     );
     for (final MapEntry<int, List<FluentStorable>> entry in childrenOf.entries) {
       if (mergeOnly.contains(entry.key)) continue;
-      final Set<String> keep = {...insertedNow, for (final FluentStorable c in entry.value) if (idOf[c] != null) _tupleKey(target._normalizeKey(idOf[c]))};
+      // Not a copy of insertedNow per owner: that made a save of n owners O(n * inserted rows) (8 000 articles: 2 s).
+      final Set<String> listed = {for (final FluentStorable c in entry.value) if (idOf[c] != null) _tupleKey(target._normalizeKey(idOf[c]))};
       final List<Object> existing = storedOf?[entry.key] ?? await target._keysWhere(txn, _equalsAll(references[entry.key]!, stored: true).and(shown));
-      final List<Object> stale = [for (final Object id in existing) if (!keep.contains(_tupleKey(target._normalizeKey(id)))) id];
+      final List<Object> stale = [
+        for (final Object id in existing)
+          if (!_keptKey(_tupleKey(target._normalizeKey(id)), listed, insertedNow)) id,
+      ];
       if (stale.isEmpty) continue;
       if (guarded.contains(entry.key)) {
         _reportKeptList(link, items[entry.key], stale.length);
@@ -618,3 +624,6 @@ List<FluentStorable> _relatedOfTargetType(FluentProvider owner, FluentRelationLi
   );
   return accepted;
 }
+
+/// Whether the stored child [key] stays: it is in the owner's list ([listed]) or this save inserted it ([insertedNow]).
+bool _keptKey(String key, Set<String> listed, Set<String> insertedNow) => listed.contains(key) || insertedNow.contains(key);

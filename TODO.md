@@ -3,6 +3,22 @@
 Planned work only. Bugs not fixed yet live in `KNOWN_BUGS.md`; fixed bugs and finished work in `FIXED_ISSUES.md`. Mark an item `[x]` only when it is implemented **and** covered by tests, then move it
 to `FIXED_ISSUES.md`.
 
+## Open after dev.8 (index; the details are in the sections below)
+
+- **Needs the Mac (dev.8.1):** iOS on an iPhone (background fetch, locked phone, restore); D6 (a real worker with the app holding the file:
+  `appActive` or `invalidConfiguration`); `FluentBenchmark` and the device suite on iOS; the decision on `isolateMapping: always` /
+  `isolateFromJson`; the serialization threshold per platform; tuner levers and analyzer thresholds on devices.
+- **dev.9:** offline-first (limits A8, B3, C6, D1).
+- **Decided, not doing:** `markPushed` per row (needs the per-row result), the second `journal_mode` read (a worker can change the mode in
+  between), the `__fluent_fts` read (its rows decide the clean-up), the cheaper form of the re-check inside the lock (not provably equal).
+- **Parked, low value:** a background worker's progress in `accountStatus`; the Kotlin Gradle Plugin of `workmanager_android` (wait for its update);
+  the features of "Features (later releases)" (search follow-ups, backup, encryption add-on, code generation, DevTools extension, migration and
+  pre-launch check scripts, a query counter for users).
+- **dart doc (dev.8 open item):** `dart doc` crashes with dartdoc 9.0.6 on Windows, also on dev.7, not caused by doc comments; retry on the Mac first (may be
+  Windows-only); fallback hypothesis: export real barrel files instead of `internal.dart` (details in "API reference" below).
+- **Release (never before the owner says so):** CI first runs and a scheduled fuzz run, guide review, `dart doc`, path dependencies to versions,
+  `2.0.0-dev.N` to `2.0.0`.
+
 ## 🧭 Principles
 
 1. **Simple and clear.** A user who knows nothing about SQL declares a model and calls methods.
@@ -153,13 +169,14 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
         callbacks see the user id) and the account starts empty. Crash-safe (`splitting` record, finished at start);
         a worker's claim or a file that cannot move: `accountBusy`, nothing changes; `removeAccount` drops the copies.
         Tests: `test/accounts/sign_out_drain_test.dart` "fresh sign-in while retired", `account_worker_test.dart`.
-  - [ ] `accountStatus(id)` counts only the current database of an id, not the copies of earlier sign-ins that still
-        drain.
+  - [x] `accountStatus(id)` counts the copies of earlier sign-ins that still drain (found done in dev.8, tests in
+        `account_fixes_test.dart` and `account_status_test.dart`).
   - [x] Writes with `account:` into a retired account fail with `accountClosed` (reads work).
   - [x] Secrets of a deleted account are removed (A12: `FluentLifecycleHooks.accountDeleted`, hooked by `FluentSecrets.open`).
   - [x] A background worker syncs accounts and drains retired ones (A12); the start-up deletion of marked files checks
         a worker's claim (A12).
-  - [ ] Only the app's sync engine ends a drain; an account with no routes in it drains until `drainFor`.
+  - [x] Only the app's sync engine ends a drain; without one an account waits for `drainFor` (decided 2026-12-19 by the owner: the documented
+        behaviour stays, `doc/accounts.md`).
 - [x] Open account databases (A6, 2026-12-14): `FluentAccountsConfig(maxOpen: 4, closeIdleAfter: 5 min)` (clamped to
       1..16 / at most 10 min with a `configFallback` warning; `null` or zero closes as soon as idle). An inactive account
       closes when idle for `closeIdleAfter`, or at once while more accounts are open than `maxOpen` or than the
@@ -174,11 +191,9 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
       0.13 ms median (target < 5), to a closed one 12 ms (target < 30), first read after it 2.9 ms, reader warm-up after
       a resume 4.7 ms, no file descriptor growth over 50 switches with idle closes, memory warnings and pause / resume
       (`example/integration_test/account_switch_probe_test.dart`). Tests: `test/accounts/account_pool_test.dart`. Left:
-  - [ ] The tuner's memory lever restores the configured page cache on all databases it shrank, inactive accounts
-        too (until their next switch).
-  - [ ] `restart` still reopens every open account (P19); the pool closes the extra ones once idle.
-  - [ ] `init` / `restart` open read pools without looking at the app state (a start in the background, e.g. a
-        background fetch in the app's isolate); they close at the next lifecycle change.
+  - [x] The tuner's memory lever keeps the small page cache of inactive accounts (`account_fixes_test.dart`).
+  - [x] `restart` reopens the active account and the draining ones only (`_reopenAccounts`).
+  - [x] `init` / `restart` read the app state first: no read pools in the background (`_readAppState`).
   - [x] Android "could not change the database journal mode ... from 'wal' to 'TRUNCATE'" (2026-12-15, Samsung S22): seen once, only for `no_backup/fluent_secrets.db` (the platform's own secrets store, not a sqflite database of the library) when the worker ran in the app's still-living process and both opened it at once; never for the databases or read pools, and not after a killed process. Harmless: the store stays in WAL, no error, no data touched.
   - [x] Docs (guide, accounts page, skill, doc examples): A14 (`doc/accounts.md`, `fluent-sqflite-accounts`).
 - [x] Account scenarios (A13, 2026-12-14): `test/accounts/account_scenarios_test.dart`: two accounts through a session
@@ -215,8 +230,8 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
       now says whether a write ended since its last call, so the counts' own reads never trigger a count), on every
       account signal, after a database closed and after every app sync run; only dirty accounts are counted, one count
       at a time, emitted when a status changed. Tests: `test/accounts/account_status_test.dart`. Left:
-  - [ ] A closed account with unsent changes (signed out with `keep`, or not opened since the start) shows 0: counting
-        it needs an open (read-only) of its file.
+  - [x] A closed account with unsent changes is counted through a read-only open of its file, cached by the size and
+        modification time of the file and its `-wal` (dev.8).
   - [x] `queued` no longer includes the library's own bookkeeping (a sync run's report and purge), so a run
         does not make `isBusy` flicker.
   - [ ] A background worker's progress is not in the status (A12).
@@ -250,8 +265,9 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
         (`uniqueViolation`).
   - [ ] A merge rule's result that breaks a UNIQUE index fails that group's transaction (the check cannot run the
         app's rules ahead).
-  - [ ] Event entries of routes the target account does not have wait in its outbox (and count as unsent for its
-        sign-out drain).
+  - [x] Event entries of routes the target account does not have are dropped and counted in
+        `FluentMoveReport.droppedEntries` (dev.8; only while the sync engine runs and knows the target's routes, else
+        they are carried over).
   - [ ] Merge rules are synchronous and get models without relations; references in a merged model that still hold
         the moved row's values follow the new keys, the others stay.
   - [x] Composite keys and `oneOf` references: `test/accounts/move_account_safety_test.dart`.
@@ -281,7 +297,12 @@ Today the same model in two databases works only with `dbKey:` on every call (ch
 
 All limits, fixes and audits go here (decided 2026-12-16).
 
-- [ ] Clean up the 82 analyzer infos, then drop `--no-fatal-infos` in `.github/workflows/ci.yml`.
+- [x] Big files split into `part` files (code moved only; private methods into private extensions).
+- [x] Clean up the 82 analyzer infos, then drop `--no-fatal-infos` in `.github/workflows/ci.yml`.
+- [x] Limits batch 1 (A1 chunked reads of big rows + early `largeValue` warning, A2 `rawSql` SELECT, A3 pool "no such table", A6 purge after commit).
+- [x] Limits batch 2 (A7 `pageKeysHeld`, B2 closed-account count cache, B8 move drops entries of missing routes, C3 composite relation storage moves).
+- [x] 2.5 `FluentStatementCounter` (statement counts without `sqflite_common/src`).
+- [x] C4: `FluentDbColumn.backfill` (rebuild with NOT NULL, old rows filled).
 
 ## Next feature: sync engine 2 — outbox, auto sync, background workers
 
@@ -464,10 +485,18 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
 
 ## Before 2.0
 
-- [ ] CI: analyze + tests + coverage.
-- [ ] CI: the normal suite + a scheduled `FLUENT_FUZZ=500` run of the `*_fuzz_test.dart` files and `chaos_test.dart`.
+- [x] CI: analyze + tests + coverage (`.github/workflows/ci.yml`; the first run on GitHub is left).
+- [x] CI: the normal suite + a scheduled `FLUENT_FUZZ=500` run of the `*_fuzz_test.dart` files and `chaos_test.dart` (`.github/workflows/fuzz.yml`, weekly +
+      on demand; written in dev.8, the first run on GitHub is left).
 - [ ] Guide (`doc/*.md`, written 2026-10-26): review it together and extend with screenshots / diagrams if needed.
-- [ ] API reference (`dart doc`) and architecture notes.
+- [ ] API reference (`dart doc`) and architecture notes. `fvm dart doc --dry-run` (dartdoc 9.0.6) crashes with `RangeError` in
+      `DocumentationComment._stripDocImports`, also on the dev.7 commit and in `packages/fluent_sqflite_test`; it warns "ambiguous reexport" of
+      `internal`, `utils`, `fluent_utils`, `fluent_sqflite_internal` (the four entry files re-export them). Tried in a copy (2026-12-19), no
+      effect: normal line endings, no doc comments in `lib/` at all, no 4-byte characters, `@nodoc` + `library;` on the private barrels,
+      `{@canonicalFor}`, `exclude:`. A tiny package (parts, exports, README) documents fine, so the cause is in the way the five entry files
+      re-export `src/internal.dart`. The owner suspects Windows (dartdoc also failed in another project there): run `dart doc` on the Mac first (2026-12-19). If it passes there, only
+      the pub.dev build matters. Otherwise try entry files that export the real barrels (`export 'src/core/core.dart' show ...`) instead of
+      `internal.dart`, or a newer dartdoc. Matters for the pub.dev documentation build.
 - [ ] Before publishing: both packages depend on `fluent_sqflite` by path and say `publish_to: none`; switch to
       `fluent_sqflite: 2.0.0` (test package: the exact version, it uses internals) and publish after the library.
 - [ ] Release: versions `2.0.0-dev.N` → `2.0.0` (library + both packages), the CHANGELOG heading "2.0.0-dev.N" (merged) →
@@ -480,11 +509,51 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
 - [ ] Run `FluentBenchmark.run()` / `runScenarios` on a real Android and iOS device; tune the defaults
       (`readConnections`, slicing and isolate thresholds). Android done (2026-12-08, S22 Ultra, profile:
       `example/integration_test/benchmark_test.dart`, results in `doc/device_report_android.md`); iOS left.
+- [ ] D6, Mac / real worker (dev.8.1): what a real workmanager worker returns when the app holds the database file, on Android and iOS.
+      Scenario: the app has a write transaction open (or a `BEGIN IMMEDIATE` from another connection) and the worker runs `runSync`. On the
+      Samsung, with a second connection of the same process holding the lock, the worker's OPEN fails (`database is locked` at
+      `PRAGMA journal_mode`) and `runSync` reports `invalidConfiguration` in `errors`; the desktop skips with `skipped: appActive`
+      (the lock is met at the first write). Decide on real data whether `runSync` should map a locked open to `appActive` (proposed small fix:
+      in the open path of `runSync`, catch the busy open error of a database that already exists, return `skipped: appActive`, no error;
+      test: `sync_engine_audit_test.dart` "a worker that cannot get the write lock gives way", now skipped on devices only).
+- [ ] After the Mac: a bounded probe of the tuner and analyzer on the Samsung (Android part): false-positive rate of the analyzer thresholds on real
+      workloads and the gain of the tuner levers (auto indexes, memory give-back, frame-rate budget); results into `doc/device_performance_android.md`.
 - [ ] Measure on a real device whether the analyzer thresholds give false positives.
-- [ ] Android: a UI-stall benchmark of the sync engine on a big queue (`runSync` / `autoSync`, 10 000+ entries): the
+- [x] Test files merged (dev.8 audit, approved by the owner): `engine_audit2`, `engine_audit_fixes` and `engine_dev34_audit_fixes` are groups of
+      `engine_fixes_test.dart` (56 tests, as before), `mapping_audit_fixes` is a group of `mapping_edges_test.dart` (20 tests); no test changed.
+      Not merged on purpose: the `sync_engine_*` files (each has lines of its own), `values_guarantees` / `input_guarantees` (guarantee tests).
+- [x] Test audit leftovers (dev.8, mutation check): of the six surviving mutants three got a test that kills them (a removed column
+      without a recorded type before the next one: `schema_edges_test`; secrets of an earlier account of the same id: `account_fixes_test`;
+      a oneOf of the same name in another model is no back link: `relation_graph_declarations_test`), two are equivalent
+      (`fluent_legacy_names.dart:85`: an identity type value is dropped by the later `renamedTables` guard and a null `typeValue` only
+      pairs with a null one; `fluent_db_account_status.dart:69`: a closing database counted through its connection or its file gives the
+      same numbers, tried with a gate in `beforeCloseDatabase`), one cannot be pinned without a hook (`watchEntries` re-read: the window
+      is between two reads of one FIFO connection or two databases; 6 rounds x 12 concurrent saves and 8 rounds over two databases never
+      reached it). Both were pinned later with test seams (`FluentSyncEngine.afterWatchRead`, `FluentDbInternals.countedThroughFile`; each test kills its
+      mutant on the mirror). Overlap clusters are listed in the dev.8 test audit report; no test is removed without the owner's confirmation per group.
+- [x] Reopen without changes: the 17 writes (TTL clean-up of every table) are gone (probes first, clean only tables with expiring rows).
+- [x] Reopen: the six flag probes are one query (14 statements, now 9). Not done, on purpose: `PRAGMA journal_mode` is read once for the setting (before the open) and once for the read pool (after it); another process (a worker) can change the mode between them, so the second read is not provably redundant. `__fluent_fts` is read even without full-text tables: its rows say which indexes of earlier versions are to be dropped, and an existing meta table cannot be known empty without the read.
+- [ ] Isolate: decide after the Mac numbers whether to remove `always` and the `isolateFromJson` API (dev.8 only made `never` the default).
+- [x] saveAll pauses cost wall time: the plain loops pause after 12 ms (3 budgets); +3 to +15% for 100 000 rows with the worst gap at 30 to 77 ms.
+- [x] saveAll with the pauses off shows a 1.5 s gap in the isolated probe (100 000 rows, Samsung): explained, not a new step. Stage times with `PHASE=0`: prepare 1129 ms (own slicer), `_writeRows` 7827 ms, `_injectKeys` 751 ms, the rest 59 ms; the gap ends at the end of the call and is the unsliced tail of `_writeRows` plus `_injectKeys` back to back, i.e. exactly the loops the factor 0 switches off. With the default factor 3 the worst gap is 30 to 77 ms. (The 155 to 190 ms of the earlier edit-off runs could not be reproduced; they had left part of the loops sliced.)
+- [ ] Query audit leftovers (dev.8): done for the push bookkeeping (multi-row insert, set-based `sent` / `failed`) and for the repeated
+      `sqlite_version` / `__fluent_fts` reads. Done too: the fast-start check and the foreign-key probe share one schema read; the re-check inside the lock stays
+      (a cheaper form, reading only `__fluent_schema` and comparing it with the pre-lock snapshots, was planned and left out). Done: the attempt update of a state push is one UPDATE per chunk (179 records: CASE lists carry each record's version and pending-since), Samsung: 1 000 rows push 272 ms -> 177 ms (-35%), 10 000 rows 2796 ms -> 2354 ms (-16%, two runs each). Left on purpose: the `synced_version` update of `markPushed` (it needs the result per row to find rows edited or deleted during the push; one UPDATE per chunk would need a second read whose result is not provably the same). The relation writer's
+      slicing is done (dev.8); measure it on the Samsung with the freeze probe.
+- [ ] Serialization (dev.8, measured in `doc/performance.md`): `smart` isolate mapping decides by the UI cost alone (8 ms) and ignores the
+      isolate's copies and spawn: on desktop it moves S 10 000 and B 1 000+ rows to the isolate where they take 1.2 to 1.6 times longer; on a
+      slow phone the isolate wins from about 1 000 rows. A threshold per platform (or measuring the isolate run once) is open; writes have no
+      isolate path and a prototype shows none would pay. On the Samsung SM-S908B (physical phone) the isolate does not win at any size
+      (tie at 1 000 to 10 000 S rows, 7 to 30 percent slower elsewhere, and `smart` at 100 000 rows: 16 percent slower with a 4x bigger gap), so
+      the emulator's crossover must not set the default; the threshold is to be set from phone and Mac numbers.
+- [x] Wide-row `saveAll` slices (dev.8, Samsung; done: slices close by bytes too, `FluentProviderInternals.sliceBytes`, test `sliced_batch_bytes_test.dart`; 44 -> 5 gaps over 50 ms for 10 000 rows of 46 columns; what is left is the part of the hand-over that bytes do not shorten, 100 000 rows of 14 columns still have 3 to 5 gaps of 140 ms). Original note: the batch slice is counted in rows, but the hand-over to sqflite grows with the bytes of a row: `saveAll`
+      of 10 000 rows with 46 columns (JSON and list columns) has 44 gaps over 50 ms (worst 196 ms), 100 000 rows of 14 columns 4 gaps (214 ms). Slice by
+      the measured bytes (the row-size sample of the paged read) or by time as well as by rows; `doc/performance.md`, "Samsung SM-S908B".
+- [x] Android: a UI-stall benchmark of the sync engine on a big queue (`runSync` / `autoSync`, 10 000+ entries). Desktop done
+      (2026-12-17, `test/stress/sync_ui_stall_test.dart`, FFI): the longest UI stall is 40-44 ms writing 10 000 / 50 000 entries (batches of
+      500) and 9 ms sending them, the same at both sizes (it does not grow with the queue). Samsung done (2026-12-17, SM-S908B: 71 / 30 ms writing 10 000 / 50 000, 36 ms sending, exactly once;
+      `doc/device_performance_android.md`). The
       chaos stress run reported thousands of skipped frames per step (`doc/device_performance_android.md`, finding 2).
-- [ ] `sync_engine_mutation_test.dart` "a failed call that asked to wait is tried again ... when the time has come" failed once
-      under the full host suite's load (3 s `eventually`), passes alone: make it independent of wall-clock load.
 - [x] Android: read large results without one huge platform message: cursor pages (`fluent_paged_reads.dart`).
 - [ ] Measure the tuner levers on real devices (gain of auto indexes, memory restore, refresh-rate budget).
 - [x] FTS4 path (2026-12-08): the library's suite on an Android phone (`tool/device_suite.py`); full-text works on
@@ -509,7 +578,7 @@ how much of `FluentSyncJob` survives as a name (it may become `FluentRoute.state
       `devtools_extensions`). The app registers service extensions in debug / profile only (nothing in release); the tab
       shows tables + schema, engine queue / `engineStats()`, cost model (slowest queries), all current hints with
       copy-paste code, and read-only queries. No setup for users (DevTools asks once to enable it).
-- [ ] Tuner: read pool resizing at run time (today: decided at start from the cores).
+- [x] Tuner: read pool resizing at run time: **decided against** (2026-12-17, dev.8 D2). The pool stays fixed: default 2, `readConnections` up to 4 at start. Measured on desktop and Samsung: 1 → 2 readers ×2.7–5, 2 → 4 only +1–3% in read-heavy loads; a resize would add races in the engine for a few MB. Numbers and the race list: `doc/read_pool_sizing.md`.
 - [ ] Tuner, not done on purpose: settings that only apply to a new database file (`auto_vacuum`, page size) or are
       stored for the next start — risky; revisit with device data. Battery / thermal hook (`FluentDb.reportDeviceState`).
 - [ ] Migration check script for Mac and Windows: run by hand or in CI, it checks the migrations when a project moves to a

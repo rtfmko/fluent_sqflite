@@ -58,6 +58,7 @@ mixin FluentSqlSanitizer {
       final int bytes = _utf8Length(stored);
       if (bytes > largeValueBytes) _reportLarge(bytes, tableName, key);
     }
+    if (nulCutsText && stored.contains('\u0000')) _reportNul(tableName, key);
     if (_hasLoneSurrogate(stored)) {
       throw _unsupported(key, stored, 'the text contains a lone UTF-16 surrogate, which UTF-8 storage would silently replace with U+FFFD${tableName == null ? '' : ' (table "$tableName")'}',
         'Remove or replace the broken character before saving or store the value as a Uint8List / with a FluentConverter that encodes it.',
@@ -72,9 +73,39 @@ mixin FluentSqlSanitizer {
     );
   }
 
-  /// The stored size (bytes) above which a saved value is reported ([FluentIssueKind.largeValue]): Android reads rows
-  /// through a 2 MB `CursorWindow`, and a row with a value this big comes close to it.
+  /// The stored size (bytes) above which a saved value, or a whole saved row, is reported
+  /// ([FluentIssueKind.largeValue]): Android reads rows through a 2 MB `CursorWindow`, and a row this big comes close
+  /// to it (the library then reads it back in chunks, which costs more).
   static const int largeValueBytes = 1024 * 1024;
+
+  /// Reports once per table that the values of one saved [row] together come close to the Android window
+  /// ([largeValueBytes]), when no single value was reported already. Cheap: only text and bytes are measured, and
+  /// only text over 256 characters is counted in UTF-8 bytes.
+  static void checkRow(Map<String, Object?> row, String? tableName) {
+    // First pass, O(columns): a text takes between 1 and 3 bytes per UTF-16 unit (a surrogate pair: 2 units, 4 bytes),
+    // so when even the upper bound stays under the limit no byte count is needed (the usual row).
+    int upper = 0;
+    for (final Object? v in row.values) {
+      upper += switch (v) {
+        final Uint8List b => b.length,
+        final String s => s.length * 3,
+        _ => 0,
+      };
+    }
+    if (upper <= largeValueBytes) return;
+    int total = 0;
+    int largest = 0;
+    for (final Object? v in row.values) {
+      final int size = switch (v) {
+        final Uint8List b => b.length,
+        final String s => s.length > 256 ? (s.length > largeValueBytes ? s.length : _utf8Length(s)) : s.length, // short text: its length is close enough
+        _ => 0,
+      };
+      total += size;
+      if (size > largest) largest = size;
+    }
+    if (total > largeValueBytes && largest <= largeValueBytes) _reportLarge(total, tableName, '*', row: true);
+  }
 
   /// The UTF-8 size of [text] without encoding it (only called for long text).
   static int _utf8Length(String text) {
@@ -97,15 +128,17 @@ mixin FluentSqlSanitizer {
   }
 
   /// Reports once per column that a value of [bytes] was saved: readable here, maybe not on Android.
-  static void _reportLarge(int bytes, String? tableName, String key) {
+  static void _reportLarge(int bytes, String? tableName, String key, {bool row = false}) {
+    final String size = (bytes / (1024 * 1024)).toStringAsFixed(1);
     FluentLog.issue(
       FluentIssueKind.largeValue,
-      'A value of "$key"${tableName == null ? '' : ' in "$tableName"'} is ${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB: '
-      'Android reads rows through a 2 MB CursorWindow, so a row this big is saved but may not be readable on Android.',
+      '${row ? 'A row' : 'A value of "$key"'}${tableName == null ? '' : ' in "$tableName"'} is $size MB: '
+      'Android reads rows through a 2 MB CursorWindow, so a row this big is read back in chunks there (slower, one extra read per chunk).',
       table: tableName,
       subject: key,
       tag: 'FluentSqlSanitizer',
-      hint: 'Keep large data (images, files, big JSON) in a file and store its path in the column, or split it over several rows.',
+      hint: 'Keep large data (images, files, big JSON) in a file and store its path in the column, or split it over several rows. '
+          'Reads through find / findById / findMaps still work; a raw query, a search or an aggregate over such a row can fail with rowTooBig.',
     );
   }
 
@@ -121,6 +154,25 @@ mixin FluentSqlSanitizer {
       return true;
     }
     return false;
+  }
+
+  /// Whether the platform's sqflite cuts a text at an embedded NUL when it is written (iOS: `'a\u0000b'` is stored as
+  /// `'a'`); `null` (default): true on iOS only. Tests set it.
+  static bool? nulCuts;
+
+  /// [nulCuts] resolved: the checked default is the platform.
+  static bool get nulCutsText => nulCuts ?? Platform.isIOS;
+
+  /// Reports once per column that a saved text holds a NUL, which this platform cuts off (the rest of the text is lost).
+  static void _reportNul(String? tableName, String key) {
+    FluentLog.issue(
+      FluentIssueKind.precisionLost,
+      'A text of "$key"${tableName == null ? '' : ' in "$tableName"'} holds a NUL character (\\u0000): sqflite on iOS stores the text only up to it, the rest is lost.',
+      table: tableName,
+      subject: '$key:nul',
+      tag: 'FluentSqlSanitizer',
+      hint: 'Remove the NUL before saving (value.replaceAll("\\u0000", "")) or store the value as a Uint8List / with a FluentConverter that encodes it.',
+    );
   }
 
   /// Reports once per column that the stored form of [value] drops its [lost] part.

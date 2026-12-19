@@ -88,9 +88,9 @@ void main() {
 
   Future<void> seed() => notes.saveAll([
     Note(id: 1, title: 'alpha', rank: 3, body: 'red apple'),
-    Note(id: 2, title: 'beta', rank: null, body: 'green apple pie'),
+    Note(id: 2, title: 'beta', body: 'green apple pie'),
     Note(id: 3, title: 'gamma', rank: 1, body: 'blue sky'),
-    Note(id: 4, title: 'delta', rank: null, body: 'apple tree'),
+    Note(id: 4, title: 'delta', body: 'apple tree'),
     Note(id: 5, title: 'eps', rank: 3, body: 'grape'),
   ]);
 
@@ -226,14 +226,14 @@ void main() {
       await seed();
       FluentCursor cursor({Object? value = 1, Map<String, Object?>? key}) => FluentCursor(orderBy: 'id', descending: false, value: value, key: key ?? {'id': 1});
       await expectLater(notes.findPage(after: cursor(key: {})), argError('no value for the key column "id"'));
-      await expectLater(cells.findPage(orderBy: 'v', after: FluentCursor(orderBy: 'v', descending: false, value: 1, key: {'a': 1})), argError('no value for the key column "b"'));
-      await expectLater(cells.findPage(orderBy: 'v', after: FluentCursor(orderBy: 'v', descending: false, value: 1, key: {})), argError('key columns "a", "b"'));
+      await expectLater(cells.findPage(orderBy: 'v', after: const FluentCursor(orderBy: 'v', descending: false, value: 1, key: {'a': 1})), argError('no value for the key column "b"'));
+      await expectLater(cells.findPage(orderBy: 'v', after: const FluentCursor(orderBy: 'v', descending: false, value: 1, key: {})), argError('key columns "a", "b"'));
       await expectLater(notes.findPage(after: cursor(value: 'abc', key: {'id': 'abc'})), argError('text, but the column stores numbers'));
       await expectLater(notes.findPage(after: cursor(value: DateTime(2020), key: {'id': 1})), argError('not a stored value'));
-      await expectLater(notes.findPage(orderBy: 'rank', after: FluentCursor(orderBy: 'rank', descending: false, value: 'x', key: {'id': 1})), argError('"rank" is text'));
+      await expectLater(notes.findPage(orderBy: 'rank', after: const FluentCursor(orderBy: 'rank', descending: false, value: 'x', key: {'id': 1})), argError('"rank" is text'));
       // numeric text and bytes are stored values
       expect((await notes.findPage(after: cursor(value: '2', key: {'id': '2'}))).items.first.id, 3);
-      expect((await notes.findPage(orderBy: 'title', after: FluentCursor(orderBy: 'title', descending: false, value: 'beta', key: {'id': 2}))).items.first.id, 4);
+      expect((await notes.findPage(orderBy: 'title', after: const FluentCursor(orderBy: 'title', descending: false, value: 'beta', key: {'id': 2}))).items.first.id, 4);
     });
 
     test('paging a composite key table by another column', () async {

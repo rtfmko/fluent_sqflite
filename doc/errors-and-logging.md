@@ -47,9 +47,19 @@ try {
 }
 ```
 
-On Android a row is read through a 2 MB `CursorWindow`: a row holding a larger value is saved but cannot be read back
-there (`rowTooBig`). A save of a value over 1 MB reports the `largeValue` warning; keep images, files and big JSON in
-files and store their path.
+On Android a row is read through a 2 MB `CursorWindow`. When a whole-row read (`find*`, `findById`, `findMaps` without
+`columns`) hits it, the row is read again in chunks and comes back intact (slower). A raw query, search, aggregate or
+projection that returns the big column cannot do that and fails with `rowTooBig`. A save of a value, or of a row, over
+1 MB reports the `largeValue` warning; keep images, files and big JSON in files and store their path.
+
+Measured: on the Android 16 and 17 emulators the window is 2 MB (a row of 2 MB fails); a Samsung S22 Ultra (Android 16)
+widens it up to about 3 MB, so a row up to 3 MB reads whole there; from 4 MB the read fails with a typed `DatabaseException` (`Row too big to fit into CursorWindow`, no
+crash) and the library's chunk read answers (4 MB: 0.1–0.4 s, 24 MB: 0.5–4 s, 48 MB: 1–21 s, 128 MB blob: 35 s; text
+is slower than a blob because `SUBSTR` counts characters). For a table that holds such values on purpose, skip the failing
+first attempt: `FluentTableConfig(bigValueBytes: 1024 * 1024)` (or `FluentDbConfig` / `FluentConfig`, table over database
+over global; `FluentDb.configure(FluentConfig(bigValueBytes: …))` changes it while the app runs). A read of whole rows
+then goes by key at once and only the values over that size are cut into chunks: a few more queries per row, so keep it
+`null` (the default: whole row first, free when it fits) for tables whose rows are small.
 
 Errors always arrive through the returned `Future` / `Stream` (never thrown synchronously). The full list of codes
 with fixes is in [doc/ai/error-codes.md](ai/error-codes.md).

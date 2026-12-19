@@ -38,7 +38,7 @@ void main() {
         't',
         TableSpec(
           columns: cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('code', indexed: true)]),
-          indexes: [FluentIndex(['name'], name: 'good'), FluentIndex(['name', 'ghost'], name: 'bad'), FluentIndex(const [], name: 'empty')],
+          indexes: [const FluentIndex(['name'], name: 'good'), const FluentIndex(['name', 'ghost'], name: 'bad'), const FluentIndex([], name: 'empty')],
         ),
       );
       await db.open([p]);

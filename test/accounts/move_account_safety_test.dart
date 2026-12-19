@@ -285,6 +285,34 @@ void main() {
       expect(reads, hasLength(9));
       expect(await FluentDb.count<DayStat>(account: 'u42'), 1200);
     });
+
+    test('a call for an account that was never signed in fails typed and opens no database for it (mutation check)', () async {
+      await init();
+      await FluentDb.signIn('u42');
+      await expectLater(FluentDb.count<DayStat>(account: 'ghost'), throwsA(isA<FluentException>()));
+      final List<String> files = [for (final FileSystemEntity f in Directory(await getDatabasesPath()).listSync()) f.path.split(Platform.pathSeparator).last];
+      expect(files.where((n) => n.contains('ghost')), isEmpty, reason: '$files');
+      expect(await FluentDb.count<DayStat>(account: 'u42'), 0, reason: 'the known account is not affected');
+    });
+
+    // A table that fits one page is read for the check and for the plan; the copy reuses the plan's page (the source is
+    // blocked by then). A table of a full page or more is read page by page in all three passes.
+    for (final (int rows, int expected) in [(1, 2), (100, 2), (499, 2), (500, 6), (501, 6)]) {
+      test('a source table of $rows row(s) is read $expected times, and all its rows arrive', () async {
+        final QueryCounter counter = await QueryCounter.install();
+        addTearDown(counter.uninstall);
+        await init();
+        await FluentDb.signIn('u42');
+        await FluentDb.signIn('guest');
+        await FluentDb.saveAll<DayStat>([for (int d = 0; d < rows; d++) DayStat(userId: 1, day: 'd${d.toString().padLeft(4, '0')}')]);
+        counter.statements.clear();
+        final FluentMoveReport r = await FluentDb.moveAccount(from: 'guest', to: 'u42');
+        final List<String> reads = [for (final String s in counter.statements) if (s.contains('SELECT * FROM "day_stats"')) s];
+        expect(reads, hasLength(expected), reason: '$reads');
+        expect(r.moved, rows);
+        expect(await FluentDb.count<DayStat>(account: 'u42'), rows);
+      });
+    }
   });
 
   group('unfinished moves', () {

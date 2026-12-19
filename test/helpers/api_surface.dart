@@ -7,11 +7,26 @@ import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
 
 /// The library at [path] (export namespace included, so `show` / `hide` are applied).
-Future<LibraryElement> loadLibrary(String path) async {
+Future<LibraryElement> loadLibrary(String path) {
   final String file = File(path).absolute.uri.normalizePath().toFilePath();
+  // The repository's own entry files share one analysis context and are resolved once per process: building the context
+  // (the package and the SDK) was most of the 80 s of the API snapshot tests. Files outside lib/ (the tests of the
+  // snapshot make their own in a temp folder) get a context of their own.
+  if (!path.replaceAll('\\', '/').startsWith('lib/')) return _resolve(_context([file]), file);
+  _libContext ??= _context([for (final File f in Directory('lib').listSync().whereType<File>()) if (f.path.endsWith('.dart')) f.absolute.uri.normalizePath().toFilePath()]);
+  return _cached.putIfAbsent(file, () => _resolve(_libContext!, file));
+}
+
+AnalysisContextCollection? _libContext;
+final Map<String, Future<LibraryElement>> _cached = {};
+
+AnalysisContextCollection _context(List<String> included) {
   // `flutter test` runs under flutter_tester, so the analyzer cannot find the SDK by itself.
   final String? flutter = Platform.environment['FLUTTER_ROOT'];
-  final AnalysisContextCollection contexts = AnalysisContextCollection(includedPaths: [file], sdkPath: flutter == null ? null : '$flutter${Platform.pathSeparator}bin${Platform.pathSeparator}cache${Platform.pathSeparator}dart-sdk');
+  return AnalysisContextCollection(includedPaths: included, sdkPath: flutter == null ? null : '$flutter${Platform.pathSeparator}bin${Platform.pathSeparator}cache${Platform.pathSeparator}dart-sdk');
+}
+
+Future<LibraryElement> _resolve(AnalysisContextCollection contexts, String file) async {
   final SomeResolvedLibraryResult result = await contexts.contextFor(file).currentSession.getResolvedLibrary(file);
   return (result as ResolvedLibraryResult).element;
 }

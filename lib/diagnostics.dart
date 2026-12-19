@@ -10,4 +10,4 @@ export 'src/internal.dart'
     show
         FluentDiagnostics, FluentLogLevel, FluentLogRecord, FluentIssue, FluentTuning, FluentQueryCost,
         FluentQueryStats, FluentEngineStats, FluentIssueKind, FluentIssueImpact, FluentIssueType, FluentChangeEvent,
-        FluentChangeKind;
+        FluentChangeKind, FluentStatementCounter;

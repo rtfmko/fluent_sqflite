@@ -125,6 +125,44 @@ await db.settle();
 expect(sizes, [0, 1]);
 ```
 
+## Counting statements
+
+`FluentStatementCounter.install()` (from `fluent_sqflite_test`, also `package:fluent_sqflite/diagnostics.dart`) counts the
+SQL statements the library sends, so a test can guard a call against N+1 reads. Install it before `db.open`; it sees the
+main connection and the read pool, not connections your own code opens. `count`, `reads`, `writes` and the text of every
+statement (`statements`) are kept; `reset()` starts again, `uninstall()` stops.
+
+```dart
+final FluentStatementCounter sql = FluentStatementCounter.install();
+await db.open([todos]);
+sql.reset();
+await todos.findById(1);
+expect(sql.count, 1);
+sql.uninstall();
+```
+
+Measure from the second call when the first may pay one-time costs (a size probe, the name check's column read).
+
+## Is every test needed? (audit tools)
+
+The library's own suite has about 4 000 tests. Two audit tools keep it honest:
+
+* `tool/mutation_check.py`: applies one small change to the library code (a flipped condition, a removed `await`, a boundary off by one)
+  in a mirror of the checkout, runs the whole suite there and lists the tests that fail. A mutant no test kills is a missing test (or an
+  equivalent change); a test that kills nothing in its area and is no regression or guarantee test is a candidate to merge. The working
+  tree is never touched. About 2 minutes per mutant. In dev.8: 30 compiling mutants over crud, engine, schema, sync, accounts and
+  relations; 18 were killed (by 1 to 155 tests), 12 survived (7 got a test, 5 are equivalent; the last two needed a test seam: `FluentSyncEngine.afterWatchRead` and `FluentDbInternals.countedThroughFile`, both unset in production).
+* `tool/mirror_test.sh`: a synced copy of the checkout with its own build folder, so test runs do not fight over `sqlite3.dll`.
+
+* Line coverage per test file (`flutter test --coverage` run once per file, lines of `lib/` compared across files; dev.8): of 280
+  files, 158 have no line that no other file covers, 38 of them also kill no mutant and are not a mutation, fuzz, guarantee, regression,
+  fix or probe test. Lines are a weak measure here (every file covers about 3 000 lines through the library start), so the list is a
+  place to look, not a reason to delete.
+
+Rule of thumb for removing a test: keep regression tests of fixed bugs, guarantee tests (G1..G31), fuzz harnesses and tests of the public
+API; a test is a candidate for merging only when it is a plain duplicate, its mutants are killed by another test in the same file, and
+nothing names it.
+
 ## Issues
 
 `db.issues` holds every issue the library raised since `open` (hints when diagnostics collect them, automatic changes,
@@ -134,3 +172,7 @@ measuring, no hints, no tuning).
 
 The package resets logging after every test: call `setupLogging` in `setUp` or in the test, not in `setUpAll`.
 Library logs are off in tests; `setUpFluentTests(logging: true)` or the `FLUENT_LOG` environment variable turns them on.
+
+### Clean up after every run
+
+After any test, probe or mutation run, clean up everything the run created: mirror copies, temp dirs, build outputs, test databases, worktrees, logs, and on devices/emulators/simulators the installed test apps, pushed files and app data. Do this on every system (Windows, Mac, Android, iOS), also when a run fails. Options: `FLUENT_MIRROR_CLEAN=1 bash tool/mirror_test.sh <name> ...` removes the copy when the run ends (default: it stays as a cache; `tool/fuzz_parallel.sh` sets it to 1 for its slices, logs stay); `python tool/mutation_check.py run <module>` removes `.mirrors/mut` at the end (results in `.mirrors/mutation_results` stay; `clean` removes it by hand); `python tool/device_suite.py --uninstall android <serial> | simulator <udid> | ios <udid>` removes the example app and its data after a device run. A mirror under `.mirrors/` is a cache that can be regenerated: it may stay between runs of one session, but not after the session (mirrors held more than 200 GB once).

@@ -28,3 +28,7 @@ part '../utils/fluent_clock.dart';
 part '../utils/fluent_constants.dart';
 part '../utils/fluent_sql_sanitizer.dart';
 part '../utils/fluent_type_codecs.dart';
+part '../core/fluent_engine/fluent_engine_scheduling.dart';
+part '../core/fluent_engine/fluent_engine_merging.dart';
+part '../core/fluent_engine/fluent_engine_execution.dart';
+part '../core/fluent_engine/fluent_engine_maintenance.dart';

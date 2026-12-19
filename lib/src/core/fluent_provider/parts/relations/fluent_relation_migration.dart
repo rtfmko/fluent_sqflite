@@ -31,8 +31,8 @@ String _storageOf(FluentRelationLink link) => link.isThrough
 ///   referenced several times (both sides of a one-to-one pair describe one move, made once). Link tables no
 ///   relation uses any more are reported (`unusedLinkTable`, kept with their data).
 ///
-/// Every move is reported (`relationDataMoved`) and recorded in [changes]. Only single-column keys are moved;
-/// composite keys are reported. Any other change of storage leaves the data where it was and is reported
+/// Every move is reported (`relationDataMoved`) and recorded in [changes]; composite keys move column by column (the
+/// columns pair up by position). A child shared by several owners is never moved. Any other change of storage leaves the data where it was and is reported
 /// (`relationChanged`).
 Future<void> fluentMigrateRelations(
   Transaction txn,
@@ -174,86 +174,102 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
     );
   }
 
-  /// A reference of this table (`<this>.<column>` → target key) became an owned child (`<target>.<fk>` → this key):
-  /// the number of keys copied, `null` when nothing could be moved.
+  /// A reference of this table (`<this>.<columns>` → target key) became an owned child (`<target>.<fk>` → this key):
+  /// the number of keys copied, `null` when nothing could be moved. The columns pair up by position (composite keys).
   Future<int?> _referenceToOwned(Transaction txn, FluentRelationLink link, {required List<String> references}) async {
-    if (!_movable(link, references)) return null;
-    final String? source = await _sourceColumn(txn, tableName, references.single);
-    if (source == null) {
-      _notMoved(link, 'the old column "$tableName.${references.single}" is gone');
-      return null;
+    if (!_movable(link, references, targetKey: link.target.keyColumnNames.length)) return null;
+    final List<String> from = [];
+    for (final String column in references) {
+      final String? source = await _sourceColumn(txn, tableName, column);
+      if (source == null) {
+        _notMoved(link, 'the old column "$tableName.$column" is gone');
+        return null;
+      }
+      from.add(source);
     }
     final String me = tableName.quotedIdentifier;
-    final String from = source.quotedIdentifier;
-    final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $me WHERE $from IS NOT NULL GROUP BY $from HAVING COUNT(*) > 1)')) ?? 0;
+    final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $me WHERE ${_notNull(from)} GROUP BY ${_list(from)} HAVING COUNT(*) > 1)')) ?? 0;
     if (shared > 0) {
       _notMoved(link, '$shared ${link.target.modelType} row(s) are referenced by several $modelType rows, but a child has one owner');
       return null;
     }
     final String child = link.target.tableName.quotedIdentifier;
-    final String childKey = link.target.keyColumnNames.single.quotedIdentifier;
-    final String reference = link.foreignKeys.single.quotedIdentifier;
+    final List<String> childKey = link.target.keyColumnNames.toList();
+    final List<String> fk = link.foreignKeys;
+    final List<String> myKey = keyColumnNames.toList();
+    final String match = _eq('o', from, child, childKey);
     await txn.execute(
-      'UPDATE $child SET $reference = (SELECT o.${keyColumnNames.single.quotedIdentifier} FROM $me o WHERE o.$from = $child.$childKey) '
-      'WHERE $reference IS NULL AND $childKey IN (SELECT $from FROM $me WHERE $from IS NOT NULL)',
+      'UPDATE $child SET ${[for (int i = 0; i < fk.length; i++) '${fk[i].quotedIdentifier} = (SELECT o.${myKey[i].quotedIdentifier} FROM $me o WHERE $match)'].join(', ')} '
+      'WHERE ${_allNull(fk)} AND EXISTS (SELECT 1 FROM $me o WHERE $match AND ${_notNull(from, 'o')})',
     );
     final int moved = Sqflite.firstIntValue(await txn.rawQuery('SELECT changes()')) ?? 0;
     FluentLog.issue(
       FluentIssueKind.relationDataMoved,
-      '"$tableName.${link.name}" is stored in "${link.target.tableName}.${link.foreignKeys.single}" now; $moved key(s) were copied from '
-          '"$tableName.$source".',
+      '"$tableName.${link.name}" is stored in "${link.target.tableName}.${fk.join(', ')}" now; $moved key(s) were copied from '
+          '"$tableName.${from.join(', ')}".',
       table: tableName,
       database: dbName,
       subject: link.name,
       tag: '$tableName:relations',
       hint: 'Nothing was lost. If $modelType should keep the key, declare the relation as one.',
-      code: "FluentRelation.one<$modelType, ${link.target.modelType}>('${link.name}', (m) => m.${link.name}, foreignKey: '${references.single}'),",
+      code: "FluentRelation.one<$modelType, ${link.target.modelType}>('${link.name}', (m) => m.${link.name}, foreignKey: '${references.join(',')}'),",
     );
     return moved;
   }
 
-  /// An owned child (`<child>.<column>` → this key) became a reference of this table (`<this>.<fk>` → child key):
+  /// An owned child (`<child>.<columns>` → this key) became a reference of this table (`<this>.<fk>` → child key):
   /// the number of keys copied, `null` when nothing could be moved.
   Future<int?> _ownedToReference(Transaction txn, FluentRelationLink link, {required String childTable, required List<String> references}) async {
-    if (!_movable(link, references)) return null;
-    final String? source = childTable == link.target.tableName ? await _sourceColumn(txn, childTable, references.single) : null;
-    if (source == null) {
-      _notMoved(link, childTable == link.target.tableName ? 'the old column "$childTable.${references.single}" is gone' : 'it was stored in "$childTable"');
+    if (!_movable(link, references, targetKey: keyColumnNames.length)) return null;
+    if (childTable != link.target.tableName) {
+      _notMoved(link, 'it was stored in "$childTable"');
       return null;
     }
+    final List<String> from = [];
+    for (final String column in references) {
+      final String? source = await _sourceColumn(txn, childTable, column);
+      if (source == null) {
+        _notMoved(link, 'the old column "$childTable.$column" is gone');
+        return null;
+      }
+      from.add(source);
+    }
     final String child = childTable.quotedIdentifier;
-    final String from = source.quotedIdentifier;
-    final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $child WHERE $from IS NOT NULL GROUP BY $from HAVING COUNT(*) > 1)')) ?? 0;
+    final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $child WHERE ${_notNull(from)} GROUP BY ${_list(from)} HAVING COUNT(*) > 1)')) ?? 0;
     if (shared > 0) {
       _notMoved(link, '$shared $modelType row(s) own several ${link.target.modelType} rows, but a reference holds one');
       return null;
     }
     final String me = tableName.quotedIdentifier;
-    final String key = keyColumnNames.single.quotedIdentifier;
-    final String reference = link.foreignKeys.single.quotedIdentifier;
+    final List<String> key = keyColumnNames.toList();
+    final List<String> childKey = link.target.keyColumnNames.toList();
+    final List<String> fk = link.foreignKeys;
+    final String match = _eq('c', from, me, key);
     await txn.execute(
-      'UPDATE $me SET $reference = (SELECT c.${link.target.keyColumnNames.single.quotedIdentifier} FROM $child c WHERE c.$from = $me.$key) '
-      'WHERE $reference IS NULL AND $key IN (SELECT $from FROM $child WHERE $from IS NOT NULL)',
+      'UPDATE $me SET ${[for (int i = 0; i < fk.length; i++) '${fk[i].quotedIdentifier} = (SELECT c.${childKey[i].quotedIdentifier} FROM $child c WHERE $match)'].join(', ')} '
+      'WHERE ${_allNull(fk)} AND EXISTS (SELECT 1 FROM $child c WHERE $match AND ${_notNull(from, 'c')})',
     );
     final int moved = Sqflite.firstIntValue(await txn.rawQuery('SELECT changes()')) ?? 0;
     FluentLog.issue(
       FluentIssueKind.relationDataMoved,
-      '"$tableName.${link.name}" is stored in "$tableName.${link.foreignKeys.single}" now; $moved key(s) were copied from "$childTable.$source".',
+      '"$tableName.${link.name}" is stored in "$tableName.${fk.join(', ')}" now; $moved key(s) were copied from "$childTable.${from.join(', ')}".',
       table: tableName,
       database: dbName,
       subject: link.name,
       tag: '$tableName:relations',
       hint: 'Nothing was lost. If ${link.target.modelType} should keep the key, declare the relation as oneOwned.',
-      code: "FluentRelation.oneOwned<$modelType, ${link.target.modelType}>('${link.name}', (m) => m.${link.name}, foreignKey: '${references.single}'),",
+      code: "FluentRelation.oneOwned<$modelType, ${link.target.modelType}>('${link.name}', (m) => m.${link.name}, foreignKey: '${references.join(',')}'),",
     );
     return moved;
   }
 
-  bool _movable(FluentRelationLink link, List<String> columns) {
-    if (columns.length == 1 && keyColumnNames.length == 1 && link.target.keyColumnNames.length == 1) return true;
+  /// Whether [columns] (the old storage) match the keys they point to: one column per key column. [targetKey] is the
+  /// number of key columns of the table the columns point to. Reported (`relationChanged`) when they do not.
+  bool _movable(FluentRelationLink link, List<String> columns, {required int targetKey}) {
+    if (columns.length == targetKey) return true;
     FluentLog.issue(
       FluentIssueKind.relationChanged,
-      '"$tableName.${link.name}" changed how it is stored, but its keys have several columns; the existing data was not moved.',
+      '"$tableName.${link.name}" changed how it is stored, but the old storage has ${columns.length} column(s) for a key of $targetKey; the existing data was not moved.',
       table: tableName,
       database: dbName,
       subject: link.name,
@@ -269,23 +285,25 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
       _notMoved(link, 'it was stored in "$childTable"');
       return null;
     }
-    if (!_movable(link, references)) return null;
-    final String reference = references.single;
-    if (!(await _columnsOnDisk(txn, childTable)).contains(reference)) {
-      _notMoved(link, 'the old column "$childTable.$reference" is gone');
-      return null;
+    if (!_movable(link, references, targetKey: keyColumnNames.length)) return null;
+    final Set<String> onDisk = await _columnsOnDisk(txn, childTable);
+    for (final String reference in references) {
+      if (!onDisk.contains(reference)) {
+        _notMoved(link, 'the old column "$childTable.$reference" is gone');
+        return null;
+      }
     }
     await _executeLogged(txn, _linkTableSql(link, link.linkTable!));
     final String child = childTable.quotedIdentifier;
-    final String key = link.target.keyColumnNames.single.quotedIdentifier;
+    final List<String> key = link.target.keyColumnNames.toList();
     await txn.execute(
-      'INSERT OR IGNORE INTO ${link.linkTable!.quotedIdentifier} (${link.linkOwnerColumns.single.quotedIdentifier}, ${link.linkTargetColumns.single.quotedIdentifier}) '
-      'SELECT ${reference.quotedIdentifier}, $key FROM $child WHERE ${reference.quotedIdentifier} IS NOT NULL',
+      'INSERT OR IGNORE INTO ${link.linkTable!.quotedIdentifier} (${_list([...link.linkOwnerColumns, ...link.linkTargetColumns])}) '
+      'SELECT ${_list([...references, ...key])} FROM $child WHERE ${_notNull(references)}',
     );
     final int moved = Sqflite.firstIntValue(await txn.rawQuery('SELECT changes()')) ?? 0;
     FluentLog.issue(
       FluentIssueKind.relationDataMoved,
-      '"$tableName.${link.name}" is many-to-many now; $moved link(s) were copied from "$childTable.$reference" into "${link.linkTable}".',
+      '"$tableName.${link.name}" is many-to-many now; $moved link(s) were copied from "$childTable.${references.join(', ')}" into "${link.linkTable}".',
       table: tableName,
       database: dbName,
       subject: link.name,
@@ -298,15 +316,16 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
 
   /// The number of links copied, `null` when nothing could be moved.
   Future<int?> _linksToOwned(Transaction txn, FluentRelationLink link, {required String linkTable, required List<String> ownerColumns, required List<String> targetColumns}) async {
-    if (!_movable(link, [...ownerColumns, ...targetColumns.skip(1)])) return null;
+    if (ownerColumns.length != keyColumnNames.length || targetColumns.length != link.target.keyColumnNames.length) {
+      _movable(link, [...ownerColumns, ...targetColumns], targetKey: keyColumnNames.length + link.target.keyColumnNames.length - 1); // reports the mismatch
+      return null;
+    }
     if (!await _tableExists(txn, linkTable)) {
       _notMoved(link, 'the old link table "$linkTable" is gone');
       return null;
     }
     final String links = linkTable.quotedIdentifier;
-    final String ownerColumn = ownerColumns.single.quotedIdentifier;
-    final String targetColumn = targetColumns.single.quotedIdentifier;
-    final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $links GROUP BY $targetColumn HAVING COUNT(*) > 1)')) ?? 0;
+    final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $links GROUP BY ${_list(targetColumns)} HAVING COUNT(*) > 1)')) ?? 0;
     if (shared > 0) {
       FluentLog.issue(
         FluentIssueKind.relationChanged,
@@ -322,15 +341,15 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
       return null;
     }
     final String child = link.target.tableName.quotedIdentifier;
-    final String key = link.target.keyColumnNames.single.quotedIdentifier;
-    final String reference = link.foreignKeys.single.quotedIdentifier;
+    final List<String> key = link.target.keyColumnNames.toList();
+    final List<String> fk = link.foreignKeys;
+    final String match = _eq('l', targetColumns, child, key);
     // A child may already hold a reference that disagrees with the link table. Moving it would silently move the child
     // between owners, so the existing reference is kept (the fill below only touches NULL references) and the
     // conflicts are reported; the link table keeps the other owner, as nothing is deleted.
     final int conflicts = Sqflite.firstIntValue(
           await txn.rawQuery(
-            'SELECT COUNT(*) FROM $child WHERE $reference IS NOT NULL AND $key IN (SELECT $targetColumn FROM $links) '
-            'AND $reference <> (SELECT l.$ownerColumn FROM $links l WHERE l.$targetColumn = $child.$key)',
+            'SELECT COUNT(*) FROM $child WHERE ${_notNull(fk, child)} AND EXISTS (SELECT 1 FROM $links l WHERE $match AND NOT (${_eq('l', ownerColumns, child, fk)}))',
           ),
         ) ??
         0;
@@ -338,23 +357,23 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
       FluentLog.issue(
         FluentIssueKind.relationChanged,
         '"$tableName.${link.name}" is a list owned by $modelType now, but $conflicts ${link.target.modelType} row(s) already point to another owner in '
-            '"${link.target.tableName}.${link.foreignKeys.single}" than "$linkTable" says; their reference was kept.',
+            '"${link.target.tableName}.${fk.join(', ')}" than "$linkTable" says; their reference was kept.',
         table: tableName,
         database: dbName,
         subject: link.name,
         tag: '$tableName:relations',
-        hint: 'Check these rows: "$linkTable" is kept with the other owner. Set "${link.target.tableName}.${link.foreignKeys.single}" yourself in a migration step to choose.',
+        hint: 'Check these rows: "$linkTable" is kept with the other owner. Set "${link.target.tableName}.${fk.join(', ')}" yourself in a migration step to choose.',
       );
     }
     await txn.execute(
-      'UPDATE $child SET $reference = (SELECT l.$ownerColumn FROM $links l WHERE l.$targetColumn = $child.$key) '
-      'WHERE $reference IS NULL AND $key IN (SELECT $targetColumn FROM $links)',
+      'UPDATE $child SET ${[for (int i = 0; i < fk.length; i++) '${fk[i].quotedIdentifier} = (SELECT l.${ownerColumns[i].quotedIdentifier} FROM $links l WHERE $match)'].join(', ')} '
+      'WHERE ${_allNull(fk, child)} AND EXISTS (SELECT 1 FROM $links l WHERE $match)',
     );
     final int moved = Sqflite.firstIntValue(await txn.rawQuery('SELECT changes()')) ?? 0;
     FluentLog.issue(
       FluentIssueKind.relationDataMoved,
       '"$tableName.${link.name}" is a list owned by $modelType now; $moved link(s) were copied from "$linkTable" into '
-          '"${link.target.tableName}.${link.foreignKeys.single}".',
+          '"${link.target.tableName}.${fk.join(', ')}".',
       table: tableName,
       database: dbName,
       subject: link.name,
@@ -365,3 +384,15 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
     return moved;
   }
 }
+
+/// `"a", "b"` of [columns].
+String _list(List<String> columns) => columns.map((c) => c.quotedIdentifier).join(', ');
+
+/// Every column of [columns] is set (a reference with a NULL part points nowhere).
+String _notNull(List<String> columns, [String? alias]) => columns.map((c) => '${alias == null ? '' : '$alias.'}${c.quotedIdentifier} IS NOT NULL').join(' AND ');
+
+/// Every column of [columns] is NULL: a reference nobody set yet (the only one a move may fill).
+String _allNull(List<String> columns, [String? alias]) => columns.map((c) => '${alias == null ? '' : '$alias.'}${c.quotedIdentifier} IS NULL').join(' AND ');
+
+/// `a.x = b.y AND …` of the columns paired by position.
+String _eq(String a, List<String> aColumns, String b, List<String> bColumns) => [for (int i = 0; i < aColumns.length; i++) '$a.${aColumns[i].quotedIdentifier} = $b.${bColumns[i].quotedIdentifier}'].join(' AND ');

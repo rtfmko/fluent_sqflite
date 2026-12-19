@@ -27,7 +27,7 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflit
   `oldName`: the first gets the data, the second stays empty (`schemaFallback`). `oldName` onto a name a live column holds:
   the old holder is archived ("replaced by ...") and the rename runs; a swap exchanges the values once. A step that leaves a model column missing
   fails the start (`schemaConflict`), nothing changes.
-- A new `NOT NULL` field needs a `defaultValue`, or a step that fills it; until every row has a value it stays nullable.
+- A new `NOT NULL` field needs a `defaultValue`, a `backfill` (the value old rows get; the table is rebuilt with NOT NULL), or a step that fills it; until every row has a value it stays nullable.
 - Data changes go into one-time steps with a unique `version` or `id`. Never edit or reorder a step that may have
   run on a device: add a new step.
 - A new `CHECK` / `UNIQUE` that existing rows violate does not fail: those rows move to
@@ -57,6 +57,9 @@ List<FluentDbColumn> get missingColumns => [FluentDbColumn(name: 'display_name',
 
 // A new required field with a default
 FluentDbColumn.text('status', isNotNull: true, defaultValue: 'draft'),
+
+// A new required field only old rows get a value for (later inserts must give one)
+FluentDbColumn.text('source', isNotNull: true, backfill: 'import'),
 
 // One-time data steps
 @override

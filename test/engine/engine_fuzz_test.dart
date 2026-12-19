@@ -384,7 +384,6 @@ void main() {
       await runSequence(
         seed: seed,
         steps: 6,
-        stepTimeout: const Duration(seconds: 30),
         next: (f, step) {
           ops = burst(f);
           return FuzzOp('burst $step: $ops', () async {

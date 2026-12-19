@@ -266,7 +266,7 @@ void main() {
       addTearDown(() => databaseFactoryOrNull = platform);
     }
     final int orders = 1700 * stressScale().clamp(1, 10);
-    final int more = 1000;
+    const int more = 1000;
     final List<String> expected = [];
     final Map<int, String> current = {};
     final FluentTestDb clock = FluentTestDb(name: dbName, persistent: true);

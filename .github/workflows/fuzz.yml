@@ -1,0 +1,29 @@
+# Scheduled fuzz run: the `*_fuzz_test.dart` files and `chaos_test.dart` with 500 seeds each (FLUENT_FUZZ=500), once a week
+# and on demand. The normal CI (ci.yml) runs the default, small number of seeds. A failing seed is printed with the test name:
+# replay it with FLUENT_SEED=<seed> (test/helpers/fuzz.dart).
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: "3.47.9"
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # A hung test must not hold the runner: hard limit on the whole run.
+      - run: >
+          FLUENT_FUZZ=500 timeout 4800 flutter test
+          $(find test -name '*_fuzz_test.dart' | sort) test/regressions/chaos_test.dart

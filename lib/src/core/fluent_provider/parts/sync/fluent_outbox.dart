@@ -54,6 +54,11 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   @internal
   static final Map<String, String> accountsByDb = {};
 
+  /// The account databases whose routes the sync engine has read (`accountRoutes`), also those that got none: only for
+  /// them the capture names of a provider tell which event routes the account has (a move drops entries of the others).
+  @internal
+  static final Set<String> routedDbs = {};
+
   /// The app's user id of this provider's database, `null` when it is no account database. The database of an earlier
   /// sign-in that still drains ([FluentAccountIds.drainKey]) gives its user's id: the app's callbacks pick credentials
   /// by it.

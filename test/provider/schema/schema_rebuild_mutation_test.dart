@@ -19,7 +19,7 @@ void main() {
   int counter = 0;
   setUp(() {
     db = FluentTestDb(name: 'srm_${counter++}', persistent: true);
-    db.clock.set(DateTime.utc(2026, 1, 1));
+    db.clock.set(DateTime.utc(2026));
   });
   tearDown(() async {
     FluentLog.reset();

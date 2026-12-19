@@ -1,4 +1,82 @@
-## 2.0.0-dev.7 (in work)
+## 2.0.0-dev.8 (in work)
+
+* Tests: more merged files, no test changed (`fluent_identifier` into `sql_building`, `row_flags_other_connection` into `row_flags`, `page_seek` into
+  `pagination`, `errors_logging` into `diagnostics`; `schema_round3` is `schema_rebuild_checks`, `mapping_round3` is `mapping_policy_precision`). Not merged:
+  `auto_relations` into `relations_test` (both define models of the same names; the expected texts follow the type names). Two test seams
+  (`FluentSyncEngine.afterWatchRead`, `FluentDbInternals.countedThroughFile`) pin the last two surviving mutants.
+* Tests: the device-suite files get `@Timeout` 5 minutes (a file's own annotation is not seen through the wrapper: `sync_crash_test` ran into 30 s on a phone);
+  the `account_pool` busy-account test waits for conditions, not a fixed time; `sync_isolates_fuzz_test` is left out of the device suite and one `sync_engine_audit_test` test is skipped on devices
+  only, with the reason (`KNOWN_BUGS.md`). Version numbers of the four packages follow the changelog (2.0.0-dev.8).
+* Added: a text with an embedded NUL saved on iOS is reported (`precisionLost`, subject `<column>:nul`; sqflite there stores the text only up to the
+  NUL); `FluentSqlSanitizer.nulCuts` overrides the platform in tests. The value is saved unchanged.
+* Tests: the API snapshot tests share one analysis context (81 to 13 s), the G20 lock tests use a 250 ms busy timeout (43 to 17 s). A
+  mutation check of the suite (`tool/mutation_check.py`, see `doc/testing.md`) found two missing tests, now written: key chunks at their
+  boundaries (`key_chunks_test.dart`) and one route losing its connection must not stop the others (`sync_engine_mutation_test.dart`).
+* Changed: `FluentConfig.isolateMapping` defaults to `never`, and `smart` no longer picks a background isolate (it is the same as `never`;
+  no `isolate` hint any more unless `always` is set without an `isolateFromJson`). Samsung and emulator measurements: the isolate never
+  beat the sliced UI isolate (its copies cost more than the mapping and are not sliced). `always` stays, documented as not recommended.
+  Row in `doc/ai/migrations.md`.
+* Changed: the start of an unchanged database no longer writes: the row-flag probes run before the maintenance, and `clearExpired` runs only
+  for tables whose probe found a row with an expiry; the maintenance transaction is not opened when nothing needs it (a reopen of five
+  tables was 17 writes, now 0; the hygiene of other tables is unchanged).
+  The expiry and trash flags of all tables are read with one query (`SELECT EXISTS(...) AS p0, ...`, up to 50 probes each) instead of one per
+  probe: a reopen of five tables is 9 statements instead of 14; a failing combined query falls back to the single probes.
+* Tests: `engine_audit2`, `engine_audit_fixes` and `engine_dev34_audit_fixes` are groups of `engine_fixes_test.dart`, `mapping_audit_fixes` a group of
+  `mapping_edges_test.dart` (same tests, fewer files).
+* Sync: the attempts of a state push are recorded with one UPDATE per chunk of records instead of one per record (same result per record, tested
+  for every chunk size); on a Samsung a push of 1 000 rows is about 35% faster, of 10 000 rows about 16%.
+* Fix: a long `saveAll` gave the event loop no turn in three places: the match-key loop, the handling of the existing-keys lookup, and
+  the hand-back of keys to the models (`_injectKeys`, now async). These loops pause after 3 frame budgets (12 ms), not 4: one pause costs about
+  1 ms (measured: 0.3 to 1 s of pauses in a 100 000-row save), but fewer pauses keep the total time near that of an unpaused save. Samsung,
+  100 000 rows, separate runs of the same probe with the pauses off / on: S 5.7 s, worst gap 1 500 ms to 5.9 s, 30 ms; M 8.0 s, 1 650 ms to 8.7 to 9.2 s, 64 to 77 ms.
+* New: `FluentDbColumn.backfill` (also on the `text` / `integer` / `real` / `boolean` factories): the value old rows get when a
+  column is `NOT NULL` without a default; the schema sync rebuilds the table with `NOT NULL` and fills them instead of
+  keeping the column nullable (`columnKeptNullable`).
+* Fix: the trash purge that follows a start (`init` and a database opened at run time) skips a soft-delete table whose start probe found no trashed
+  rows; it was a BEGIN, a DELETE that found nothing and a COMMIT at every start. The timer and `purgeTrash()` still purge everything (another executor may
+  have trashed rows).
+* Fix: `moveAccount` read a source table that fits one page (under 500 rows) three times (check, plan, copy); the copy now reuses the page of the plan,
+  read inside the move transaction (the source is blocked by then). Bigger tables are read page by page in all three passes as before.
+* Fix: the slices of a long `saveAll` batch also close by the bytes of their arguments (256 KB), not only by the time spent building them: handing
+  wide rows to sqflite is the long block, not building the operations (Samsung: 10 000 rows of 46 columns went from 44 gaps over 50 ms and a
+  196 ms worst gap to 5 and 91 ms, and from 6.3 to 5.1 s; narrow rows are unchanged). A slice that takes over three budgets to send halves the limit.
+* Fix: a composite-key lookup nested its parentheses per key and failed with "parser stack overflow" on Android's SQLite at a few hundred keys (upsert key lookup, relation writer, account move); it is one flat clause.
+* New: `FluentStatementCounter` (`diagnostics.dart`, also exported by `fluent_sqflite_test`): counts the SQL statements of the
+  library's connections (N+1 guards) with public sqflite types only; the benchmark no longer imports `sqflite_common/src`.
+* Fix: a start that needed a schema sync read `sqlite_master`, `__fluent_schema` and `__fluent_fts` for the fast-start check and again for
+  the foreign-key probe; one read (`readFluentSchemaState`) now serves both (the re-check under the lock stays a read of its own: it guards
+  against another executor that synced while this one waited).
+* Fix: the relation writer prepared the rows of all owners of a save in one block (86 ms for 5 500 rows on a phone); it now gives the
+  event loop a turn after every `frameBudget`, from `sliceAfterRows` owners (like the plain save and the mapping of a read).
+* Fix: the state-route push wrote its outbox bookkeeping one statement per row and kind (insert, attempt, `sent`): the missing records are now
+  one multi-row `INSERT OR IGNORE` per chunk and `sent` / `failed` one `UPDATE ... IN (...)` per chunk (a push of 1 000 rows: 4 020 statements,
+  now about 2 020; order, idempotency, retries and at-least-once unchanged).
+* Fix: the first open read `sqlite_version()` twice and created and read `__fluent_fts` once per table; both once now (115 statements for five
+  tables at the first open, 106).
+* Fix: saving many owners with owned lists (`many` relation) was quadratic: the stale-children check copied the set of rows the save
+  inserted for every owner (8 000 articles with 3 comments: 2.6 s, now 0.37 s; 32 000: 1.5 s).
+* Fix: an upsert of 32 or more keyed rows (`saveAll` with keys, a sync pull) looks the existing keys up first and sends an `UPDATE` only
+  for those: a new row cost an `UPDATE` that touched nothing, then its `INSERT` (a pull of 1 000 new rows: 2 012 statements, now 1 014).
+* Fix: a long `saveAll` (and a sync pull) blocked the UI isolate while it prepared and sent its rows (840 ms for 100 000 rows on a
+  phone); both now run in slices of `frameBudget` like the mapping of a read (`sliceAfterRows`).
+* Fix: the sync engine waited an idle back-off for a retry that fell due while it planned the next wake-up (up to 5 s late).
+* Fix: a write of a `FluentSyncable` table sent two `CREATE TABLE IF NOT EXISTS` statements (tombstone and sync-state tables) inside every
+  write transaction; they are looked for once per database now (a save is BEGIN, the row, the tombstone count, COMMIT).
+  Statement counts of the hot paths are pinned in `test/utils/statements_per_call_test.dart`.
+* New: `bigValueBytes` (`FluentConfig`, `FluentDbConfig`, `FluentTableConfig`; table over database over global): the size from
+  which text / blob values are read in chunks at once, without the failing whole-row attempt (Android `rowTooBig`).
+  Default `null`: unchanged. `FluentDb.configure` changes it while the app runs. The write-time size check
+  (`largeValue`) is now O(columns) for rows that cannot reach 1 MB.
+* New: `pageKeysHeld` warning (a paged `watchRemote` with `mirror` / `replace` holds over 50 000 keys).
+* A relation that changes its storage moves its data for composite keys too; `moveAccount` drops event entries of routes
+  the target account lacks; `accountStatus` of a closed account is cached by its file.
+* Android: a whole-row read that hits the 2 MB `CursorWindow` (`rowTooBig`) re-reads the row in chunks; `largeValue` also
+  warns when the values of one row add up to over 1 MB.
+* Android: a `rawSql` migration step with `SELECT` / `VALUES` runs through `rawQuery`.
+* A read connection that answers "no such table" for a table the main connection knows: the read is repeated there.
+* `purgeArchivedColumns` inside a transaction runs after the commit instead of being skipped.
+
+## 2.0.0-dev.7 (pre-release for testing)
 
 * **Breaking:** the public API is split. `fluent_sqflite.dart` keeps models, providers, `FluentDb`, reads / writes,
   relations and exceptions; the rest is in `accounts.dart`, `sync.dart`, `schema.dart` and `diagnostics.dart`.

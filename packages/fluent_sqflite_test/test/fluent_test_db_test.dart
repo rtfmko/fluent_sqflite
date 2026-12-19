@@ -107,6 +107,7 @@ void main() {
     final FluentTestDb db = FluentTestDb(failOnWarnings: true);
     await db.open([NoteProvider()]);
     await FluentDb.syncWithServer<Note>(); // not a FluentSyncable provider: a warning
+    await db.settle(); // issues are delivered by a stream, not by the time the call returns
     expect(db.warnings, isNotEmpty);
     await expectLater(db.close(), throwsA(isA<TestFailure>().having((f) => f.message, 'message', contains('warning'))));
 

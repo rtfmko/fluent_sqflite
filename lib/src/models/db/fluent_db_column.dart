@@ -2,6 +2,8 @@
 // Use of this source code is governed by an Apache-2.0 license that can be
 // found in the LICENSE file.
 
+import 'dart:typed_data' show Uint8List;
+
 import '../../core/fluent_sqflite_internal.dart';
 import '../../exceptions/exceptions.dart';
 import '../../utils/utils.dart';
@@ -116,6 +118,15 @@ class FluentDbColumn {
   /// [FluentSqlExpression.currentTimestamp].
   final Object? defaultValue;
 
+  /// The value old rows get when this column is `NOT NULL` without a [defaultValue] and the table already has rows
+  /// (a new column, or a nullable one that becomes `NOT NULL` while rows hold NULL). The table is rebuilt with `NOT NULL`
+  /// and the old rows are filled with it; without it the column stays nullable and `columnKeptNullable` says so.
+  ///
+  /// A plain Dart value of the column's type (`'new'` for TEXT, `0` for INTEGER, `false` for a boolean), written as it
+  /// is stored (through a converter, the stored value). Ignored when the column is nullable or has a [defaultValue];
+  /// nothing happens to rows that already hold a value. Only the table's existing rows use it, never a later insert.
+  final Object? backfill;
+
   /// An optional `CHECK` constraint as raw SQL (e.g., "age > 0").
   final String? checkConstraint;
 
@@ -155,6 +166,7 @@ class FluentDbColumn {
     this.isNotNull = false,
     this.isUnique = false,
     this.defaultValue,
+    this.backfill,
     this.checkConstraint,
     this.indexed = false,
     this.autoCorrectAllowed = true,
@@ -162,6 +174,7 @@ class FluentDbColumn {
     this.converter,
     this.valueKind,
   }) {
+    _checkBackfill();
     if (isAutoIncrement && type != FluentDbDataType.integer) {
       FluentLog.issue(
         FluentIssueKind.schemaFallback,
@@ -203,6 +216,7 @@ class FluentDbColumn {
     bool? isNotNull,
     bool? isUnique,
     Object? defaultValue = _keep,
+    Object? backfill = _keep,
     Object? checkConstraint = _keep,
     bool? indexed,
     bool? autoCorrectAllowed,
@@ -221,12 +235,35 @@ class FluentDbColumn {
       isNotNull: isNotNull ?? this.isNotNull,
       isUnique: isUnique ?? this.isUnique,
       defaultValue: pick(defaultValue, this.defaultValue),
+      backfill: pick(backfill, this.backfill),
       checkConstraint: pick(checkConstraint, this.checkConstraint),
       indexed: indexed ?? this.indexed,
       autoCorrectAllowed: autoCorrectAllowed ?? this.autoCorrectAllowed,
       collation: pick(collation, this.collation),
       converter: pick(converter, this.converter),
       valueKind: pick(valueKind, this.valueKind),
+    );
+  }
+
+  /// Refuses a [backfill] the column's type cannot store (it would fill old rows with a value the model cannot read).
+  void _checkBackfill() {
+    final Object? v = backfill;
+    if (v == null || v is FluentSqlExpression) return;
+    final bool fits = switch (type) {
+      FluentDbDataType.integer => v is int || v is bool || v is DateTime || v is Enum,
+      FluentDbDataType.real => v is num,
+      FluentDbDataType.text => v is String || v is Enum,
+      FluentDbDataType.blob => v is Uint8List,
+      _ => true,
+    };
+    if (fits && !(v is double && v.isNaN)) return;
+    throw FluentLog.raise(
+      FluentSchemaException(
+        'The backfill of column "$name" is a ${v.runtimeType}, which a ${type.name} column cannot store.',
+        columnName: name,
+        hint: 'Pass the value as it is stored: a String for TEXT, an int (or bool) for INTEGER, a number for REAL, a Uint8List for BLOB; never NaN.',
+      ),
+      tag: 'FluentDbColumn',
     );
   }
 
@@ -238,24 +275,25 @@ class FluentDbColumn {
       FluentDbColumn(name: name ?? 'id', type: FluentDbDataType.integer, isPrimaryKey: true, isAutoIncrement: isAutoIncrement);
 
   /// A TEXT column.
-  static FluentDbColumn text(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, String? defaultValue, FluentCollation? collation}) =>
-      FluentDbColumn(name: name, type: FluentDbDataType.text, isNotNull: isNotNull, isUnique: isUnique, indexed: indexed, defaultValue: defaultValue, collation: collation);
+  static FluentDbColumn text(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, String? defaultValue, String? backfill, FluentCollation? collation}) =>
+      FluentDbColumn(name: name, type: FluentDbDataType.text, isNotNull: isNotNull, isUnique: isUnique, indexed: indexed, defaultValue: defaultValue, backfill: backfill, collation: collation);
 
   /// An INTEGER column.
-  static FluentDbColumn integer(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, int? defaultValue}) =>
-      FluentDbColumn(name: name, type: FluentDbDataType.integer, isNotNull: isNotNull, isUnique: isUnique, indexed: indexed, defaultValue: defaultValue);
+  static FluentDbColumn integer(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, int? defaultValue, int? backfill}) =>
+      FluentDbColumn(name: name, type: FluentDbDataType.integer, isNotNull: isNotNull, isUnique: isUnique, indexed: indexed, defaultValue: defaultValue, backfill: backfill);
 
   /// A REAL (floating-point) column.
-  static FluentDbColumn real(String name, {bool isNotNull = false, bool indexed = false, double? defaultValue}) =>
-      FluentDbColumn(name: name, type: FluentDbDataType.real, isNotNull: isNotNull, indexed: indexed, defaultValue: defaultValue);
+  static FluentDbColumn real(String name, {bool isNotNull = false, bool indexed = false, double? defaultValue, double? backfill}) =>
+      FluentDbColumn(name: name, type: FluentDbDataType.real, isNotNull: isNotNull, indexed: indexed, defaultValue: defaultValue, backfill: backfill);
 
   /// Creates a boolean column (stored as INTEGER `0`/`1`, guarded by a `CHECK` constraint).
-  static FluentDbColumn boolean(String name, {bool isNotNull = false, bool indexed = false, bool? defaultValue}) => FluentDbColumn(
+  static FluentDbColumn boolean(String name, {bool isNotNull = false, bool indexed = false, bool? defaultValue, bool? backfill}) => FluentDbColumn(
     name: name,
     type: FluentDbDataType.integer,
     isNotNull: isNotNull,
     indexed: indexed,
     defaultValue: defaultValue,
+    backfill: backfill,
     checkConstraint: '${name.quotedIdentifier} IN (0, 1)',
     valueKind: FluentValueKind.boolean,
   );
@@ -394,6 +432,7 @@ class FluentDbColumn {
 
     if (oldName != null) parts.add('oldName: "$oldName"');
     if (defaultValue != null) parts.add('defaultValue: $defaultValue');
+    if (backfill != null) parts.add('backfill: $backfill');
     if (checkConstraint != null) parts.add('check: "$checkConstraint"');
     if (collation != null) parts.add('collate: ${collation!.name}');
     if (converter != null) parts.add('converter: ${converter.runtimeType}');

@@ -58,6 +58,8 @@ Full rerun on 2.0.0-dev.5.1 (2026-12-08, same phone, after the stress run; provi
 | tuner | 47 | 0 | |
 | utils | 162 | 0 | |
 
+Rerun on dev.8 (2026-12-17, same phone): all areas pass except 4 tests of provider/sync that fail like in the runs above (two SQLite libraries in one process: the lock test and the worker start race; crash loops over the 30 s limit: 2). Found by this run and fixed: a flat composite-key clause ("parser stack overflow", 5), the statement-counter test (2), the app left paused between files (6).
+
 Stress tests on the phone and the performance against the desktop: `doc/device_performance_android.md`.
 
 ### Real findings

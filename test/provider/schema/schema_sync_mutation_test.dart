@@ -30,7 +30,7 @@ void main() {
   int counter = 0;
   setUp(() {
     db = FluentTestDb(name: 'ssm_${counter++}', persistent: true);
-    db.clock.set(DateTime.utc(2026, 1, 1));
+    db.clock.set(DateTime.utc(2026));
   });
   tearDown(() async {
     FluentLog.reset();
@@ -126,7 +126,7 @@ void main() {
     // An outside table has "src" declared as [srcType]; the library archives it, then a step restores it into "dst".
     Future<Object?> restore(String srcType, FluentDbColumn Function() dst) async {
       db = FluentTestDb(name: 'aff_${counter++}', persistent: true);
-      db.clock.set(DateTime.utc(2026, 1, 1));
+      db.clock.set(DateTime.utc(2026));
       await db.open([DynamicProvider('other', cols(() => []))]);
       await FluentTestDb.closeCurrent();
       final Database raw = await openDatabase('${await getDatabasesPath()}/${db.name}.db');
@@ -446,13 +446,13 @@ void main() {
     List<FluentDbColumn> base() => [FluentDbColumn.primary(), FluentDbColumn.text('name'), FluentDbColumn.text('code')];
 
     test('a changed index definition is recreated, a removed one dropped, an unchanged one untouched; the app index of the same name is left alone', () async {
-      final v1 = DynamicProvider.spec('t', TableSpec(columns: base, indexes: [FluentIndex(['name'], name: 'by_name'), FluentIndex(['code'], name: 'by_code')]));
+      final v1 = DynamicProvider.spec('t', TableSpec(columns: base, indexes: [const FluentIndex(['name'], name: 'by_name'), const FluentIndex(['code'], name: 'by_code')]));
       await db.open([v1]);
       await v1.db.execute('CREATE INDEX app_mine ON t (name, code)');
       for (final String n in ['a', 'a']) {
         await v1.db.insert('t', {'name': n, 'code': n});
       }
-      final v2 = DynamicProvider.spec('t', TableSpec(columns: base, indexes: [FluentIndex(['name', 'code'], name: 'by_name', unique: false), FluentIndex(['name'], name: 'app_mine')]));
+      final v2 = DynamicProvider.spec('t', TableSpec(columns: base, indexes: [const FluentIndex(['name', 'code'], name: 'by_name'), const FluentIndex(['name'], name: 'app_mine')]));
       await db.restart([v2]);
       final Database raw = v2.db;
       final List<String> indexNames = await sqlNames(raw, 'index');
@@ -474,7 +474,7 @@ void main() {
       final v1 = DynamicProvider('t', base);
       await db.open([v1]);
       await v1.db.execute('CREATE INDEX by_name ON t (name)');
-      final v2 = DynamicProvider.spec('t', TableSpec(columns: base, indexes: [FluentIndex(['name'], name: 'by_name')]));
+      final v2 = DynamicProvider.spec('t', TableSpec(columns: base, indexes: [const FluentIndex(['name'], name: 'by_name')]));
       await db.restart([v2]);
       expect(db.issues.where((i) => i.kind == FluentIssueKind.indexSkipped), isEmpty);
       // It is the model's now: removing it from the model drops it.

@@ -28,6 +28,8 @@ CHUNK=$(( (TOTAL + SHARDS - 1) / SHARDS ))
 CHUNK=$(( (CHUNK + 4) / 5 * 5 ))
 LOGS="${FLUENT_MIRRORS:-$ROOT/.mirrors}"
 mkdir -p "$LOGS"
+# The slices' copies are removed when each slice ends (logs stay); FLUENT_MIRROR_CLEAN=0 keeps them.
+export FLUENT_MIRROR_CLEAN="${FLUENT_MIRROR_CLEAN:-1}"
 export FLUENT_TIME_LIMIT="${FLUENT_TIME_LIMIT:-86400}"
 
 echo "fuzz: sequences $FROM .. $(( FROM + CHUNK * SHARDS - 1 )) in $SHARDS slices of $CHUNK; ${#FILES[@]} file(s); logs in $LOGS/fuzz_<i>.log"

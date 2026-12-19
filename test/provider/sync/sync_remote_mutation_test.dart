@@ -256,7 +256,7 @@ void main() {
       expect(await rows(), {1: 'srv1'});
       await items.save(Item(id: 7, name: 'x'));
       await pushItems();
-      await items.watchRemote(fetch: () async => FluentRemoteResponse([Item(id: null, name: 'no key')]), store: FluentRemoteStore.mirror, keepWatching: false, source: FluentRemoteSource.remoteOnly).last;
+      await items.watchRemote(fetch: () async => FluentRemoteResponse([Item(name: 'no key')]), store: FluentRemoteStore.mirror, keepWatching: false, source: FluentRemoteSource.remoteOnly).last;
       expect((await rows()).keys, containsAll([1, 7]), reason: 'nothing is deleted when a fetched row has no key');
     });
   });

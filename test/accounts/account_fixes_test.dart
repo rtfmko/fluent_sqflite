@@ -524,6 +524,21 @@ void main() {
       await FluentDb.removeAccount('a');
       expect(await FluentAccountRegistry.instance.pendingRemovals(), ['a']);
     });
+
+    test('the secrets of a deleted account that failed to go are removed before the same id signs in again', () async {
+      Future<void> broken(String id) async => throw StateError('locked');
+      FluentLifecycleHooks.accountDeleted.add(broken);
+      await init();
+      await FluentDb.signIn('a');
+      await FluentDb.removeAccount('a');
+      expect(await FluentAccountRegistry.instance.pendingRemovals(), ['a']);
+      FluentLifecycleHooks.accountDeleted.remove(broken);
+      FluentLifecycleHooks.accountDeleted.add(hook);
+      addTearDown(() => FluentLifecycleHooks.accountDeleted.remove(hook));
+      await FluentDb.signIn('a');
+      expect(removedSecrets, ['a'], reason: 'the earlier account of this id must not leave its secrets to the new one');
+      expect(await FluentAccountRegistry.instance.pendingRemovals(), isEmpty);
+    });
   });
 
   group('library tasks and memory', () {

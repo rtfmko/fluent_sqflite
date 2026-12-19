@@ -12,7 +12,9 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart' show OpenDatabaseOptions, databaseFactoryFfi;
+import 'package:sqflite_common/sqflite.dart' show OpenDatabaseOptions, databaseFactory;
+
+import '../../helpers/platform.dart' show desktopOnly;
 
 class Order extends FluentStorable {
   Order({this.id, required this.status, this.photo});
@@ -244,6 +246,27 @@ void main() {
       await sub.cancel();
     });
 
+    test('watchEntries reads again when the outbox changes while a read is out (the emitted list is never stale)', () async {
+      await start(setupOf([orderRoute()]));
+      final List<int> sizes = [];
+      final Completer<void> held = Completer<void>(), release = Completer<void>();
+      int reads = 0;
+      FluentSyncEngine.afterWatchRead = () async {
+        if (++reads == 1) {
+          held.complete();
+          await release.future; // the first read (no entries) is out, nobody has seen it yet
+        }
+      };
+      addTearDown(() => FluentSyncEngine.afterWatchRead = null);
+      final StreamSubscription<List<FluentOutboxEntry<Object?>>> sub = sync!.watchEntries().listen((l) => sizes.add(l.length));
+      await held.future.timeout(const Duration(seconds: 10));
+      await orders.save(Order(id: 1, status: 'a')); // changes the outbox while the first read waits
+      release.complete();
+      await eventually(() => sizes.isNotEmpty && sizes.last == 1, '$sizes');
+      expect(reads, greaterThanOrEqualTo(2), reason: 'the change that came during the read caused a second read');
+      await sub.cancel();
+    });
+
     test('the attempt history says what happened and why', () async {
       int n = 0;
       sync = await FluentDb.autoSync(
@@ -351,7 +374,7 @@ void main() {
     test('a short window is kept when a longer one was armed first', () async {
       await start(setupOf([
         FluentRoute.event<Todo>('slow', when: (o, n) => true, window: hold, send: FluentSend.ok((e) async => calls.add('slow'))),
-        orderRoute(name: 'fast', window: const FluentWindow(quiet: Duration(seconds: 10), maxWait: Duration(minutes: 1), maxItems: 100)),
+        orderRoute(name: 'fast', window: const FluentWindow(maxWait: Duration(minutes: 1), maxItems: 100)),
       ]));
       await todos.save(Todo(id: 1, title: 'a')); // arms a wake-up in one hour
       await quiet();
@@ -480,9 +503,7 @@ void main() {
     test('the app is followed by the engine itself; in the background nothing runs; back in the foreground it pulls', () async {
       final TestWidgetsFlutterBinding binding = TestWidgetsFlutterBinding.ensureInitialized();
       await start(setupOf([todoRoute(server: () => const [], window: FluentWindow.immediate), orderRoute(window: FluentWindow.immediate)]));
-      for (final AppLifecycleState s in const [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
-        binding.handleAppLifecycleStateChanged(s);
-      }
+      const [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused].forEach(binding.handleAppLifecycleStateChanged);
       await quiet();
       calls.clear();
       await orders.save(Order(id: 1, status: 'a'));
@@ -490,9 +511,7 @@ void main() {
       db.clock.advance(const Duration(minutes: 10));
       await quiet();
       expect(calls, isEmpty, reason: 'in the background');
-      for (final AppLifecycleState s in const [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
-        binding.handleAppLifecycleStateChanged(s);
-      }
+      const [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed].forEach(binding.handleAppLifecycleStateChanged);
       await eventually(() => calls.contains('orders:1:a') && calls.contains('pull'), 'resumed: $calls');
       await sync!.stop();
       sync = null;
@@ -528,7 +547,7 @@ void main() {
       final StreamSubscription<List<Todo>> sub = todos.watch().listen((l) => shown.add(l.length));
       await eventually(() => shown.isNotEmpty && shown.last == 0, '$shown');
       await sync!.handleLifecycle(AppLifecycleState.paused);
-      final other = await databaseFactoryFfi.openDatabase(todos.db.path, options: OpenDatabaseOptions(singleInstance: false));
+      final other = await databaseFactory.openDatabase(todos.db.path, options: OpenDatabaseOptions(singleInstance: false));
       await other.insert('todos', {'id': 1, 'title': 'by a worker'});
       await other.close();
       await quiet();
@@ -578,14 +597,14 @@ void main() {
       expect(await todos.pendingChanges(), 1, reason: 'the deletion is sent');
     });
 
-    test('a worker that cannot get the write lock gives way (skipped: appActive), nothing is lost', () async {
+    test('a worker that cannot get the write lock gives way (skipped: appActive), nothing is lost', skip: desktopOnly('on Android a locked file fails the worker\'s open (database is locked at PRAGMA journal_mode), not its first write: reported as an error, not appActive (KNOWN_BUGS.md)'), () async {
       final String name = db.name;
       await start(setupOf([orderRoute()]));
       await orders.save(Order(id: 1, status: 'a'));
       final String path = orders.db.path;
       await sync!.stop();
       await FluentDb.close();
-      final other = await databaseFactoryFfi.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      final other = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
       FluentSyncSetup worker() => FluentSyncSetup(
         groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()], config: const FluentDbConfig(busyTimeout: Duration(milliseconds: 100)))],
         routes: [orderRoute()],

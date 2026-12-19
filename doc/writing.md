@@ -115,7 +115,7 @@ A `FluentDb.transaction` inside another one runs in a savepoint: if it throws, o
 are rolled back, and the error reaches the outer body, which may catch it and go on. Keys generated inside a transaction
 or savepoint that rolls back are taken back from the models. A transaction on database A opened inside a transaction on
 database B: writes to B still join B's transaction. `FluentDb.clear` inside a transaction runs in it (a rollback
-keeps the rows, the `clear` event comes after the commit); `purgeArchivedColumns` inside one is skipped, call it after.
+keeps the rows, the `clear` event comes after the commit); `purgeArchivedColumns` inside one runs after the commit.
 
 Two saves of the same model instance in a row are never merged into one write (a double tap stores one row).
 

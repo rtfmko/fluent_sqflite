@@ -67,7 +67,7 @@ void main() {
         ),
       ),
     ];
-    db.clock.set(DateTime.utc(2026, 1, 1));
+    db.clock.set(DateTime.utc(2026));
     await db.open(providers);
     await db.close(keepFile: true);
     expectGolden('schema/ddl_models.sql', await ddl());
@@ -77,7 +77,7 @@ void main() {
   /// Opens version 1 of two tables, then plans [v2] (the file is not changed by planning).
   Future<String> plan(List<FluentProvider> Function() v2, {FluentColumnRemoval removal = FluentColumnRemoval.archive}) async {
     await db.close();
-    db.clock.set(DateTime.utc(2026, 1, 1));
+    db.clock.set(DateTime.utc(2026));
     final DynamicProvider t = DynamicProvider('t', cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('nick'), FluentDbColumn.text('age'), FluentDbColumn.text('code')]));
     await db.open([t, DynamicProvider('u', cols(() => [FluentDbColumn.text('x')]))]);
     await t.db.insert('t', {'name': 'Ann', 'nick': 'annie', 'age': '12', 'code': 'c'});

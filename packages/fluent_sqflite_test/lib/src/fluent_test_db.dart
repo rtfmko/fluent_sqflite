@@ -58,7 +58,8 @@ class FluentTestDb {
 
   /// Every issue the library raised since [open] for this database or for no database (global settings): hints
   /// (when diagnostics collect them), automatic changes, warnings and errors. Issues of other databases are left out.
-  /// "Once per run" issues are reported again for every test database.
+  /// "Once per run" issues are reported again for every test database. They arrive as a stream delivers them: call
+  /// [settle] before reading them right after a call.
   List<FluentIssue> get issues => List.unmodifiable(_issues);
 
   /// The warning and error issues among [issues].

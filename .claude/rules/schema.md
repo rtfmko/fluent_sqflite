@@ -7,7 +7,7 @@ paths:
 
 # Schema sync
 
-- Schema: `parts/schema/fluent_schema_sync.dart` (`syncTable`) compares the model with the snapshot in
+- Schema: `parts/schema/fluent_schema_sync.dart` (`syncTable`; apply / rebuild / model in `fluent_schema_{apply,rebuild,model}.dart`) compares the model with the snapshot in
   `__fluent_schema` and applies only the difference; history goes to `__fluent_schema_history`. FluentDb runs it
   per group in one transaction with foreign keys off (`_runSchemaTransaction`). Never drop user data implicitly:
   removed columns are archived unless the group / a `dropColumns` step says otherwise; rows a rebuilt table rejects

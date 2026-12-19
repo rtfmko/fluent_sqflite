@@ -109,9 +109,7 @@ class Server {
       pushKeys[change] = key;
       todos[t.id!] = t.title;
     }
-    for (final Object k in b.deletedKeys) {
-      todos.remove(k);
-    }
+    b.deletedKeys.forEach(todos.remove);
     return const FluentPushResult.accepted();
   }
 

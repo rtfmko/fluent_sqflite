@@ -87,6 +87,27 @@ void main() {
     expect([for (final FluentIssue i in large()) i.subject], ['body']);
   });
 
+  test('checkRow (the whole row): the cheap upper bound never hides a row that is over 1 MB, nor reports one that is under', () async {
+    const int mb = 1024 * 1024;
+    int n = 0;
+    Future<List<String?>> rowIssues(Map<String, Object?> row) async {
+      final String table = 'check_row_${n++}';
+      FluentSqlSanitizer.checkRow(row, table);
+      await db.settle();
+      return [for (final FluentIssue i in db.issues) if (i.kind == FluentIssueKind.largeValue && i.table == table) i.subject];
+    }
+
+    expect(await rowIssues({}), isEmpty, reason: 'an empty row');
+    expect(await rowIssues({'a': 1, 'b': null, 'c': 2.5}), isEmpty, reason: 'numbers and NULL are not measured');
+    expect(await rowIssues({'a': 'é' * 300000, 'b': Uint8List(100)}), isEmpty, reason: 'upper bound 1.7 MB, real size 0.6 MB: quiet');
+    expect(await rowIssues({'a': 'x' * (mb ~/ 2), 'b': Uint8List(mb ~/ 2)}), isEmpty, reason: 'exactly 1 MB is the limit, not over it');
+    expect(await rowIssues({'a': 'x' * (mb ~/ 2), 'b': Uint8List(mb ~/ 2 + 1)}), ['*'], reason: 'one byte over, in two values');
+    expect(await rowIssues({'a': 'é' * 300000, 'b': Uint8List(mb ~/ 2)}), ['*'], reason: 'two-byte text counted in bytes: 1.1 MB');
+    expect(await rowIssues({for (int i = 0; i < 40; i++) 'c$i': 'y' * 30000}), ['*'], reason: 'many mid-size values (1.2 MB) add up');
+    expect(await rowIssues({for (int i = 0; i < 40; i++) 'c$i': 'y' * 20000}), isEmpty, reason: 'many mid-size values (0.8 MB) stay quiet');
+    expect(await rowIssues({'a': 'z' * (mb + 5)}), isEmpty, reason: 'one value over the limit is reported by the column check, not here');
+  });
+
   group('Android CursorWindow', () {
     late FaultyDatabaseFactory faults;
 
@@ -104,10 +125,10 @@ void main() {
       faults.uninstall();
     });
 
-    test('a read Android cannot fit fails typed with a hint about the 2 MB row limit', () async {
+    test('a read Android cannot fit and that cannot be repeated by key fails typed with a hint about the 2 MB row limit', () async {
       await docs.save(Doc(body: 'a'));
       faults.failWhere((c) => c.isRead && c.matches('"docs"'), times: 1, message: FaultyDatabaseFactory.androidRowTooBig);
-      final FluentException e = await docs.findAll().then<FluentException>((_) => fail('the read must fail'), onError: (Object e) => e as FluentException);
+      final FluentException e = await docs.rawQuery('SELECT * FROM "docs"').then<FluentException>((_) => fail('the read must fail'), onError: (Object e) => e as FluentException);
       expect(e, isA<FluentQueryException>());
       expect(e.code, FluentErrorCode.rowTooBig);
       expect(e.message, contains('2 MB'));

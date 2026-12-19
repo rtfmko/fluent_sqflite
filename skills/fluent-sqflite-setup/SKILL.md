@@ -33,7 +33,7 @@ logging, diagnostics and tuner settings in `diagnostics.dart`.
 - Wrong settings never crash the app: the library falls back to a safe value and reports a `configFallback` warning.
 
 - Never call `FluentDb.close` / `restart` / `deleteDatabases` inside a transaction or provider callback (ignored,
-  `ignoredCall`). `ExecutionPolicy get policy` on a provider sets the default of its calls. `batchKeys`
+  `ignoredCall`). `ExecutionPolicy get policy` on a provider sets the default of its calls. `bigValueBytes` (a table with big values on Android: read them in chunks at once), `batchKeys`
   (`FluentBatchKeys.fromRows` default / `fromModels`) chooses where merged lookups read their keys.
 
 ## Opening databases
@@ -74,7 +74,7 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `diagnostics` | `FluentDiagnostics.recommend` | what is measured, suggested, tuned (below) |
 | `defaultPolicy` | `ExecutionPolicy()` | policy of calls that set none |
 | `readConnections` | `null` (2, or by cores with tuning) | read-only connections per database (WAL only) |
-| `isolateMapping` | `FluentIsolateMapping.smart` | `smart` / `always` / `never`: map big lists in a background isolate (`isolateFromJson`) |
+| `isolateMapping` | `FluentIsolateMapping.never` | `never` (UI isolate, sliced) / `always` (background isolate with `isolateFromJson`, not recommended) / `smart` (same as `never`) |
 | `sliceAfterRows`, `frameBudget` | 300, 4 ms | lists mapped on the UI isolate yield to frames |
 | `transactionWatchdog` | 2 s | a transaction idle this long (no database call: it waits for something outside it) gets the reads waiting for it (with a warning) |
 | `committedReadTimeout` | 30 s | sync reads wait this long for a transaction, then fail with `databaseBusy` (transient) |

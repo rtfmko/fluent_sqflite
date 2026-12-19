@@ -109,6 +109,7 @@ enum FluentIssueKind
   FluentIssueKind get missingIndex
   FluentIssueKind get moveUnfinished
   FluentIssueKind get noGroups
+  FluentIssueKind get pageKeysHeld
   FluentIssueKind get polling
   FluentIssueKind get possibleRename
   FluentIssueKind get precisionLost
@@ -205,6 +206,16 @@ class FluentQueryCost
 class FluentQueryStats
   FluentQueryStats(List<FluentQueryCost> queries)
   List<FluentQueryCost> get queries
+class FluentStatementCounter
+  FluentStatementCounter install()
+  List<String> get statements
+  int get count
+  int get reads
+  int get writes
+  set reads(int value)
+  set writes(int value)
+  void reset()
+  void uninstall()
 class FluentTuning
   FluentTuning copyWith({bool? indexes, int? maxIndexes, bool? readConnections, bool? memory, bool? background, bool? checkpoints, bool? frameBudget})
   FluentTuning get full

@@ -9,6 +9,7 @@
 #   limit:    10 minutes (hung tests are killed, never waited for), plus 2 minutes per FLUENT_STRESS step;
 #             FLUENT_TIME_LIMIT=<seconds> for long fuzz runs
 #   coverage: pass --coverage; the result is <copy>/coverage/lcov.info
+#   clean:    FLUENT_MIRROR_CLEAN=1 removes the copy when the run ends (also on failure); default: the copy stays as a cache
 #   stress:   test/stress writes its report to <checkout>/.mirrors/stress_<name>_<date-time>.md (FLUENT_STRESS_REPORT)
 set -u
 NAME="${1:?usage: mirror_test.sh <name> [flutter test args...]}"; shift
@@ -21,6 +22,18 @@ if command -v robocopy > /dev/null 2>&1; then
 else
   rsync -a --delete --exclude build --exclude .dart_tool --exclude .git --exclude .idea --exclude .mirrors --exclude coverage "$ROOT/" "$COPY/"
 fi
+# Removes the whole copy; long paths on Windows need robocopy from an empty folder (rm -rf and rmdir fail there).
+clean_copy() {
+  cd "$ROOT" || return
+  if command -v robocopy > /dev/null 2>&1; then
+    EMPTY="$(mktemp -d)"
+    MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$EMPTY")" "$(cygpath -w "$COPY")" /MIR /NFL /NDL /NJH /NJS /NP > /dev/null 2>&1
+    rmdir "$EMPTY" "$COPY" 2> /dev/null
+  else
+    rm -rf "$COPY"
+  fi
+}
+[ "${FLUENT_MIRROR_CLEAN:-0}" = 1 ] && trap clean_copy EXIT
 cd "$COPY" || exit 1
 # macOS has no `timeout` unless coreutils is installed (then it may be `gtimeout`).
 TIMEOUT="$(command -v timeout || command -v gtimeout)" || { echo "mirror_test.sh: needs timeout (macOS: brew install coreutils)"; exit 2; }

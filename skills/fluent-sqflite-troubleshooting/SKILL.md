@@ -82,7 +82,7 @@ Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` o
 | `ambiguousProvider` | the model is in two databases / tables | pass `dbKey:` or call the provider itself |
 | `uniqueViolation` on server data | same unique value, other id | `saveAll(rows, conflictOn: ['email'])` |
 | a relation is always `null` | not in `fromJson`, or `lazy: true`, or provider not in the group | read `json['name']`; `loadRelations`; same `FluentGroup` |
-| list scrolls with jank | mapping big lists on the UI isolate | add `isolateFromJson` (static factory); page with `findPage` |
+| list scrolls with jank | mapping big lists on the UI isolate | page with `findPage`; an isolate (`isolateFromJson` + `isolateMapping: always`) was slower in every measurement |
 | slow filter | no index | follow the index hint, or `FluentIndex([...])` / `indexed: true` |
 | a call hangs, then a transaction warning | awaiting an outside Future inside `FluentDb.transaction` | make the call inside the transaction, or await it before |
 | `engineClosed` | a call after `FluentDb.close()` | await pending work before closing; `init` again |
@@ -106,5 +106,5 @@ debugPrint('${FluentDb.queryStats()}');                         // FluentQuerySt
 
 Settings: global `FluentConfig` (`init(config:)`, `FluentDb.configure`) → per database `FluentGroup(config: FluentDbConfig(...))`
 → per table `FluentTableConfig` on the model; the narrower one wins. Read connections: `readConnections` (default 2, or by cores with
-`FluentTuning.readConnections`; WAL only). Mapping of big lists: `FluentConfig(isolateMapping: FluentIsolateMapping.smart, sliceAfterRows: 300, frameBudget: Duration(milliseconds: 4))`.
+`FluentTuning.readConnections`; WAL only). Mapping of big lists: `FluentConfig(isolateMapping: FluentIsolateMapping.never, sliceAfterRows: 300, frameBudget: Duration(milliseconds: 4))`.
 Measure on a phone with the `fluent_sqflite_benchmark` package: `import 'package:fluent_sqflite_benchmark/fluent_sqflite_benchmark.dart'; debugPrint(await FluentBenchmark.run());`.

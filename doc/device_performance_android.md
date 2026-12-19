@@ -48,6 +48,66 @@ How to run (phone): `python tool/device_suite.py`, then in `example/`:
    sends a big queue needs its own measurement (a UI-stall benchmark of `runSync` / `autoSync` like the read
    benchmark's "longest UI stall"): `TODO.md`.
 
+   **Measured (2026-12-17, dev.8, Samsung SM-S908B, Android 16, `example/integration_test/sync_ui_stall_probe_test.dart`
+   = `test/stress/sync_ui_stall_test.dart`; 1 ms timer, longest gap between ticks):** a queue of 10 000 / 50 000 event
+   entries (batches of 500, send batches with concurrency 8), every entry reached the server exactly once.
+
+   | Step | 10 000: time / longest stall | 50 000: time / longest stall |
+   |---|---|---|
+   | write rows with their entries | 3154 ms / 71 ms | 13 626 ms / 30 ms |
+   | `stats()` on the full queue | 28 ms / 7 ms | 72 ms / 5 ms |
+   | `syncNow()` sends the queue | 2592 ms / 36 ms | 11 323 ms / 36 ms |
+   | `stats()` after | 18 ms / 4 ms | 68 ms / 3 ms |
+
+   The stall does not grow with the queue (desktop: 40-44 ms writing, 9 ms sending). 71 ms is about four frames, once,
+   at warm-up. So the engine itself does not freeze the UI; the thousands of skipped frames of the chaos run came
+   from the test's own busy loop.
+
+## UI freeze audit (2026-12-17, dev.8, Samsung SM-S908B, Android 16)
+
+`example/integration_test/ui_freeze_probe_test.dart`: a spinner animates while a scenario runs; a 1 ms timer measures the
+gaps of the event loop (worst, p95, count over 16 / 50 ms) and `FrameTiming` the frames (build + raster). Debug-free
+(`flutter test` on the device, platform sqflite). Gaps are the time the UI isolate could not run.
+
+| Scenario | Wall | Worst gap | Gaps over 50 ms | Where the time goes |
+|---|---|---|---|---|
+| init, first open, 6 tables | 468 ms | 82 ms | 1 | schema create + first sync, once per install |
+| close / reopen 20k rows | 46 / 92 ms | 10 / 14 ms | 0 | |
+| migration: add column + index, 50k rows | 160 ms | 14 ms | 0 | in SQLite, off the UI isolate |
+| migration: NOT NULL + backfill (rebuild), 50k rows | 238 ms | 7 ms | 0 | same |
+| 200 single saves | 639 ms | 9 ms | 0 | |
+| saveAll 1 000 / 10 000 rows | 120 / 738 ms | 21 / 81 ms | 0 / 1 | row preparation (`buildJson`, codecs) |
+| **saveAll 100 000 rows in one call** | 7211 ms | **840 ms** | 3 | row preparation + one 100 000-operation batch (fixed, below) |
+| updateWhere / deleteWhere over 100 000 rows | 214 / 90 ms | 22 / 9 ms | 0 | in SQLite |
+| find 1 000 / 10 000 / 100 000 rows | 45 / 281 / 1702 ms | 12 / 19 / 19 ms | 0 | sliced mapping on the UI isolate |
+| find 100 000 rows through `isolateFromJson` | 1877 ms | 94 ms | 1 | handing 100 000 models back from the isolate |
+| 500 findById, count over 100 000 | 646 / 30 ms | 24 / 6 ms | 0 | |
+| find 200 rows of 200 KB (40 MB) / save 20 of them | 538 / 239 ms | 26 / 52 ms | 0 / 1 | save: checks and encoding of 4 MB of text |
+| watch: two watches (10 000 / 200 rows), 30 writes; one saveAll of 2 000 watched rows | 2917 / 324 ms | 26 / 25 ms | 0 | re-emits, mapped in slices |
+| relations: save 500 trees (5 500 rows) | 533 ms | 86 ms | 1 | row preparation of the relation writer |
+| relations: findAll 5 000 articles + 50 000 comments | 921 ms | 68 ms | 2 | mapping of the children |
+| sync pull apply 10 000 rows / push 10 000 rows | 958 / 2443 ms | 96 / 24 ms | 2 / 0 | pull: row preparation |
+| accounts: init, switchTo x20, memory pressure, moveAccount 2 000 rows, signOut | 134 / 96 / 40 / 479 / 120 ms | 38 / 17 / 6 / 18 / 13 ms | 0 | |
+| accounts: signIn x4 (new files, 2 000 rows each) | 1545 ms | 97 ms | 3 | creating the file + schema + the first save |
+
+Findings:
+
+1. Reads, migrations, deletes and `updateWhere` never block the UI isolate for a frame or two at most: the work is in
+   SQLite or sliced.
+2. **A big save blocked it.** `saveAll` prepared every row (`buildJson`, value codecs, checks) in one synchronous loop and
+   sent one batch of all operations: 840 ms for 100 000 rows, 81-96 ms for 10 000. Fixed in dev.8: the rows are prepared in
+   slices of `frameBudget` with a pause for the event loop (`sliceAfterRows` applies, like the mapping of a read), and the
+   batch is sent in slices inside the same transaction. On the desktop the worst gap of 100 000 rows went from 346 to 118 ms
+   (update: 285 to 70 ms); the wall time grows by a quarter (more round trips). The relation writer prepares its rows in slices
+   too (dev.8, test `relation_write_slicing_test.dart`). Measured again on the phone (2026-12-17, same Samsung): saveAll
+   100 000 rows worst gap 840 -> 169 ms (4 gaps over 50 ms, was 3; wall 7 211 -> 8 747 ms), 10 000 rows 81 -> 24 ms, 1 000 rows
+   21 -> 31 ms (noise level); save of 500 trees worst gap 86 -> 45 ms (wall 533 -> 521 ms); sync pull of 10 000 rows 96 -> 31 ms,
+   sync push 24 -> 31 ms. Still over 50 ms: saveAll of 100 000 rows (169 ms: the part that is not sliced), find of 100 000 rows
+   (56 ms, with `isolateFromJson` 97 ms), relations findAll of 55 000 rows (74 ms, 2 gaps), moveAccount of 2 000 rows (62 ms), signIn of 4 new
+   accounts (77 ms), save of 20 rows of 200 KB (53 ms), first `init` (81 ms).
+3. Left (smaller, once per action): a
+   100 000-row `isolateFromJson` read hands the models back in one message (94 ms), a first `init` (82 ms).
+
 ## Summary per test (seconds)
 
 | Test | host x1 s | phone x1 s | host x5 s | phone x5 s | peak RSS host / phone x5 MB |

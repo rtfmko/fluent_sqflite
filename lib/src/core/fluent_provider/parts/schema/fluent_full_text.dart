@@ -62,15 +62,30 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
     return List.unmodifiable(columns);
   }
 
+  /// The rows of `__fluent_fts` by table, read (and the table created) once per transaction: the schema run asks for
+  /// every table of the group, and a statement pair per table was five of them at the first open. [syncFullText]
+  /// keeps the map in step with its own writes.
+  static final Expando<Map<String, Map<String, Object?>>> _ftsMetaRead = Expando<Map<String, Map<String, Object?>>>('fluent fts meta');
+
+  Future<Map<String, Map<String, Object?>>> _ftsMetaOf(Transaction txn) async {
+    final Map<String, Map<String, Object?>>? cached = _ftsMetaRead[txn];
+    if (cached != null) return cached;
+    await txn.execute('CREATE TABLE IF NOT EXISTS ${_ftsMetaTable.quotedIdentifier} (tbl TEXT PRIMARY KEY, definition TEXT NOT NULL, revision INTEGER NOT NULL)');
+    final Map<String, Map<String, Object?>> read = {
+      for (final Map<String, Object?> r in await txn.query(_ftsMetaTable)) r['tbl']! as String: r,
+    };
+    return _ftsMetaRead[txn] = read;
+  }
+
   /// Creates, rebuilds or drops the full-text index of this table to match the model (inside the schema transaction).
   /// The mode is the table's `fullText`, else [databaseMode] (the database's), else the global one.
   @internal
   Future<void> syncFullText(Transaction txn, FluentFullText? databaseMode, {List<FluentSchemaChange>? changes}) async {
     final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? FluentEngine().config.fullText;
     _ftsModule = null;
-    await txn.execute('CREATE TABLE IF NOT EXISTS ${_ftsMetaTable.quotedIdentifier} (tbl TEXT PRIMARY KEY, definition TEXT NOT NULL, revision INTEGER NOT NULL)');
-    final List<Map<String, Object?>> rows = await txn.query(_ftsMetaTable, where: 'tbl = ?', whereArgs: [tableName]);
-    final Map<String, Object?>? meta = rows.isEmpty ? null : rows.first;
+    // The meta table is created and read once per schema transaction, not once per table (see _ftsMetaOf).
+    final Map<String, Map<String, Object?>> known = await _ftsMetaOf(txn);
+    final Map<String, Object?>? meta = known[tableName];
     final List<String> columns = fullTextColumns;
 
     if (columns.isNotEmpty && modelSample.withoutRowId) {
@@ -86,6 +101,7 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
       if (meta != null) {
         await _dropFullText(txn);
         await txn.delete(_ftsMetaTable, where: 'tbl = ?', whereArgs: [tableName]);
+        known.remove(tableName);
         FluentLog.info('Full-text index of "$tableName" removed', tag: '$tableName:fullText');
         changes?.add(FluentSchemaChange(kind: FluentSchemaChangeKind.fullText, table: tableName, description: 'removed full-text index'));
       }
@@ -101,6 +117,7 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
       if (leftovers) {
         await _dropFullText(txn);
         await txn.delete(_ftsMetaTable, where: 'tbl = ?', whereArgs: [tableName]);
+        known.remove(tableName);
         FluentLog.issue(
           FluentIssueKind.fullTextFallback,
           'The full-text index of "$tableName" was removed: the SQLite of this device has no ${mode == FluentFullText.fts4 ? 'FTS4' : 'FTS5 / FTS4'}, and its triggers would fail every write.',
@@ -125,6 +142,7 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
     await _createFullText(txn, module, columns);
     await txn.execute('INSERT INTO ${_ftsTable.quotedIdentifier}(${_ftsTable.quotedIdentifier}) VALUES (\'rebuild\')');
     await txn.insert(_ftsMetaTable, {'tbl': tableName, 'definition': definition, 'revision': revision}, conflictAlgorithm: ConflictAlgorithm.replace);
+    known[tableName] = {'tbl': tableName, 'definition': definition, 'revision': revision};
     FluentLog.info('Full-text index of "$tableName" ${meta == null ? 'created' : 'rebuilt'} ($module: ${columns.join(', ')})', tag: '$tableName:fullText');
     changes?.add(FluentSchemaChange(kind: FluentSchemaChangeKind.fullText, table: tableName, description: '${meta == null ? 'created' : 'rebuilt'} full-text index ($module: ${columns.join(', ')})'));
     _ftsModule = module;

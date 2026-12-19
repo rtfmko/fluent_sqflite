@@ -17,7 +17,7 @@ final List<Article> top = await articles.find(where: FluentFilter.gte('likes', 1
   sides and tells you what it decided. Or declare `one`, `oneOwned`, `many`, `manyToMany`, `through` (data on the
   link) and `oneOf` (one of several types): saved as a graph, loaded in batches (no N+1), deleted with the right cascade.
 * **Smooth UI.** Reads run on a pool of read-only connections; big lists are turned into models in slices across
-  frames or in a background isolate.
+  frames (a background isolate is optional and not recommended).
 * **Offline first.** `watch` streams, `watchRemote` (cache → server → cache), full push / pull sync with conflicts,
   tombstones and incremental pulls.
 * **Errors that explain themselves.** Every error says what happened, why, and how to fix it — with a stable
@@ -30,8 +30,8 @@ dependencies:
   fluent_sqflite: ^2.0.0
 ```
 
-Until 2.0.0 is out, `^2.0.0` does not resolve a pre-release: name the version (`fluent_sqflite: 2.0.0-dev.6`) or use git
-(`fluent_sqflite: {git: {url: https://github.com/rtfmko/fluent_sqflite, ref: main}}`).
+Until 2.0.0 is out, `^2.0.0` does not resolve a pre-release: name the version (`fluent_sqflite: 2.0.0-dev.8`) or use git
+(`fluent_sqflite: {git: {url: https://github.com/rtfmko/fluent_sqflite, ref: beta}}`).
 
 Works on Android and iOS (sqflite). For desktop use [sqflite_common_ffi](https://pub.dev/packages/sqflite_common_ffi); for tests,
 [fluent_sqflite_test](packages/fluent_sqflite_test/README.md).

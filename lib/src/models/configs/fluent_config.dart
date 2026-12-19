@@ -51,14 +51,15 @@ class FluentConfig {
   /// 6 hours; it also runs on `FluentDb.close`); `null` runs it only on close. At least [minMaintenanceInterval].
   final Duration? optimizeInterval;
 
-  /// Whether big lists are turned into models in a background isolate (keeps the UI smooth). Default
-  /// [FluentIsolateMapping.smart]: the library measures the mapping cost per table and moves lists that would take
-  /// longer than half a frame. Needs `FluentProvider.isolateFromJson`; without it the library suggests adding one.
-  /// A table may override it (`FluentTableConfig.isolateMapping`).
+  /// Whether big lists are turned into models in a background isolate. Default [FluentIsolateMapping.never]: big lists are
+  /// mapped in slices on the UI isolate (measured on a phone, the isolate was slower). [FluentIsolateMapping.always]
+  /// needs `FluentProvider.isolateFromJson` and is not recommended for light models; [FluentIsolateMapping.smart] is now
+  /// the same as `never`. A table may override it (`FluentTableConfig.isolateMapping`).
   final FluentIsolateMapping isolateMapping;
 
   /// Lists with at least this many rows are turned into models in slices on the UI isolate, giving the UI a frame
-  /// after every [frameBudget] of work (default 300; 0 turns slicing off).
+  /// after every [frameBudget] of work (default 300; 0 turns slicing off). A save of this many models is prepared
+  /// (`buildJson`, the value codecs and checks) in the same slices.
   final int sliceAfterRows;
 
   /// Work done on the UI isolate before a sliced mapping lets a frame render (default 4 ms).
@@ -106,6 +107,15 @@ class FluentConfig {
   /// table may override it.
   final FluentBatchKeys batchKeys;
 
+  /// The size in bytes from which a text / blob value is read in chunks at once, without the failing first attempt:
+  /// Android reads a row through a window of about 2 MB (a row over about 3 MB fails with `rowTooBig`; the library then
+  /// reads it by key in chunks). `null` (default): the whole row is tried first, which costs nothing when it fits.
+  /// With a size set, a read of whole rows goes by key (one query for the keys, a few per row) and only the values over
+  /// the size are cut into chunks: right for a table that mostly holds big values, slower for one that does not.
+  /// A database or a table may override it; `FluentDb.configure` changes it while the app runs. A value under 1 is
+  /// ignored with a `configFallback` warning.
+  final int? bigValueBytes;
+
   /// Creates the library settings; every value has a default tuned for apps.
   const FluentConfig({
     this.transactionWatchdog = const Duration(seconds: 2),
@@ -113,7 +123,7 @@ class FluentConfig {
     this.pauseWatchdog = const Duration(seconds: 60),
     this.trashPurgeInterval = const Duration(hours: 24),
     this.optimizeInterval = const Duration(hours: 6),
-    this.isolateMapping = FluentIsolateMapping.smart,
+    this.isolateMapping = FluentIsolateMapping.never,
     this.sliceAfterRows = 300,
     this.frameBudget = const Duration(milliseconds: 4),
     this.diagnostics = FluentDiagnostics.recommend,
@@ -124,6 +134,7 @@ class FluentConfig {
     this.fullText = FluentFullText.auto,
     this.readConnections,
     this.batchKeys = FluentBatchKeys.fromRows,
+    this.bigValueBytes,
   });
 
   /// The shortest [trashPurgeInterval] / [optimizeInterval] (1 s): a shorter one would run its job again as soon as
@@ -178,6 +189,7 @@ class FluentConfig {
       fullText: fullText,
       readConnections: safeReaders,
       batchKeys: batchKeys,
+      bigValueBytes: bigValueBytes,
     );
   }
 }

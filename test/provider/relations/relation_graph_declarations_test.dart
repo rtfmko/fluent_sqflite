@@ -91,6 +91,15 @@ void main() {
       expect(issue.fix, contains('Add GA to the types of GB.owner'));
     });
 
+    test('a oneOf of the same name in ANOTHER model is not the back link of the target', () async {
+      GBase.declared[GA] = () => [FluentRelation.many<GA, GB>('bs', (GA a) => a.bs, via: 'owner')];
+      GBase.declared[GC] = () => [FluentRelation.oneOf<GC>('owner', (GC c) => c.thing, types: [GA])];
+      final GAProvider a = GAProvider();
+      db = await openG([a, GBProvider(), GCProvider()]);
+      expect(_link(a, 'bs'), isNull);
+      expect(declarationIssues(db, 'GB has no oneOf relation "owner"').single.fix, contains("FluentRelation.oneOf<GB>('owner'"));
+    });
+
     test('oneOf without types', () async {
       GBase.declared[GB] = () => [FluentRelation.oneOf<GB>('owner', (GB b) => b.thing, types: const [])];
       final GBProvider b = GBProvider();

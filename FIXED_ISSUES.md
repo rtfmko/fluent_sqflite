@@ -4,6 +4,44 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## dev.8 (2026-12-17)
+
+* Query audit leftovers: (a) the trash purge after a start ran a BEGIN / DELETE / COMMIT on every soft-delete table even when the start's probe found the trash empty (`_purgeSoftDeletedGlobal(afterOpen: true)` skips those; test `schema_open_statements_test.dart`); (b) `moveAccount` read a one-page source table three times, now twice (check, plan; the copy reuses the plan's page; tests `move_account_safety_test.dart`: 1 / 100 / 499 rows 2 reads, 500 / 501 rows 6).
+* Wide-row `saveAll` (Samsung): a long batch was sliced by build time only; the hand-over of 46-column rows to sqflite is the long block (44 gaps over 50 ms, worst 196 ms for 10 000 rows). `_SlicedBatch` now also closes a slice at 256 KB of arguments (`FluentProviderInternals.sliceBytes`) and halves the limit after a slow send; 5 gaps, worst 91 ms, faster in total (6.3 -> 5.1 s). A 64 KB limit was worse (7.8 s, 7 gaps). Tests: `test/provider/crud/sliced_batch_bytes_test.dart`.
+* Device run of dev.8 (Samsung SM-S908B): a composite-key lookup (`_tupleFilter`, used by the upsert key lookup, the relation writer and the account move) nested `(a = ? AND b = ?) OR ...` by `and` / `or`; with a few hundred keys the Android SQLite parser failed with "parser stack overflow" (5 tests); it is one flat clause now (test: `upsert_lookup_test.dart`). Test fixes: the statement-counter test did not count the row-size sample of the first paged read on a phone; `setUpFluentTests` returns the app to `resumed` after every file on a phone (all files run in one process, and `lifecycle_guarantees` left it paused: no read pool was opened for the next files, 6 failures).
+* Schema start reads: the fast-start check and the foreign-key switch probe each read `sqlite_master`, `__fluent_schema` and `__fluent_fts`; they share one read now (`FluentSchemaState`, compared in two contexts), 3 statements fewer per start that needs a sync. The re-check inside the exclusive lock is unchanged on purpose (another executor, also through the same native connection, may have synced while this one waited; `PRAGMA data_version` would not see it). Tests: `schema_open_statements_test.dart` (a new column, foreign keys switched on, an unchanged schema).
+* Relation writer slicing: the graph writer (`_saveGraph`) had its own preparation loop, outside the sliced `_prepareSqlJsons`; a save of 5 500 rows with relations blocked the UI isolate for 86 ms on the Samsung. The loop shares the new `_FluentSlicer`. Tests: `test/provider/relations/relation_write_slicing_test.dart` (the loop runs midway, 299 / 300 boundary, `sliceAfterRows: 0`, a late failure rolls every slice back); the first two fail without the fix.
+* Query audit, step 6: (a) a state-route push sent one outbox statement per row for the missing records and one per row for `sent` / `failed`; now multi-row `INSERT OR IGNORE` and `UPDATE ... row_key IN (...)` per chunk (only the per-row attempt update, which carries each row's version, and `synced_version` stay per row). Tests: `test/provider/sync/state_outbox_push_test.dart` (statement counts, rejected keys at the edges of a chunk, a resent record counts 1, a deletion, an empty push). (b) the schema run read `sqlite_version()` once per context and created / read the full-text meta once per table; now once per connection and once per schema transaction. Tests: `test/provider/schema/schema_open_statements_test.dart`.
+* Growth scan (N = 100 … 100 000): a relation save of n owners with owned lists was O(n²) (`{...insertedNow, ...}` built per owner in `_saveManyList`): 2 000 → 8 000 articles took 163 → 2 601 ms (16x for 4x). Now one lookup in two sets: 163 → 370 ms (linear). Test: `test/provider/relations/relation_save_scaling_test.dart` (ratio between two sizes, plus stale children still removed).
+* Query audit (`FluentStatementCounter`, desktop): an upsert of keyed rows sent an `UPDATE` per row first and an `INSERT` for each that missed, so every new row cost two statements (a pull of 1 000 new rows: 2 012). From 32 keyed rows the keys are looked up first (`_upsertLookupRows`, one query per chunk) and only existing rows are updated: 1 014. Shorter lists keep the one-statement-per-row optimism. Tests: `test/provider/crud/upsert_lookup_test.dart` (new, existing, mixed, the limit 31 / 32, a trashed row, duplicate keys, a UNIQUE clash rolls back, more keys than one chunk, a sync pull).
+* UI freeze audit (`doc/device_performance_android.md`): `saveAll` of a long list prepared all rows and sent all statements in one block (840 ms for 100 000 rows on the Samsung). `_prepareSqlJsons` and `_SlicedBatch` now work in slices of `frameBudget` for lists of `sliceAfterRows` or more (the save, the sync pull / apply paths). Tests: `test/provider/crud/write_slicing_test.dart` (event loop runs in the middle, slice limit, same rows written, generated keys in order, a late failure rolls back every slice).
+* Sync engine: a retry that fell due while the engine planned its next wake-up waited an idle back-off (up to 5 s; forever on a stopped test clock). `_schedule` compared the answer of `_nextDue` with a `now` read after the look, so an entry due only because the clock moved in between looked like "due, and runs find nothing". It now compares with the moment of the look (`plannedAt`); an entry that fell due meanwhile runs at once. This was the flaky `sync_engine_mutation_test` "a failed call that asked to wait is tried again ... when the time has come" (1 in ~10 alone; 0 in 50 after). Test: `a retry that falls due while the engine plans its next wake-up runs at once` (fails without the fix; `FluentSyncEngine.beforeScheduleUse` moves the clock between the look and its use).
+* Audit (b), statements per call (`test/utils/statements_per_call_test.dart`): every read of the hot paths (`findById`, `findByIds`, `findAll`, `find`, `count`, `exists`) is one statement, an eager relation read is one per relation however many rows; a save is BEGIN, the row, COMMIT. Found and fixed: a syncable write sent two `CREATE TABLE IF NOT EXISTS` per transaction (`_ensureSyncTablesOnce`, once per database like the outbox). Left as designed: a `watch` re-read after a change is the read + the expiry look (`MIN(expiry_date)`).
+* A1 follow-up (real devices): the first batch-1 numbers ("3–12 MB read whole on the Samsung and the Android 17 emulator") came from a run on the desktop SQLite (the device tests need `--dart-define=FLUENT_TEST_PLATFORM=true`); measured on the platform: rows fail from 2 MB (emulators, Android 16 / 17) or 4 MB (Samsung, Android 16) with a typed `DatabaseException`, and the chunk read answers up to 128 MB. Details in `doc/errors-and-logging.md`.
+* Android rows over the 2 MB `CursorWindow`: a whole-row read that fails with `rowTooBig` is retried per row by key and
+  the big text / blob columns are read in chunks (`LENGTH` + `SUBSTR`, one `PRAGMA data_version` check against a torn
+  value, 4-byte UTF-8 safe). A save warns with `largeValue` when a row (the sum of its values) passes 1 MB. Tests:
+  `test/provider/crud/big_rows_test.dart`, device case `example/integration_test/big_rows_test.dart`.
+* A migration step's `rawSql` with `SELECT` / `VALUES` failed on Android (`execSQL` refuses queries): it runs through
+  `rawQuery` now. `test/provider/schema/migration_select_test.dart`.
+* A read connection of the pool that answers "no such table" for a table the main connection knows: the read is
+  repeated on the main connection. `test/db/read_pool_missing_table_test.dart`.
+* A paged `watchRemote` with `mirror` / `replace` now reports `pageKeysHeld` once per watch when it holds over 50 000
+  server keys (`FluentProviderInternals.pageKeysWarnAt`). `test/provider/sync/sync_remote_pages_mutation_test.dart`.
+* `accountStatus` of a closed account is counted from its file once and again only after the file (or its `-wal`)
+  changed (size / modification time). The copies of earlier sign-ins, the memory lever, `restart` and the start in the
+  background were found done already; their TODO lines are ticked.
+* `moveAccount` drops event entries of routes the target account does not have (counted in `droppedEntries`) while the
+  sync engine knows the target's routes. `test/accounts/move_account_test.dart`.
+* A relation that changes its storage between versions moves its data for composite keys too (column by column).
+  `test/provider/relations/relation_storage_changes_test.dart`.
+* `purgeArchivedColumns` inside a transaction was skipped (`ignoredCall`); it runs after the commit now (never after a
+  rollback). `test/engine/engine_fixes_test.dart` (group `engine_audit2`).
+* `fluent_sqflite_test`: two tests of the helpers package failed. The test read `db.warnings` right after the call;
+  issues are delivered by a stream, so it now calls `db.settle()` first (documented on `FluentTestDb.issues`). The
+  second test only failed with the late warning of the first.
+* `.gitignore` (`.*`) kept `.github/` out of git, so the CI workflow of dev.7 was never committed.
+
 ## Accounts follow-ups before dev.6 (2026-12-15)
 
 Each with a test that fails without the fix (`test/accounts/account_fixes_test.dart`, the background package's
@@ -129,9 +167,9 @@ The 25 items of the read-only audit of the dev.3 / dev.4 code, all fixed, each w
    delete = nothing, delete + insert = update). Test: `test/provider/sync/sync_outbox_dev34_audit_fixes_test.dart`.
 3. **Trash / expiry flags ignored other connections**: a soft delete or an expiring row written by a worker isolate
    did not switch them on. `PRAGMA data_version` (start, sync runs) now switches them on when another connection
-   committed. Test: `test/provider/crud/row_flags_other_connection_test.dart`.
+   committed. Test: `test/provider/crud/row_flags_test.dart` (group `row_flags_other_connection`).
 4. **Read collapsing joined committed-only reads with regular reads**: the collapse key now includes `committed`.
-   Test: `test/engine/engine_dev34_audit_fixes_test.dart`.
+   Test: `test/engine/engine_fixes_test.dart` (group `engine_dev34_audit_fixes`).
 5. **Auto sync started its timers after a pause that came during a resume run** (`_lifecycle`). Test:
    `sync_engine_dev34_audit_fixes_test.dart`.
 6. **`after:` of a route was not checked**: unknown names, itself, a state route, another table or a later route now
@@ -170,9 +208,9 @@ The 25 items of the read-only audit of the dev.3 / dev.4 code, all fixed, each w
     second connection).
 21. Engine costs: the pause check scanned the queue on every enqueue, committed-only reads kept scanning timers, list
     fingerprints were joined on every access, `_countKeys` leaked an entry on a failed lookup. Test:
-    `engine_dev34_audit_fixes_test.dart` (2000 reads during a pause, memoized fingerprints).
+    `engine_fixes_test.dart` (group `engine_dev34_audit_fixes`) (2000 reads during a pause, memoized fingerprints).
 22. A failed write group logged an error twice (in the group and on the rerun): parts run with `FluentLog.groupKey`.
-    Test: `engine_dev34_audit_fixes_test.dart`.
+    Test: `engine_fixes_test.dart` (group `engine_dev34_audit_fixes`).
 23. Sync bookkeeping: an edit during a push keeps its window (`sync_changed_at` set), composite-key pushes resume after
     `after`, a queued `run()` keeps `only` / `budget`, a worker renews its claim during a long call. Test:
     `sync_engine_dev34_audit_fixes_test.dart`.
@@ -516,7 +554,7 @@ New stress tests (`test/stress`, `FLUENT_STRESS` scale) found two limits; both f
   `chaos_test.dart`.
 - Keyset paging scanned the index from the start on every page (the `OR` of the cursor condition kept SQLite from
   seeking): quadratic on big tables (stress x200). The cursor now adds `c >= v` (and `k1 >= v1` for composite keys).
-  Test: `test/provider/crud/page_seek_test.dart` (the query plan seeks).
+  Test: `test/provider/crud/pagination_test.dart` (group `page_seek`, the query plan seeks).
 - Optimization: a cache of expensive counts until the next write (guarded by `PRAGMA data_version` against other
   connections; checked when the task runs, so call order is kept). Test: `test/engine/count_cache_test.dart`.
 - Debug builds: `FluentAnalyzer` pruned its burst counters on every call once they held 2000 keys. Now at most once
@@ -572,7 +610,7 @@ and upgrade fixtures (plan and record: `TEST_PLAN.md`). The bugs found, by area,
 - Test references fixed (no library change): G22 `startsWith` is case-insensitive for ASCII like `LIKE` (seed 80100);
   the sync fuzz reference marks a key the server deleted as known to the server (seed 36436).
 - `cleanOrphans`, `schemaReport` and `purgeArchivedColumns` skipped a `dbKey` that is not open silently; they fail
-  with `databaseNotOpen` like every other call. Test: `fluent_db_statics_test.dart`, `schema_round3_test.dart`.
+  with `databaseNotOpen` like every other call. Test: `fluent_db_statics_test.dart`, `schema_rebuild_checks_test.dart` (was `schema_round3_test.dart`).
 - SQL errors of `BEGIN` / `COMMIT` / `RELEASE` / `cleanOrphans` / `purgeArchivedColumns` are typed
   (`FluentQueryException`), and a failed nested `RELEASE` rolls the savepoint back. Test: `failures_guarantees_test.dart`
   (fault matrix), `crud_guarantees_test.dart` (every `FaultKind` at a write and at the commit).
@@ -645,7 +683,7 @@ and upgrade fixtures (plan and record: `TEST_PLAN.md`). The bugs found, by area,
 ## Audit 2 (2026-11-17, fixed in 2.0.0-dev.2)
 
 Eight areas audited in parallel, every finding checked against the code; all fixed with a regression test and edge
-cases. Tests: `test/provider/relations/relations_audit2_test.dart`, `test/engine/engine_audit2_test.dart`,
+cases. Tests: `test/provider/relations/relations_audit2_test.dart`, `test/engine/engine_fixes_test.dart` (group `engine_audit2`),
 `test/provider/schema/schema_audit2_test.dart`, `test/provider/crud/crud_audit2_test.dart`,
 `test/provider/sync/sync_audit2_test.dart`, `test/db/lifecycle_audit2_test.dart`,
 `test/provider/mapping/mapping_audit2_test.dart` (numbered like the items below).
@@ -916,7 +954,7 @@ Status: **confirmed** = reproduced by a failing test or checked directly; **read
 - [x] Multi-column foreign keys (relations to composite-key tables) — done in the relations module (2026-10-20).
 - [x] `Color` / `Locale` come from `dart:ui`; only `TimeOfDay` is imported from material (2026-10-26).
 
-### 2. Errors & logging — reworked (2026-10-25), tests: `test/log/errors_logging_test.dart`
+### 2. Errors & logging — reworked (2026-10-25), tests: `test/log/diagnostics_test.dart` (group `errors_logging`)
 
 Decisions: errors the caller receives are logged as warnings (errors only for failures nobody receives);
 `FluentErrorCode` is an enum; SQL arguments / paths hidden by default; release default level = warning.

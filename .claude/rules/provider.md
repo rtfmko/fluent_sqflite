@@ -13,7 +13,7 @@ paths:
 
 - `lib/src/core/fluent_provider` — `FluentProvider<T>`, the per-table DAO, split into `part` files. CRUD:
   `parts/crud/fluent_read.dart` / `fluent_write.dart` / `fluent_remove.dart` / `fluent_watch.dart` (public API, builds
-  a `FluentTask` with the final filter), `fluent_execute_crud.dart` (executors), `parts/fluent_crud_helper.dart`
+  a `FluentTask` with the final filter), `fluent_execute_crud.dart` (executors), `parts/fluent_crud_helper.dart` and `fluent_crud_{write_rows,delete,errors}.dart`
   (visibility, `_writeRows`, soft delete / restore cascade, `_updateFields`, `_sqlError`). The same API is mirrored
   by `FluentDb.*<T>` statics and the active-record extensions in `utils/fluent_extensions.dart`.
 - Filters are type-safe via `FluentFilter` (`lib/src/utils/fluent_filter.dart`). Conditions that need the provider

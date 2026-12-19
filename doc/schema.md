@@ -8,7 +8,7 @@ and no transaction: every table keeps a fingerprint of its model, steps, relatio
 
 | Change in the model | What happens |
 |---|---|
-| new field | column added (`NOT NULL` without default stays nullable until every row has a value) |
+| new field | column added (`NOT NULL` without default stays nullable until every row has a value; with `backfill:` the table is rebuilt with `NOT NULL` and old rows get the value) |
 | `oldName: 'x'` on a column | column renamed, data kept (a new column under the old name is added empty; two columns with the same `oldName`: the first gets the data, the second stays empty with a `schemaFallback`); onto a name a live column holds: the old holder is archived ("replaced by ...") and the rename runs; two columns that swap names exchange their values once |
 | type / key / constraint / `CHECK` changed | table rebuilt with its data, triggers, views and your own indexes |
 | field removed | column **archived** as `__fluent_removed_<name>_r<rev>` (renamed in place when SQLite can, deleted after `archiveRetention`, default 30 days) |

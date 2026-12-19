@@ -129,7 +129,7 @@ edits during a push, faults while marking.
 documented effect; the `since` cursor moves only after a successful, complete pull; a page answered after a cancel is
 not stored. `keepServer` restores a trashed unpushed row, a server row sent again after a pushed delete comes back
 from the trash, `merge` skips trashed rows. *Tested by:* a matrix of modes, policies and states, cancels, faults while
-storing a page. *Limit:* a paged `watchRemote` holds the answered keys of all pages until the last page.
+storing a page. *Limit:* a paged `watchRemote` holds the answered keys of all pages until the last page; past 50 000 keys it reports `pageKeysHeld` (once per watch).
 
 ## Robustness
 

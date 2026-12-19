@@ -42,7 +42,7 @@ class ItemProvider extends FluentProvider<Item> with FluentSyncable<Item> {
   String get tableName => 'items';
 
   @override
-  Item get modelSample => Item.of(mood: Tone.calm, note: 'x');
+  Item get modelSample => Item.of(note: 'x');
 
   @override
   Item fromJson(Map<String, dynamic> json) => Item(json);
@@ -142,7 +142,7 @@ void main() {
       expect(agg.every((m) => m.keys.toSet().containsAll({'mood', 'n', 'total'}) && m.keys.length == 3), isTrue, reason: 'G29: aggregate has the group columns and the named values only: $agg');
       expect(agg.map((m) => m['total']).fold<num>(0, (a, b) => a + (b as num)), 15);
       expect(await items.sum('qty'), 15);
-      expect(await items.min<DateTime>('at'), DateTime.utc(2024, 1, 1));
+      expect(await items.min<DateTime>('at'), DateTime.utc(2024));
       expect((await items.max<DateTime>('at'))!.isUtc, isTrue);
       expectCleanIssues();
     });
@@ -214,7 +214,7 @@ void main() {
         }
       }
       final List<Map<String, Object?>> beforeWhere = after;
-      expect(await items.updateWhere(FluentFilter.gte('qty', 5), {'qty': FluentUpdate.increment(1), 'flag': false}), 2);
+      expect(await items.updateWhere(FluentFilter.gte('qty', 5), {'qty': FluentUpdate.increment(), 'flag': false}), 2);
       after = await rawRows();
       for (int i = 0; i < beforeWhere.length; i++) {
         final Set<String> changed = {for (final String k in beforeWhere[i].keys) if ('${beforeWhere[i][k]}' != '${after[i][k]}') k};
@@ -484,8 +484,8 @@ void main() {
         FluentCursor(orderBy: 'name', descending: false, value: 'x', key: first.next!.key),
         FluentCursor(orderBy: 'qty', descending: true, value: first.next!.value, key: first.next!.key),
         FluentCursor(orderBy: 'qty', descending: false, value: 'zzz', key: first.next!.key),
-        FluentCursor(orderBy: 'qty', descending: false, value: 3, key: const {}),
-        FluentCursor(orderBy: 'qty', descending: false, value: 3, key: const {'nope': 1}),
+        const FluentCursor(orderBy: 'qty', descending: false, value: 3, key: {}),
+        const FluentCursor(orderBy: 'qty', descending: false, value: 3, key: {'nope': 1}),
         FluentCursor(orderBy: 'qty', descending: false, value: null, key: first.next!.key),
         FluentCursor(orderBy: 'qty', descending: false, value: double.nan, key: first.next!.key),
         FluentCursor(orderBy: 'qty', descending: false, value: Uint8List(2), key: first.next!.key),

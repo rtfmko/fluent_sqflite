@@ -12,7 +12,6 @@ import 'package:sqflite/sqflite.dart';
 
 import 'benchmark_result.dart';
 import 'scenario_models.dart';
-import 'statement_counter.dart';
 
 /// Runs the queue / save / relation / delete scenarios of `FluentBenchmark.runScenarios`.
 class FluentScenarioRunner {

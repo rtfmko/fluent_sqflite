@@ -106,6 +106,10 @@ delete … sqlite3.dll".
   mirrors the checkout without `build/`, runs `flutter test` there with a 10-minute limit), while editing files in the
   checkout itself.
 
+**Clean up after every run.** After any test, probe or mutation run, delete everything it created (mirror copies, temp dirs, build
+outputs, test databases, worktrees, logs; on devices, emulators and simulators the installed test apps, pushed files and app data), on every
+system (Windows, Mac, Android, iOS), also when the run fails. Details and script options: `.claude/rules/tests.md`, `doc/testing.md`.
+
 Roadmap: `TODO.md`; open bugs: `KNOWN_BUGS.md`; fixed bugs and finished work: `FIXED_ISSUES.md`.
 
 ## Workflow

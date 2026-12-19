@@ -1,6 +1,6 @@
 # fluent_sqflite: roadmap
 
-State on 2026-12-09, version **2.0.0-dev.5.2**. `TODO.md` holds the agreed work in detail, `KNOWN_BUGS.md` the open
+State on 2026-12-19, version **2.0.0-dev.8** (not yet committed). Plan: dev.8 → Mac checks → dev.8.1 → dev.9 → dev.10 / dev.10.1 → 2.0.0. `TODO.md` holds the agreed work in detail, `KNOWN_BUGS.md` the open
 bugs (none open) and known limits, `FIXED_ISSUES.md` the history.
 
 Legend: ✅ done · 🟡 partly done · ⬜ not started.
@@ -17,6 +17,9 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started.
 | 2.0.0-dev.5.1 | First run of the library's suite on an Android phone: damaged files are refused before open, rows over 2 MB are reported, big reads go through cursor pages. |
 | 2.0.0-dev.5.2 | Fixes from the dev.3 / dev.4 audit (25 items) and the dev.5 review; the device suite with the audit tests; the iOS simulator report. |
 | Unreleased (2026-12-09) | From the iOS simulator report: column names checked against the real table on `DQS=3` phones, an empty `EXPLAIN` plan falls back like an error, `-wal` / `-shm` after close is a known iOS limit (no leak). Device suite: desktop-only and repository-file tests skipped on phones, per-platform FTS4 / NUL, 4 order-dependent tests fixed. |
+| 2.0.0-dev.6 | Accounts: several signed-in users over the whole library (sign-out drains, move, status, sync and background workers). |
+| 2.0.0-dev.7 | Public API phase 1: split public imports, `Fluent` names, mirror parity, typed columns, `FluentOrder`, new filters, `findOne`, `allOf` / `anyOf`, CI. |
+| 2.0.0-dev.8 | Limits, audits and speed (uncommitted): sliced writes and reads for the UI, push and reopen costs, `FluentStatementCounter`, `backfill`, composite keys on Android, a mutation audit of the suite, the NUL warning for iOS, device-suite fixes. |
 
 ## 2. Next
 
@@ -36,11 +39,25 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started.
 
 - ✅ Split public imports, `Fluent` names, mirror parity, default `dbKey`, `FluentProvider.table`, typed columns,
   `FluentOrder`, new filters, `findOne`, reserved member names, dev.6 tails.
-- ⬜ CI: check the first runs on GitHub.
+- ✅ CI: the workflow is in `.github/` (it was hidden by `.gitignore` until dev.8); the first runs on GitHub are left.
 
 ### dev.8
 
-- ⬜ Limits, fixes and audits (`TODO.md`, "dev.8"), the analyzer infos among them.
+- ✅ Limits, fixes and audits (`TODO.md`, "dev.8"), the analyzer infos among them; the owner makes one commit.
+- ⬜ Left for the Mac (see `TODO.md`, "Device checks"): iOS device suite and benchmark, a real iPhone background fetch, D6 (what a real
+  worker returns when the app holds the file), the decision on `isolateMapping: always` / `isolateFromJson`.
+
+### dev.8.1
+
+- ⬜ Fixes from the Mac checks, pushed from the Mac.
+
+### dev.9
+
+- ⬜ Offline-first (limits A8, B3, C6, D1).
+
+### dev.10 and dev.10.1
+
+- ⬜ Not written down in this repository yet (the plan file is outside it): fill in from the plan.
 
 ### Before 2.0
 
@@ -52,7 +69,7 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started.
 
 - 🟡 `FluentBenchmark` on real devices and tuning of the defaults: Android done (2026-12-08), iOS left.
 - ⬜ Analyzer thresholds: false positives on a real device.
-- ⬜ Android: UI-stall benchmark of the sync engine on a queue of 10 000+ entries.
+- ◐ UI-stall benchmark of the sync engine on a queue of 10 000+ entries: desktop done (`test/stress/sync_ui_stall_test.dart`: longest stall 44 ms writing, 9 ms sending, independent of the queue size); Android left.
 - ⬜ Tuner levers measured on real devices.
 - ✅ Big reads in cursor pages (Android); FTS4 path checked on Android.
 
@@ -245,8 +262,9 @@ No behaviour change in this phase. Each step is a pure move guarded by the exist
   - Watch out: the read pool opens extra read-only connections and closes them before the main one (WAL clean-up).
     In-memory, encrypted (every connection needs the key) and web (one connection) databases each need their own
     rule. `deleteDatabases`, `resolvePath` and the "is this a new database" check use the same factory.
-- ⬜ **2.5 Own statement hook** (A4): replace the `sqflite_common/src` import in the benchmark and give
-  `fluent_sqflite_test` a query counter.
+- ✅ **2.5 Own statement hook** (A4, dev.8): `FluentStatementCounter` (public, `diagnostics.dart`) wraps the connections the
+  library opens with public sqflite types; the benchmark and `fluent_sqflite_test` use it, no `sqflite_common/src` import left
+  there. The tests' own `QueryCounter` stays for fault injection (arguments, ending statements).
 
 ### Phase 3: platforms and devices
 

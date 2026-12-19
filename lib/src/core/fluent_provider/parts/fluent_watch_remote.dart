@@ -189,6 +189,7 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
           final bool deletes = each == FluentRemoteStore.mirror || each == FluentRemoteStore.replace;
           final Set<String> answered = {};
           bool keyless = false;
+          bool keysWarned = false;
           bool storeFailed = false;
           final List<T> collected = [];
           for (int number = 0;; number++) {
@@ -197,6 +198,18 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
             } else {
               try {
                 if (deletes && !keyless && !_collectAnswered(page!.items, answered)) keyless = true;
+                if (!keysWarned && answered.length > FluentProviderInternals.pageKeysWarnAt) {
+                  keysWarned = true;
+                  FluentLog.issue(
+                    FluentIssueKind.pageKeysHeld,
+                    'watchRemote of "$tableName" holds the server keys of ${answered.length} fetched rows in memory (store: ${each.name}).',
+                    details: 'mirror / replace need every key of the answer to know what to delete, so they are kept until the last page.',
+                    table: tableName,
+                    tag: 'sync:$tableName',
+                    hint: 'Use store: merge for a very large answer (nothing is deleted, no keys are kept), or fetch a smaller set with a `where`.',
+                    code: 'posts.watchRemote(fetchPage: ..., store: FluentRemoteStore.merge)',
+                  );
+                }
                 await _storeRemote(page!.items, FluentRemoteStore.merge, where, null, relationSync);
               } catch (e) {
                 _reportStoreFailed();
@@ -442,7 +455,7 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
         if (_links.isNotEmpty) {
           await _saveGraph(txn, items, task, FluentRelationSaveContext(keepMissingOverride: _keepMissingOverride(task)), conflictOn: conflictOn);
         } else {
-          _injectKeys(items, await _writeRows(txn, [for (final T item in items) _prepareSqlJson(item)], FluentSaveStrategy.upsert, conflictOn: conflictOn));
+          await _injectKeys(items, await _writeRows(txn, [for (final T item in items) _prepareSqlJson(item)], FluentSaveStrategy.upsert, conflictOn: conflictOn));
           FluentEngine.touch(this, FluentDbAction.save, items);
         }
       }

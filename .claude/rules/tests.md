@@ -28,3 +28,7 @@ There a file's `@Timeout` does not apply (30 s per test): a long test sets `time
 `test/helpers/platform.dart` (`desktopOnly` / `phoneOnly`) skips tests whose subject exists on one side only (the
 desktop read path, files of the repository); never to hide a failure. Statement counts measure from the second read
 when the first may pay one-time costs (paged-read size probe, the name check's column read).
+
+## Clean up after every run
+
+After any test, probe or mutation run, clean up everything the run created: mirror copies, temp dirs, build outputs, test databases, worktrees, logs, and on devices/emulators/simulators the installed test apps, pushed files and app data. Do this on every system (Windows, Mac, Android, iOS), also when a run fails. Keep only what the owner needs (reports, results, the commit message). Delete mirrors with a long-path-safe tool (Windows: robocopy from an empty folder, then remove the folder) and run `git worktree prune`.

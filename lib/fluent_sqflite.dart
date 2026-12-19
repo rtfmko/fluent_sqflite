@@ -22,7 +22,7 @@ export 'src/core/core.dart'
         FluentLifecycleHooks, FluentProviderInternals, FluentPullStats, FluentRelationLink, FluentRelationSaveContext,
         FluentRelationSchema, FluentSchema, FluentSchemaSync, FluentSchemaSyncContext, FluentSyncCore,
         buildFluentRelationGraph, ensureFluentSchemaTables, fluentLazyTrash, fluentLazyWithTrash,
-        fluentMigrateRelations, fluentAdoptLegacyNames, fluentAdoptLegacyTypeValues, fluentSchemaUpToDate,
+        fluentMigrateRelations, fluentAdoptLegacyNames, fluentAdoptLegacyTypeValues, fluentSchemaUpToDate, FluentSchemaState, readFluentSchemaState,
         fluentSchemaHistoryTable, fluentSchemaTable, readFluentSchemaHistory, readFluentSchemaSnapshots,
         writeFluentSchemaHistory, FluentAccountDb;
 export 'src/exceptions/exceptions.dart';
@@ -57,6 +57,6 @@ export 'src/utils/utils.dart'
         FluentDeferredCondition, FluentFilterArgs, FluentFilterInternals, FluentIdentifier, FluentQuotedColumns,
         FluentQuotedRow, FluentJsonExtension, FluentKeyCondition, FluentListCondition, FluentRelatedCondition,
         FluentRelatedMode, FluentSearchCondition, fluentRetryCanHelp, fluentRetryDelay, fluentMaxRetryDelay,
-        fluentValueKey, fluentFilterKey, FluentLogLevel, FluentChangeKind, FluentFullText, FluentDbDataType,
+        fluentValueKey, fluentFilterKey, FluentLogLevel, FluentChangeKind, FluentStatementCounter, FluentFullText, FluentDbDataType,
         FluentDateTimeFormat, FluentSyncStrategy, FluentRemoteDeleteBehavior, FluentRemoteStore, FluentRemotePhase,
         FluentRemoteSource;

@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
@@ -26,6 +27,7 @@ import '../fluent_sqflite_internal.dart';
 import '../utils/utils.dart';
 
 part 'parts/crud/fluent_aggregate.dart';
+part 'parts/crud/fluent_big_rows.dart';
 part 'parts/crud/fluent_execute_crud.dart';
 part 'parts/crud/fluent_paged_reads.dart';
 part 'parts/crud/fluent_read.dart';
@@ -52,6 +54,15 @@ part 'parts/relations/fluent_relation_writer.dart';
 part 'parts/fluent_watch_remote.dart';
 part 'parts/sync/fluent_sync_core.dart';
 part 'parts/sync/fluent_outbox.dart';
+part 'parts/schema/fluent_schema_model.dart';
+part 'parts/schema/fluent_schema_apply.dart';
+part 'parts/schema/fluent_schema_rebuild.dart';
+part 'parts/relations/fluent_relation_link.dart';
+part 'parts/relations/fluent_relation_schema.dart';
+part 'parts/fluent_crud_write_rows.dart';
+part 'parts/fluent_crud_delete.dart';
+part 'parts/fluent_crud_errors.dart';
+part 'parts/sync/fluent_sync_rows.dart';
 
 /// The data access object of one table: every read, write, delete, watch and sync call for the models [T].
 ///
@@ -507,11 +518,56 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
   /// stamp the deletes of later tests in that future, see `_softDeleteStamp`).
   static void forgetSoftDeleteStamp() => _lastSoftDeleteStamp = 0;
 
+  /// Tests: the size of a simulated Android `CursorWindow` in bytes. A read of whole rows with a row over it fails with
+  /// the error Android gives (desktop SQLite has no window), so the fallback by chunks can be tested. `null`: none.
+  @visibleForTesting
+  static int? cursorWindowBytes;
+
+  /// The bytes of one chunk when a row too big for the Android window is read piece by piece (`_FluentBigRows`); a
+  /// text / blob column bigger than this is read in chunks. 512 KB: four of them (and the small columns) fit the 2 MB
+  /// window, and a text chunk is cut at a quarter of it in characters (four bytes each at most). Tests make it small.
+  static int chunkBytes = 512 * 1024;
+
+  /// Server keys a paged `watchRemote` (`mirror` / `replace`) may hold before it warns (`pageKeysHeld`, once per watch).
+  @visibleForTesting
+  static int pageKeysWarnAt = 50000;
+
+  /// How many rows were read in chunks since the process started (tests and diagnostics).
+  static int chunkedRows = 0;
+
   /// Whether reads are paged now (see [pagedReads]).
   static bool get pagedReadsOn => pagedReads ?? (Platform.isAndroid || Platform.isIOS);
 
+  /// The bytes of statement arguments after which a long batch of row writes is sent as a slice (`_SlicedBatch`), however little
+  /// time building it took: the hand-over of the operations to sqflite grows with the bytes, so a slice of wide rows must not
+  /// wait for the time budget (10 000 rows of 46 columns were 44 gaps over 50 ms on a phone). Tests lower it.
+  @visibleForTesting
+  static int sliceBytes = 256 << 10;
+
+  /// How many slices of row writes were sent since the process started (tests and diagnostics).
+  static int batchSlices = 0;
+
+  /// How many pauses the sliced loops of saves (`_FluentSlicer`) gave the event loop since the process started (tests).
+  @visibleForTesting
+  static int slicerPauses = 0;
+
+  /// The wall time those pauses took in total (what a pause costs; tests and the probes).
+  @visibleForTesting
+  static int slicerPausedMicros = 0;
+
+  /// The budget of the plain loops of a save (match keys, lookup result, keys handed back) in frame budgets; 0 turns their
+  /// pauses off (the probes compare both in one run).
+  @visibleForTesting
+  static int phaseBudgetFactor = 3;
+
   /// About the bytes one page of a paged read carries.
   static const int pageBytes = 4 << 20;
+
+  /// Whether some row of this table may carry an expiry (the start probed it; every save with a time to live sets it).
+  bool get mayExpire => _mayExpire;
+
+  /// Whether the trash of this table may hold rows (the start probed it; every delete since sets it).
+  bool get mayHaveTrash => _mayHaveTrash;
 
   /// Looks whether any row has an expiry and whether the trash holds rows (after the schema sync of the start; see
   /// [FluentProvider._mayExpire], [FluentProvider._mayHaveTrash]); both probes use partial indexes. A failed probe
@@ -529,6 +585,51 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
     _mayExpire = await any(_expiryColumn);
     final String? deleted = _softDeleteColumn;
     _mayHaveTrash = deleted != null && await any(deleted);
+  }
+
+  /// How many outbox records one attempt UPDATE of a state push holds (0: as many as the variable limit allows); tests and probes set it.
+  static int attemptsPerUpdate = 0;
+
+  /// How many row-flag probes one combined query holds (SQLite allows 2000 result columns; the start stays far below).
+  static int rowFlagProbesPerQuery = 50; // not final: tests lower it to reach the chunk boundaries
+
+  /// [detectRowFlags] for every provider of [providers] (the tables of one database) with one query per
+  /// [rowFlagProbesPerQuery] probes instead of one per probe: `SELECT EXISTS(...) AS p0, EXISTS(...) AS p1, ...`. The
+  /// result is the one of the single probes (each `EXISTS` is the same partial-index look); when the combined query fails,
+  /// every provider runs its own probes, so a failed probe still keeps the check of its table only.
+  static Future<void> detectRowFlagsOf(DatabaseExecutor db, Iterable<FluentProvider> providers) async {
+    final List<FluentProvider> all = providers.toList();
+    final List<(FluentProvider, bool)> probes = []; // (provider, true for the trash probe)
+    final List<String> sql = [];
+    for (final FluentProvider p in all) {
+      final Set<String> columns = p.tableColumns;
+      p._mayExpire = false;
+      p._mayHaveTrash = false;
+      final String? deleted = p._softDeleteColumn;
+      for (final (bool trash, String? column) in [(false, p._expiryColumn), (true, deleted)]) {
+        if (column == null || !columns.contains(column)) continue;
+        probes.add((p, trash));
+        sql.add('EXISTS (SELECT 1 FROM ${p.tableName.quotedIdentifier} WHERE ${column.quotedIdentifier} IS NOT NULL)');
+      }
+    }
+    try {
+      for (int start = 0; start < probes.length; start += rowFlagProbesPerQuery) {
+        final int end = math.min(start + rowFlagProbesPerQuery, probes.length);
+        final Map<String, Object?> row = (await db.rawQuery('SELECT ${[for (int i = start; i < end; i++) '${sql[i]} AS p$i'].join(', ')}')).single;
+        for (int i = start; i < end; i++) {
+          final bool found = row['p$i'] == 1;
+          if (probes[i].$2) {
+            probes[i].$1._mayHaveTrash = found;
+          } else {
+            probes[i].$1._mayExpire = found;
+          }
+        }
+      }
+    } catch (_) {
+      for (final FluentProvider p in all) {
+        await p.detectRowFlags(db);
+      }
+    }
   }
 
   /// Marks the table as possibly holding rows with an expiry or in the trash (raw SQL may have written them).
@@ -709,6 +810,12 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
         return lists.hasPending ? _flushValueLists().then((_) => _route(resolved)) : _route(resolved);
       }, zoneValues: {FluentLog.deferKey: true, FluentLog.groupKey: null, _FluentValueLists._key: lists});
     } catch (e, s) {
+      // A pooled read connection that was opened before a table existed (created later by another connection) can
+      // answer "no such table" for it, where the main connection knows it: the read runs again on the main connection.
+      if (e is DatabaseException && (e.isNoSuchTableError() || e.toString().contains('no such table')) && !task.isWriteOp && FluentReadScope.of(dbName) != null && FluentTransactionScope.of(dbName) == null) {
+        FluentLog.debug('A read connection does not know "$tableName" yet: the ${task.action.name} runs again on the main connection', tag: '$tableName:${task.action.name}');
+        return FluentReadScope.onMain(() => internalExecute(task));
+      }
       final Object error = switch (e) {
         DatabaseException() => _sqlError(e, s, task.action.name),
         FluentException() => e,

@@ -324,12 +324,6 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
     );
   }
 
-  /// Below this many rows a background isolate never pays off (spawning and copying cost more than mapping).
-  static const int _isolateMinRows = 100;
-
-  /// Mapping longer than this on the UI isolate (half a 60 Hz frame) moves to a background isolate in `smart` mode.
-  static const int _isolateAboveMicros = 8000;
-
   /// Batches mapped on the UI isolate after the first failure of the isolate (doubled by every further failure).
   static const int _isolateRetryFirst = 2;
 
@@ -383,10 +377,7 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
       if (factory == null) _suggestIsolateFactory(null, rows);
       return factory != null;
     }
-    final double? perRow = FluentTableStatsTracker().mappingMicros(dbName, tableName);
-    if (rows < _isolateMinRows || perRow == null || perRow * rows < _isolateAboveMicros) return false;
-    if (factory == null) _suggestIsolateFactory(perRow * rows / 1000, rows);
-    return factory != null;
+    return false; // smart: measured on a phone, the isolate never beat the sliced UI isolate, so it is not chosen
   }
 
   Future<List<T>> _mapOnUiIsolate(List<Map<String, dynamic>> rows, FluentConfig config) async {
@@ -413,9 +404,6 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
     }
     if (rows.length >= 50) {
       FluentTableStatsTracker().recordMapping(dbName, tableName, work.elapsedMicroseconds / rows.length);
-      if (_isolateMapping(config) == FluentIsolateMapping.smart && isolateFromJson == null && rows.length >= _isolateMinRows && work.elapsedMicroseconds >= _isolateAboveMicros) {
-        _suggestIsolateFactory(work.elapsedMicroseconds / 1000, rows.length);
-      }
     }
     return _createTypedList(models);
   }

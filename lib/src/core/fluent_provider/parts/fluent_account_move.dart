@@ -97,8 +97,11 @@ abstract final class FluentAccountMove {
 
       // 1. Every row's key in the target, before anything is written: references of any table can then be rewritten.
       // The plans hold keys only (source key → target key), read page by page.
+      // A table that fits one page is read once for the plan and handed to the copy below (the source is blocked now: nothing
+      // writes it between the two passes).
+      final Map<String, List<Map<String, Object?>>> smallTables = {};
       final Map<String, Map<String, _MovePlan>> plans = {
-        for (final FluentProvider t in tables) t.tableName: source.tables.contains(t.tableName) ? await t._planMove(txn, source.db) : <String, _MovePlan>{},
+        for (final FluentProvider t in tables) t.tableName: source.tables.contains(t.tableName) ? await t._planMove(txn, source.db, smallTables: smallTables) : <String, _MovePlan>{},
       };
 
       // The values of [row] (of [holder]) with every reference to a moved row rewritten; [movedRow]: a merged row,
@@ -135,7 +138,8 @@ abstract final class FluentAccountMove {
         final Map<String, String?> rowKeys = entryKeys[t.tableName] = {};
         final Map<String, _MovePlan> plan = plans[t.tableName]!;
         bool wrote = false;
-        await for (final List<Map<String, Object?>> page in _pages(source.db, t.tableName, keys)) {
+        final List<Map<String, Object?>>? small = smallTables[t.tableName];
+        await for (final List<Map<String, Object?>> page in small != null ? Stream.value(small) : _pages(source.db, t.tableName, keys)) {
           // The target's rows a rule merges with, read for this page in one batch.
           final List<List<Object?>> wanted = [
             if (merge != null)
@@ -223,7 +227,10 @@ abstract final class FluentAccountMove {
             final Map<String, String?> rowKeys = entryKeys[table] ?? const {};
             // A row gone from the source keeps its key only where the key is the row's own (not made by the database).
             final String? rowKey = rowKeys.containsKey(sourceKey) ? rowKeys[sourceKey] : (t == null || t._keyIsMade ? null : sourceKey);
-            if (t == null || rowKey == null) {
+            // An event route the target account does not have (the sync engine knows its routes): nothing would send the
+            // entry, and it would count as unsent for the target's sign-out drain.
+            final bool routeKnown = t != null && FluentOutboxCore.routedDbs.contains(t.dbName);
+            if (t == null || rowKey == null || (routeKnown && !(t._captures?.any((c) => c.route == e['route']) ?? false))) {
               droppedEntries++;
               continue;
             }
@@ -332,7 +339,9 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
   /// by the database, or the same values of a UNIQUE index of the target), else a new row, with the next free key when
   /// the database makes it (in the source's key order). Reads [txn] (the target) and the source in pages. Fails with
   /// [FluentErrorCode.uniqueViolation] when a row matches two different rows of the target: no rule can settle that.
-  Future<Map<String, _MovePlan>> _planMove(DatabaseExecutor txn, Database source) async {
+  ///
+  /// [smallTables]: a table that fits one page is kept there (by table name) for the caller to copy from, instead of being read again.
+  Future<Map<String, _MovePlan>> _planMove(DatabaseExecutor txn, Database source, {Map<String, List<Map<String, Object?>>>? smallTables}) async {
     final List<String> keys = keyColumnNames.toList();
     final bool made = _keyIsMade;
     final List<String> identity = _serverKey;
@@ -343,7 +352,10 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
     ];
     int next = made ? await _lastKey(txn) : 0;
     final Map<String, _MovePlan> plans = {};
+    int pages = 0;
     await for (final List<Map<String, Object?>> page in FluentAccountMove._pages(source, tableName, keys)) {
+      pages++;
+      if (smallTables != null && pages == 1 && page.length < FluentAccountMove._pageSize) smallTables[tableName] = page;
       final List<List<Map<String, Object?>?>> matches = [
         if (byIdentity) await _rowsWithSame(txn, identity, page),
         for (final List<String> u in uniques) await _rowsWithSame(txn, u, page),

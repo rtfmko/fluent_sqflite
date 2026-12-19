@@ -135,7 +135,7 @@ void main() {
   Iterable<FluentIssue> ignored() => db.issues.where((i) => i.kind == FluentIssueKind.ignoredCall);
 
   Future<void> seed() async {
-    await shelves.save(Shelf(id: 1, name: 's1', books: [Book(id: 11, title: 'a', rank: 1), Book(id: 12, title: 'b', rank: 0)], topics: [Topic(id: 1, name: 'x'), Topic(id: 2, name: 'y')]));
+    await shelves.save(Shelf(id: 1, name: 's1', books: [Book(id: 11, title: 'a', rank: 1), Book(id: 12, title: 'b')], topics: [Topic(id: 1, name: 'x'), Topic(id: 2, name: 'y')]));
     await shelves.save(Shelf(id: 2, name: 's2', books: [Book(id: 21, title: 'c', rank: 2)], topics: [Topic(id: 3, name: 'z'), Topic(id: 2, name: 'y')]));
   }
 

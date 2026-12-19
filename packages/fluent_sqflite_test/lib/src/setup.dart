@@ -9,6 +9,7 @@ import 'dart:io';
 
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:fluent_sqflite/src/internal.dart' show FluentLog;
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart' show databaseFactorySqflitePlugin;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -64,6 +65,9 @@ void setUpFluentTests({bool? logging}) {
   });
 
   tearDownAll(() async {
+    // On a phone every file runs in one process: a test that paused or detached the app must not leave the next file
+    // with a background app (no read pool is opened for it).
+    if (_onPlatform) TestWidgetsFlutterBinding.ensureInitialized().handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await FluentTestDb.closeCurrent();
     // On Windows a file closed a moment ago can still be locked; the system cleans its temporary directory.
     try {

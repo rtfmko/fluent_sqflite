@@ -37,6 +37,7 @@ class LeaseProvider extends FluentProvider<Lease> {
 class _Tap<T> {
   _Tap(Stream<T> stream) {
     sub = stream.listen(seen.add);
+    addTearDown(() => sub.cancel());
   }
 
   final List<T> seen = [];

@@ -10,6 +10,9 @@ part of '../fluent_db.dart';
 /// skipped. Otherwise every table is compared with its snapshot (see [FluentSchemaSync.syncTable]) and the changes are
 /// applied in a single transaction with foreign keys switched off (so table rebuilds never cascade); every applied
 /// change or failure is written to `__fluent_schema_history`.
+/// `sqlite_version()` of a connection, asked once (see `_schemaContext`).
+final Expando<String> _sqliteVersions = Expando<String>('sqlite version');
+
 extension _FluentDbSchema on FluentDb {
   /// Synchronizes all tables of [group] with their models.
   ///
@@ -22,7 +25,9 @@ extension _FluentDbSchema on FluentDb {
     // A worker never purges archived columns: the app does on its next start.
     final FluentSchemaSyncContext ctx = await _schemaContext(db, group, FluentLifecycleHooks.workerMode ? null : group.archiveRetention);
     await FluentRelationSchema.keepOneToOneSides(db, providers);
-    if (await fluentSchemaUpToDate(db, providers, ctx)) {
+    // One look at the schema tables serves the fast start and the foreign-key probe below (two contexts, one read).
+    final FluentSchemaState state = await readFluentSchemaState(db);
+    if (await fluentSchemaUpToDate(db, providers, ctx, state: state)) {
       FluentLog.debug('Schema of "${group.dbKey.dbName}" is unchanged: sync skipped', tag: 'FluentDb:syncSchema');
       return false;
     }
@@ -40,7 +45,7 @@ extension _FluentDbSchema on FluentDb {
     }
     // Foreign keys switched from off to on: rows written while they were off may point nowhere. Nothing else differs
     // from the last start then (the setting is part of the fingerprint), so the rows are checked at this start.
-    final bool switchedOn = ctx.foreignKeys && await fluentSchemaUpToDate(db, providers, await _schemaContext(db, group, group.archiveRetention, foreignKeys: false));
+    final bool switchedOn = ctx.foreignKeys && await fluentSchemaUpToDate(db, providers, await _schemaContext(db, group, group.archiveRetention, foreignKeys: false), state: state);
     return _runSchemaTransaction(db, group, ctx, (txn) async {
       // Another connection (a background worker, another isolate) may have synced it while this one waited for the lock.
       if (await fluentSchemaUpToDate(txn, providers, ctx)) return;
@@ -166,7 +171,8 @@ extension _FluentDbSchema on FluentDb {
   /// The settings of one schema run. `ALTER TABLE ... RENAME COLUMN` needs SQLite 3.25 (Android 11+, iOS 13+),
   /// `DROP COLUMN` 3.35; older versions rebuild the table instead.
   Future<FluentSchemaSyncContext> _schemaContext(Database db, FluentGroup group, Duration? archiveRetention, {bool runCode = true, bool? foreignKeys}) async {
-    final String version = (await db.rawQuery('SELECT sqlite_version() AS v')).first['v']! as String;
+    // Asked once per connection: the fast-start check and the full run both build a context.
+    final String version = _sqliteVersions[db] ??= (await db.rawQuery('SELECT sqlite_version() AS v')).first['v']! as String;
     final List<int> parts = version.split('.').map((p) => int.tryParse(p) ?? 0).toList();
     final int major = parts.isNotEmpty ? parts[0] : 0;
     final int minor = parts.length > 1 ? parts[1] : 0;

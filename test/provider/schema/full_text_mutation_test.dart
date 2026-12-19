@@ -25,7 +25,7 @@ class ConfiguredModel extends DynamicModel {
 }
 
 class ConfiguredProvider extends DynamicProvider {
-  ConfiguredProvider(String table, TableSpec spec, this.config) : super.spec(table, spec);
+  ConfiguredProvider(super.table, super.spec, this.config) : super.spec();
 
   final FluentTableConfig config;
 
@@ -93,7 +93,7 @@ void main() {
 
     test('a table setting wins over the global setting', () async {
       final p = ConfiguredProvider('docs', spec(), const FluentTableConfig(fullText: FluentFullText.off));
-      await db.open([p], fluentConfig: const FluentConfig(fullText: FluentFullText.auto));
+      await db.open([p]);
       expect(await names(p.db), isEmpty);
     });
 

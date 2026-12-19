@@ -9,6 +9,20 @@ part of '../fluent_provider.dart';
 /// Model → row serialization: stores Dart values, drops relation fields and leaves the library columns (soft delete,
 /// timestamps, sync versions) to the row writer.
 extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
+  /// [_prepareSqlJson] of every item of [items]. A long list is prepared in slices of one frame budget with a pause for
+  /// the event loop between them (like [_mapRows] on the way back): 100 000 models were one 800 ms block of the UI
+  /// isolate (`buildJson`, the codecs and the checks of each row). A short list pays one clock read per row and never
+  /// pauses.
+  Future<List<Map<String, dynamic>>> _prepareSqlJsons(List<T> items) async {
+    final _FluentSlicer slicer = _FluentSlicer(items.length);
+    final List<Map<String, dynamic>> rows = [];
+    for (final T item in items) {
+      rows.add(_prepareSqlJson(item));
+      await slicer.tick();
+    }
+    return rows;
+  }
+
   /// The row of [item]: `buildJson()` plus the values the library keeps for it (generated key, reference columns),
   /// only table columns, relation fields left out, each value stored by its converter or the built-in codec. Type tags
   /// the column kind does not cover go to `_fs_metadata` (cleared otherwise); the expiry is set from `timeToLive`.
@@ -93,6 +107,7 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
       _mayExpire = true;
     }
 
+    FluentSqlSanitizer.checkRow(finalSqlJson, tableName);
     return finalSqlJson;
   }
 
@@ -135,5 +150,32 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
   bool _isTimeColumn(String column) {
     final ({String created, String updated})? times = _timestampColumns;
     return column == _expiryColumn || column == _softDeleteColumn || (times != null && (column == times.created || column == times.updated));
+  }
+}
+
+/// Gives the event loop a turn after every frame budget of work on a list of [rows] or more than `sliceAfterRows`
+/// (the same rule as the sliced mapping of a read): a short list pays nothing, [tick] returns at once.
+class _FluentSlicer {
+  /// [budgetFactor] stretches the budget: the plain loops of a save (match keys, lookup result, keys handed back) pause
+  /// after 3 budgets (12 ms of a 16 ms frame) because each pause costs about a frame of wall time on a phone.
+  _FluentSlicer(int rows, {int budgetFactor = 1})
+    : _sliced = budgetFactor > 0 && FluentEngine().config.sliceAfterRows > 0 && rows >= FluentEngine().config.sliceAfterRows,
+      _budget = FluentTuner().frameBudget(FluentEngine().config).inMicroseconds * budgetFactor;
+
+  final bool _sliced;
+  final int _budget;
+  final Stopwatch _work = Stopwatch()..start();
+  int _sliceStart = 0;
+
+  /// Call after each unit of work: pauses for a frame when the slice used its budget.
+  Future<void> tick() async {
+    if (!_sliced || _work.elapsedMicroseconds - _sliceStart < _budget) return;
+    _work.stop();
+    FluentProviderInternals.slicerPauses++;
+    final Stopwatch paused = Stopwatch()..start();
+    await Future<void>.delayed(Duration.zero); // let the UI render a frame
+    FluentProviderInternals.slicerPausedMicros += paused.elapsedMicroseconds;
+    _work.start();
+    _sliceStart = _work.elapsedMicroseconds;
   }
 }

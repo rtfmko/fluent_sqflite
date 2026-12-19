@@ -35,7 +35,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `like` | hint | medium | once per run | `LIKE '%…'` cannot use an index: full-text search can. |
 | `polling` | hint | medium | once per run | The same query polled while nothing changed: `watch` reads only after changes. |
 | `slowWrite` | hint | medium | once per run | A single write took long. |
-| `isolate` | hint | medium | once per run | Big lists would map faster in a background isolate (`isolateFromJson`). |
+| `isolate` | hint | medium | once per run | Only with `isolateMapping: always`: the provider has no `isolateFromJson`, so its lists are mapped on the UI isolate. |
 | `refIndex` | hint | medium | once per run | A relation filter needs an index on the reference column (`indexReferences` is off). |
 | `enumValues` | hint | medium | once per run | An enum field without `enumValues` comes back as a String. |
 | `unordered` | hint | low | once per run | Paged reads without `orderBy` can repeat or skip rows. |
@@ -53,7 +53,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `fullTextFallback` | autoFix | — | every time | The device has no FTS5 / FTS4; searches fall back (FTS4 or `LIKE`). |
 | `databaseRecreated` | autoFix | — | every time | A database was deleted and created again after a failed start (`resetOnSchemaError`). |
 | `columnArchived` | autoFix | — | every time | A column removed from the model was archived with its data. |
-| `columnKeptNullable` | autoFix | — | every time | A new NOT NULL column without a default stays nullable for the existing rows. |
+| `columnKeptNullable` | autoFix | — | every time | A new NOT NULL column without a default stays nullable for the existing rows. Give it `backfill:` (the value old rows get while the table is rebuilt with NOT NULL) or a `defaultValue`. |
 | `relationDataMoved` | autoFix | — | every time | A relation changed how it is stored (e.g. many-to-many → owned list); its data was copied to the new place. |
 | `rowsQuarantined` | autoFix | — | every time | Rows a new constraint rejects were moved to a quarantine table. |
 | `trashRevived` | autoFix | — | every time | Saved models whose rows were in the trash were restored. |
@@ -86,8 +86,9 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `deletedAtIgnored` | warning | — | once per run | A save carried `deletedAt`; the rows stay live (delete them to move them to the trash). |
 | `trashStays` | warning | — | once per run | Restored rows stay in the trash because their owner is deleted. |
 | `mappingValue` | warning | — | once per run | A stored value could not be read as the model expects; the field got a fallback. |
-| `precisionLost` | warning | — | once per run | A saved value lost part of itself in its stored form (the microseconds of a `DateTime` in the timestamp format, which keeps milliseconds; the instant of a local `DateTime` stored as ISO text in the hour repeated when the clocks go back, which reads back one hour earlier); the rest was saved. |
-| `largeValue` | warning | — | once per run | A saved value is over 1 MB (`FluentSqlSanitizer.largeValueBytes`): Android reads rows through a 2 MB `CursorWindow`, so a row this big is stored but may not be readable on Android. Reported once per column. |
+| `precisionLost` | warning | — | once per run | A saved value lost part of itself in its stored form (the microseconds of a `DateTime` in the timestamp format, which keeps milliseconds; the instant of a local `DateTime` stored as ISO text in the hour repeated when the clocks go back, which reads back one hour earlier; on iOS a text with an embedded NUL, which sqflite stores only up to the NUL); the rest was saved. |
+| `pageKeysHeld` | warning | — | once per watch | A paged `watchRemote` with `store: mirror` / `replace` holds the server keys of all fetched pages until the last page and passed 50 000 keys (`FluentProviderInternals.pageKeysWarnAt`). Use `merge` or a narrower `where`. |
+| `largeValue` | warning | — | once per run | A saved value is over 1 MB (`FluentSqlSanitizer.largeValueBytes`): Android reads rows through a 2 MB `CursorWindow`, so a row this big is read back in chunks there (slower), and a raw query that returns it can fail with `rowTooBig`. Also reported when the values of one row add up to over 1 MB (column `*`). Reported once per column. |
 | `batchKeysMismatch` | hint | — | once per run | Merged `findById` lookups read the keys of the stored rows (`FluentBatchKeys.fromRows`), but a returned row matched none of the requested keys (another form of the same key, e.g. case-insensitive); those keys were looked up call by call. |
 | `legacyNameAdopted` | autoFix | — | every time | A table, link table or column a 1.x database stored under its 1.x name (derived from a type or relation name with the old rule) was renamed to the current name; its data is kept. |
 | `storedFormatAdopted` | autoFix | — | every time | Values an earlier version stored in an older form were rewritten once at start into the current form without changing their meaning (soft-delete stamps from ISO text to epoch milliseconds; ISO-8601 dates padded to six fraction digits). |

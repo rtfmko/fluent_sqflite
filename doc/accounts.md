@@ -129,7 +129,8 @@ print('${r.moved} moved, ${r.merged} merged, ${r.kept} kept, ${r.entries} unsent
 Rows are the same when their server key matches, else when their primary key matches; a key the database makes
 (`AUTOINCREMENT`, the default `id`) is never matched: those rows get the next free key and every reference follows.
 Without a rule the target's row is kept. Moved rows count as unsent changes of the target; unsent event entries move
-with their idempotency key; deletions the source did not push yet are dropped. A row that clashes with a target row on
+with their idempotency key (those of an event route the target account does not have are dropped and counted in
+`droppedEntries`, while the sync engine runs); deletions the source did not push yet are dropped. A row that clashes with a target row on
 another UNIQUE column is the same row (settled by the rule, else the target's is kept); a row that matches two
 different target rows fails the move with `uniqueViolation`. Every account group is checked before anything is
 written, and the source is read in pages. Each group moves in one transaction; the source is deleted only after all of

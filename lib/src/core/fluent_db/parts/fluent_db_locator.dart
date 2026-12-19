@@ -43,7 +43,10 @@ extension _FluentDbLocator on FluentDb {
   /// (`FluentOutboxCore.accountsByDb`); entries the app or a test set itself stay.
   void _forgetAccountDbs({String? only}) {
     for (final String name in only != null ? [only] : List.of(_accountDbs)) {
-      if (_accountDbs.remove(name)) FluentOutboxCore.accountsByDb.remove(name);
+      if (_accountDbs.remove(name)) {
+        FluentOutboxCore.accountsByDb.remove(name);
+        FluentOutboxCore.routedDbs.remove(name);
+      }
     }
   }
 

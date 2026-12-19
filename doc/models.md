@@ -65,6 +65,15 @@ A `defaultValue` is stored like a saved value (the column's converter, an enum c
 when that changes the stored text of a default, the column's `DEFAULT` is updated on the next sync. A `double` NaN
 default throws a `FluentSchemaException`; infinity is allowed.
 
+A new `NOT NULL` column without a default on a table that already has rows stays nullable until every row has a value
+(`columnKeptNullable`). Give it a `backfill` (a value of the column's type, as it is stored; also on the `text`,
+`integer`, `real` and `boolean` factories) and the schema sync rebuilds the table with `NOT NULL` and fills the old rows
+with it, in the same start: `FluentDbColumn.text('status', isNotNull: true, backfill: 'new')`. The same holds for a
+nullable column that becomes `NOT NULL` while rows hold NULL (only those rows are filled). A backfill is not a default:
+later inserts must give a value. It is ignored on a nullable column and when a `defaultValue` is set; a wrong type
+throws a `FluentSchemaException`. Rows a `UNIQUE` / `CHECK` rule refuses after the fill go to the quarantine table, as in
+any rebuild.
+
 ## Keys
 
 The default key is an auto-increment `id`. Saving a model with `id: null` generates it; `model.primaryKeyValue`
@@ -208,7 +217,7 @@ A table that needs no own provider class is one call:
 final FluentProvider<Note> notes = FluentProvider<Note>.table('notes', sample: Note(title: ''), fromJson: Note.fromJson);
 ```
 
-`fromJson` is also used in a background isolate for big lists (pass a static or top-level function). One model in
+An `isolateFromJson` (a static or top-level function) is used for big lists only with `FluentConfig(isolateMapping: FluentIsolateMapping.always)`; measured, not recommended for light models. One model in
 several tables: choose with `FluentDb.providerOf<Note>(table: 'archived_notes')`. Sync (`FluentSyncable`) and other
 overrides still need a subclass.
 

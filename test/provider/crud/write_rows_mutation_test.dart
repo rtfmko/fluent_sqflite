@@ -3,7 +3,6 @@
 @Timeout(Duration(seconds: 20))
 library;
 
-import 'dart:async';
 
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';

@@ -99,26 +99,48 @@ void main() {
 
     test('never: on the UI isolate; slicing keeps the result complete and ordered', () async {
       final ReadingProvider p = ReadingProvider();
-      await db.open([p], fluentConfig: const FluentConfig(isolateMapping: FluentIsolateMapping.never, sliceAfterRows: 10, frameBudget: Duration.zero));
+      await db.open([p], fluentConfig: const FluentConfig(sliceAfterRows: 10, frameBudget: Duration.zero));
       await seed(p, 200);
       final List<Reading> all = await p.findAll(orderBy: 'id');
       expect([for (final Reading r in all) r.id], [for (int i = 1; i <= 200; i++) i]);
       expect(all.first.builtIn, isNot(startsWith('fluent_sqflite:')));
     });
 
-    test('smart: heavy lists move to an isolate after one measurement; without a factory a hint suggests one', () async {
+    test('the default is never: even a heavy list stays on the UI isolate, however often it is read, and no hint suggests an isolate', () async {
+      expect(const FluentConfig().isolateMapping, FluentIsolateMapping.never);
+      final List<FluentIssue> hints = [];
+      final sub = FluentDb.onIssue(types: {FluentIssueType.hint}).listen(hints.add);
       final ReadingProvider heavy = ReadingProvider(slow: const Duration(microseconds: 100));
       await db.open([heavy]);
       await seed(heavy, 150);
-      expect((await heavy.findAll()).first.builtIn, isNot(startsWith('fluent_sqflite:')), reason: 'first read is measured on the UI isolate');
-      expect((await heavy.findAll()).first.builtIn, startsWith('fluent_sqflite:'), reason: '~15 ms per list: mapped in the background');
-
-      final List<FluentIssue> hints = [];
-      final sub = FluentDb.onIssue(types: {FluentIssueType.hint}).listen(hints.add);
+      for (int i = 0; i < 3; i++) {
+        expect((await heavy.findAll()).first.builtIn, isNot(startsWith('fluent_sqflite:')), reason: 'read $i');
+      }
       final ReadingProvider noFactory = ReadingProvider(withFactory: false, slow: const Duration(microseconds: 100));
       await db.open([noFactory]);
       await seed(noFactory, 150);
       await noFactory.findAll();
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+      expect(hints.where((h) => h.key.startsWith('isolate:')), isEmpty);
+    });
+
+    test('smart (kept for old code) is the same as never: no isolate after any measurement', () async {
+      final ReadingProvider heavy = ReadingProvider(slow: const Duration(microseconds: 100));
+      await db.open([heavy], fluentConfig: const FluentConfig(isolateMapping: FluentIsolateMapping.smart));
+      await seed(heavy, 150);
+      for (int i = 0; i < 3; i++) {
+        expect((await heavy.findAll()).first.builtIn, isNot(startsWith('fluent_sqflite:')), reason: 'read $i');
+      }
+    });
+
+    test('always without an isolateFromJson still maps on the UI isolate and suggests one', () async {
+      final List<FluentIssue> hints = [];
+      final sub = FluentDb.onIssue(types: {FluentIssueType.hint}).listen(hints.add);
+      final ReadingProvider noFactory = ReadingProvider(withFactory: false);
+      await db.open([noFactory], fluentConfig: const FluentConfig(isolateMapping: FluentIsolateMapping.always));
+      await seed(noFactory, 120);
+      expect(await noFactory.findAll(), hasLength(120));
       await Future<void>.delayed(Duration.zero);
       await sub.cancel();
       expect(hints.where((h) => h.key.startsWith('isolate:')), hasLength(1));

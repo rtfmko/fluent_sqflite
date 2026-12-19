@@ -7,13 +7,13 @@ import 'dart:async';
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart' show Sqflite;
 
 import '../helpers/faults.dart';
 import '../helpers/guarantees.dart';
 import '../helpers/query_counter.dart';
 import '../helpers/relation_models.dart';
 import '../helpers/schema_models.dart';
-import 'package:sqflite/sqflite.dart' show Sqflite;
 
 const Duration _limit = Duration(seconds: 5);
 

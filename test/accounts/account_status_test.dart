@@ -285,6 +285,23 @@ void main() {
       expect(FluentDb.isOpen(dbKey: FluentDbKey('user_${FluentAccountIds.short('a')}')), isFalse);
     });
 
+    test('dev.8 B2: a closed file is read once; counted again only after something wrote to it', () async {
+      counter = await QueryCounter.install();
+      await init();
+      await FluentDb.signIn('a');
+      await Todo(title: 'kept').save();
+      await FluentDb.signIn('b');
+      await FluentDb.signOut(account: 'a', data: FluentAccountData.keep);
+      expect((await FluentDb.accountStatus('a')).unsent, 1);
+      counter!.reset();
+      expect((await FluentDb.accountStatus('a')).unsent, 1);
+      expect(counter!.statements, isEmpty, reason: 'the file did not change: no open, no statement');
+      await FluentDb.signIn('a');
+      await Todo(title: 'second').save();
+      await FluentDb.signOut(account: 'a', data: FluentAccountData.keep);
+      expect((await FluentDb.accountStatus('a')).unsent, 2, reason: 'the file changed: counted again');
+    });
+
     test('cost: two reads per synced table (rows, deletions) plus two for the outbox, per account database', () async {
       counter = await QueryCounter.install();
       await init();
@@ -331,6 +348,27 @@ void main() {
       expect(s.unsent, 1);
     });
 
+    test('dev.8 B1: the copies set aside by signIn(fresh: true) still count for the id until they are drained', () async {
+      await init();
+      await start();
+      await FluentDb.signIn('a');
+      api.down = true;
+      await Order(id: 1, status: 'new').save();
+      await sync!.syncNow();
+      await FluentDb.signOut();
+      expect((await FluentDb.accountStatus('a')).unsent, 1);
+      await FluentDb.signIn('a', fresh: true);
+      expect(await FluentDb.count<Order>(), 0, reason: 'a clean start');
+      final FluentAccountStatus own = await FluentDb.accountStatus('a');
+      expect(own.state, FluentAccountState.active);
+      expect(own.unsent, 1, reason: 'the copy of the earlier sign-in still has its change to send');
+      await Order(id: 2, status: 'new').save();
+      await sync!.syncNow();
+      await FluentDb.signOut();
+      await FluentDb.signIn('a', fresh: true);
+      expect((await FluentDb.accountStatus('a')).unsent, 2, reason: 'two copies, one change each');
+    });
+
     test('status equality and lastSyncAt pick the later time', () {
       final DateTime t1 = DateTime(2026, 1, 3);
       final DateTime t2 = DateTime(2026, 1, 4);
@@ -342,6 +380,30 @@ void main() {
       expect(FluentAccountStatus(accountId: 'a', state: FluentAccountState.open, lastSentAt: t2, lastPullAt: t1).lastSyncAt, t2);
       expect(FluentAccountStatus(accountId: 'a', state: FluentAccountState.open, lastSentAt: t1).lastSyncAt, t1);
       expect(FluentAccountStatus(accountId: 'a', state: FluentAccountState.open, lastPullAt: t1).lastSyncAt, t1);
+    });
+
+    test('a database that is closing is counted through its file, an open one through its connection', () async {
+      await init();
+      await FluentDb.signIn('a');
+      await FluentDb.signIn('b');
+      final String name = FluentDb.providerOf<Order>(account: 'a').db.path.split(RegExp(r'[\\/]')).last.replaceAll('.db', '');
+      final int start = FluentDbInternals.countedThroughFile;
+      await FluentDb.accountStatus('a');
+      expect(FluentDbInternals.countedThroughFile, start, reason: 'open: counted through its connection');
+      final Completer<void> held = Completer<void>(), release = Completer<void>();
+      FluentLifecycleHooks.beforeCloseDatabase.add((db) async {
+        if (db != name) return;
+        held.complete();
+        await release.future; // the database is closing but still registered
+      });
+      addTearDown(FluentLifecycleHooks.beforeCloseDatabase.clear);
+      final Future<bool> closing = FluentDbInternals.closeDatabase(FluentDbKey(name));
+      await held.future.timeout(const Duration(seconds: 10));
+      final Future<FluentAccountStatus> status = FluentDb.accountStatus('a');
+      release.complete();
+      expect((await status).accountId, 'a');
+      expect(await closing, isTrue);
+      expect(FluentDbInternals.countedThroughFile, greaterThan(start), reason: 'closing: counted through its file, not through a connection that is going away');
     });
   });
 

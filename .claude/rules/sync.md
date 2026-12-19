@@ -8,7 +8,7 @@ paths:
 # Sync
 
 - Mixins/extensions: `relations/`, `soft_delete/`, `timestamps/`, `sync/` (`FluentSyncable`). Sync internals live in
-  `parts/sync/fluent_sync_core.dart` (versions, tombstones, pull). Every local write of a syncable table must go
+  `parts/sync/fluent_sync_core.dart` (versions, pull) and `fluent_sync_rows.dart` (sync tables, tombstones). Every local write of a syncable table must go
   through `_setRows` / `_writeRows` / `_hardDeleteWhere` so `sync_version` / tombstones stay right; writes received
   from the server pass `synced: true` (`TableHelper.syncWrite`). Rows and deletions are matched with the server by
   `_serverKey` (`FluentTableConfig.serverKey`, else the primary key); only a `syncWithServer` pull moves the `since`

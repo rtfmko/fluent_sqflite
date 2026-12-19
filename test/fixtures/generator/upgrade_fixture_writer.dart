@@ -38,7 +38,6 @@ void main() {
         name: 'Ann',
         born: DateTime.utc(1980, 5, 17, 8, 30, 15, 123, 456),
         rating: 4.5,
-        active: true,
         books: [FxBook(id: 10, title: 'First', pages: 100), FxBook(id: 11, title: 'Second', pages: 250)],
         tags: [FxTag(id: 20, label: 'x'), FxTag(id: 21, label: 'y')],
       ),
@@ -50,8 +49,8 @@ void main() {
     await events.save(FxEvent(id: 2, at: DateTime.utc(2026, 2, 3, 4, 5, 6), note: 'second'));
     await todos.save(FxTodo(id: 1, text: 'pushed', done: true));
     await todos.save(FxTodo(id: 3, text: 'doomed'));
-    await todos.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => FluentPushResult<FxTodo>.accepted());
-    await todos.save(FxTodo(id: 2, text: 'pending', done: false));
+    await todos.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => const FluentPushResult<FxTodo>.accepted());
+    await todos.save(FxTodo(id: 2, text: 'pending'));
     await todos.deleteById(3); // a tombstone to push
     await todos.save(FxTodo(id: 1, text: 'pushed then edited', done: true)); // a synced row with a local edit
     await cached.save(FxCached(id: 1, value: 'fresh', timeToLive: const Duration(days: 3650)));

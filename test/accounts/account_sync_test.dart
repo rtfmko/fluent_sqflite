@@ -78,7 +78,7 @@ final FluentDbKey catalog = FluentDbKey('catalog');
 
 String dbOf(String id) => 'user_${FluentAccountIds.short(id)}';
 
-/// What the fake server received: "<route>:<account>:<order id>:<status>", and the todos pushed per account.
+/// What the fake server received: `<route>:<account>:<order id>:<status>`, and the todos pushed per account.
 class Api {
   final List<String> calls = [];
   final Map<String?, List<String>> pushed = {};

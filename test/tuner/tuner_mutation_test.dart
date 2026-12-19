@@ -2,7 +2,6 @@
 @Timeout(Duration(seconds: 20))
 library;
 
-import 'dart:async';
 
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -127,7 +126,7 @@ void main() {
     test('a display of 60 Hz keeps the configured budget and reports nothing', () async {
       await open(FluentTuning.full);
       FluentTuner.refreshRateProbe = () => 60;
-      expect(FluentTuner().frameBudget(FluentConfig(diagnostics: FluentDiagnostics(tuning: FluentTuning.full))), const FluentConfig().frameBudget);
+      expect(FluentTuner().frameBudget(const FluentConfig(diagnostics: FluentDiagnostics(tuning: FluentTuning.full))), const FluentConfig().frameBudget);
       await pumpEventQueue();
       expect(issues(FluentIssueKind.tuned).where((i) => i.subject == 'frameBudget'), isEmpty);
     });

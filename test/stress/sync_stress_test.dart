@@ -145,7 +145,7 @@ FluentSyncSetup setup(String db) => FluentSyncSetup(
     FluentRoute.event<Order>('status', when: (old, now) => now != null && old?.status != now.status, send: FluentSend.one(send), concurrency: 8, maxAttempts: 1000,
         window: const FluentWindow(quiet: Duration(hours: 1), maxWait: Duration(hours: 1), maxItems: 1 << 30)),
     FluentRoute.event<Order>('complete', when: (old, now) => now?.status == 'done' && old?.status != 'done', after: const ['status'], concurrency: 8, maxAttempts: 1000,
-        send: FluentSend.batch((b) async => [for (final FluentOutboxEntry<Order> e in b) await send(e)], max: 50),
+        send: FluentSend.batch((b) async => [for (final FluentOutboxEntry<Order> e in b) await send(e)]),
         window: const FluentWindow(quiet: Duration(hours: 1), maxWait: Duration(hours: 1), maxItems: 1 << 30)),
   ],
 );

@@ -291,7 +291,7 @@ void main() {
 
   group('windows and triggers', () {
     test('a window holds entries until quiet passes; the clock moving sends them', () async {
-      await start(setupWith(window: const FluentWindow(maxItems: 5, quiet: Duration(seconds: 10), maxWait: Duration(minutes: 1))));
+      await start(setupWith(window: const FluentWindow(maxItems: 5, maxWait: Duration(minutes: 1))));
       await orders.save(Order(id: 1, status: 'a'));
       await db.settle();
       await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -342,7 +342,7 @@ void main() {
 
     test('state route: a local write is pushed after its window; the start pulls', () async {
       api.serverTodos = [Todo(id: 100, title: 'from server')];
-      await start(setupWith(stateWindow: const FluentWindow(maxItems: 100, quiet: Duration(seconds: 2), maxWait: Duration(seconds: 30))));
+      await start(setupWith(stateWindow: const FluentWindow(maxItems: 100, quiet: Duration(seconds: 2))));
       expect((await todos.findById(100))?.title, 'from server');
       await todos.save(Todo(id: 1, title: 'local'));
       await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -409,8 +409,11 @@ void main() {
       await start();
       final int first = (await orders.db.rawQuery('SELECT alive_until FROM __fluent_sync_owner')).single['alive_until']! as int;
       db.clock.advance(const Duration(minutes: 2, seconds: 1));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      final int renewed = (await orders.db.rawQuery('SELECT alive_until FROM __fluent_sync_owner')).single['alive_until']! as int;
+      int renewed = first;
+      for (int i = 0; i < 300 && renewed == first; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10)); // the renewal runs on the engine's own turn
+        renewed = (await orders.db.rawQuery('SELECT alive_until FROM __fluent_sync_owner')).single['alive_until']! as int;
+      }
       expect(renewed, inInclusiveRange(first + 119000, first + 121000), reason: 'a full lease from the renewal on');
       await sync!.stop();
       sync = null;
@@ -722,7 +725,7 @@ void main() {
         sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], routes: [
           // One call at a time: the status route needs many rounds, the waiting route would be looked over in each.
           FluentRoute.event<Order>('status', when: (o, n) => n != null && o?.status != n.status, send: FluentSend.ok((e) async {}), window: hold),
-          FluentRoute.event<Order>('complete', when: (o, n) => n?.status == 'done' && o?.status != 'done', send: FluentSend.okBatch((b) async {}, max: 50), window: hold, concurrency: 4, after: const ['status']),
+          FluentRoute.event<Order>('complete', when: (o, n) => n?.status == 'done' && o?.status != 'done', send: FluentSend.okBatch((b) async {}), window: hold, concurrency: 4, after: const ['status']),
         ]));
         for (final String st in const ['new', 'done']) {
           await orders.saveAll([for (int i = 1; i <= 200; i++) Order(id: i, status: st)]);
@@ -751,7 +754,7 @@ void main() {
         final List<FluentSyncProgress> seen = [];
         final StreamSubscription<FluentSyncProgress> sub = sync!.progress.listen(seen.add);
         expect((await sync!.syncNow()).sent, 8);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await eventually(() => seen.isNotEmpty && seen.last.sent == 8 && !seen.last.running, reason: 'the last progress event: ${seen.join(' | ')}');
         await sub.cancel();
         final String dump = seen.join(' | ');
         expect(seen.map((p) => p.inFlight).reduce((a, b) => a > b ? a : b), lessThanOrEqualTo(2), reason: 'concurrency 2: $dump');
@@ -771,7 +774,7 @@ void main() {
       final List<FluentSyncProgress> seen = [];
       final StreamSubscription<FluentSyncProgress> sub = sync!.progress.listen(seen.add);
       expect((await sync!.syncNow()).sent, 8);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await eventually(() => seen.isNotEmpty && seen.last.sent == 8 && !seen.last.running, reason: 'the last progress event: ${seen.join(' | ')}');
       await sub.cancel();
       final String dump = seen.join(' | ');
       final List<int> sentSteps = [for (int i = 1; i < seen.length; i++) if (seen[i].sent != seen[i - 1].sent) seen[i].sent];
@@ -788,7 +791,7 @@ void main() {
       final List<FluentSyncProgress> seen = [];
       final StreamSubscription<FluentSyncProgress> sub = sync!.progress.listen(seen.add);
       await sync!.syncNow();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await eventually(() => seen.any((p) => p.running) && !seen.last.running, reason: 'a run was announced and ended: ${seen.join(' | ')}');
       await sub.cancel();
       final String dump = seen.join(' | ');
       expect(seen.first.running, isFalse, reason: 'the current state first: $dump');
@@ -1126,7 +1129,9 @@ void main() {
         expect(api.calls, hasLength(40));
         final List<String> ddl = [for (final String s in counter.statements) if (s.contains('__fluent_outbox') && RegExp('(CREATE|DROP) ').hasMatch(s)) s];
         expect(ddl, isEmpty, reason: ddl.take(3).join(' | '));
-        expect(counter.statements.where((s) => s.contains('sqlite_master')), isEmpty, reason: 'the outbox is looked for once per database, not per write');
+        // The outbox and the tombstone / sync-state tables are looked for once per database (the latter at the first write
+        // that needs them), never per write.
+        expect(counter.statements.where((s) => s.contains('sqlite_master')), hasLength(lessThanOrEqualTo(1)), reason: 'looked for once per database, not per write');
       } finally {
         counter.uninstall();
       }
@@ -1146,7 +1151,7 @@ void main() {
     });
 
     test('FluentDb.close stops auto sync (no timer survives)', () async {
-      await start(setupWith(window: const FluentWindow(quiet: Duration(seconds: 10), maxWait: Duration(minutes: 1))));
+      await start(setupWith(window: const FluentWindow(maxWait: Duration(minutes: 1))));
       await orders.save(Order(id: 1, status: 'a'));
       await db.close();
       db.clock.advance(const Duration(minutes: 5));

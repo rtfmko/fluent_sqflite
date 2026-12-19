@@ -176,13 +176,21 @@ void main() {
       await FluentDb.signIn('a');
       await FluentDb.signIn('b');
       await settle();
-      final StreamSubscription<List<Item>> pinned = FluentDb.watch<Item>(account: 'a').listen((_) {});
+      // The first event proves the watch is running (no fixed wait: a phone is slower than the wait was).
+      final Completer<void> first = Completer<void>();
+      final StreamSubscription<List<Item>> pinned = FluentDb.watch<Item>(account: 'a').listen((_) {
+        if (!first.isCompleted) first.complete();
+      });
       addTearDown(pinned.cancel);
+      await first.future.timeout(const Duration(seconds: 10));
       await settle();
       expect(FluentDbInternals.openAccounts, {'a', 'b'}, reason: 'a watch keeps a open');
       expect(issues.where((i) => i.kind == FluentIssueKind.accountsOverLimit), hasLength(1));
       await pinned.cancel();
       await settle();
+      for (int i = 0; i < 300 && FluentDbInternals.openAccounts.length > 1; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10)); // the idle close is an account operation of its own
+      }
       expect(FluentDbInternals.openAccounts, {'b'}, reason: 'over the limit: closed as soon as idle');
     });
 

@@ -1,0 +1,612 @@
+// Copyright 2026 RTFM. All rights reserved.
+// Use of this source code is governed by an Apache-2.0 license that can be
+// found in the LICENSE file.
+// ignore_for_file: avoid_redundant_argument_values
+
+part of '../fluent_db.dart';
+
+// Owns `init`: opening the files of each group, start-up checks of the configuration and the failures of opening.
+
+extension _FluentDbInit on FluentDb {
+  /// [FluentDb.init]: opens, syncs and registers every group. A failing group closes every database this call opened;
+  /// with `resetOnSchemaError` (and not [isRetry]) its file is deleted and the whole init runs once more.
+  Future<void> _init(Iterable<FluentGroup> groups, FluentConfig requested, {required bool isRetry}) async {
+    if (_isInitialized) return;
+
+    // The caller's Iterable may be single-use: it is read once, the retry (resetOnSchemaError) reuses this list.
+    final List<FluentGroup> groupList = groups.toList(growable: false);
+    final Stopwatch stopwatch = Stopwatch()..start();
+    final Map<String, FluentGroup> uniqueGroupsMap = {};
+    // Account groups open no file here: each account's database is opened when that account is used.
+    final Map<String, FluentAccountGroup> accountGroups = {};
+
+    for (final FluentGroup g in groupList) {
+      if (g.providerList.isEmpty) continue;
+      if (g is FluentAccountGroup) {
+        _refuseUnsafeName(g.dbKey, tag: 'FluentDb:init');
+        if (accountGroups.containsKey(g.name)) {
+          FluentLog.issue(
+            FluentIssueKind.duplicateGroup,
+            'Found duplicate account group "${g.name}". Only the first will be used.',
+            database: g.name,
+            tag: 'FluentDb:init',
+            hint: 'Declare each FluentGroup.account(name: ...) once.',
+          );
+        } else {
+          accountGroups[g.name] = g;
+        }
+        continue;
+      }
+
+      final String dbName = g.dbKey.dbName;
+
+      _refuseUnsafeName(g.dbKey, tag: 'FluentDb:init');
+
+      if (uniqueGroupsMap.containsKey(dbName)) {
+        FluentLog.issue(
+          FluentIssueKind.duplicateGroup,
+          'Found duplicate FluentGroup for database "$dbName". Only the first will be used.',
+          database: dbName,
+          tag: 'FluentDb:init',
+          hint:
+              'Each database name must be unique within the initialization registry. '
+              'Multiple FluentGroup instances targeting the same database name are ignored. '
+              'Verify your "init" call parameters to ensure each database is defined exactly once.',
+          context: {'dbName': dbName},
+        );
+      } else {
+        uniqueGroupsMap[dbName] = g;
+      }
+    }
+
+    for (final FluentGroup g in uniqueGroupsMap.values) {
+      _refuseReservedName(g, accountGroups.values, tag: 'FluentDb:init');
+    }
+    _refuseMixedZones(uniqueGroupsMap.values, accountGroups.values, tag: 'FluentDb:init');
+
+    if (uniqueGroupsMap.isEmpty && accountGroups.isEmpty) {
+      FluentLog.issue(
+        FluentIssueKind.noGroups,
+        'No active groups with DAOs provided.',
+        tag: 'FluentDb:init',
+        hint:
+            'The initialization registry is empty. Ensure that you are passing a non-empty iterable of FluentGroup instances to FluentDb.init(). '
+            'If you intended to start with no databases, ignore this warning; otherwise, check your dependency injection or group provider setup.',
+      );
+      return;
+    }
+
+    for (final String name in uniqueGroupsMap.keys.toList()) {
+      uniqueGroupsMap[name] = _checkedGroup(uniqueGroupsMap[name]!);
+    }
+
+    _refuseSharedProviders(uniqueGroupsMap.values, tag: 'FluentDb:init');
+
+    final FluentConfig config = FluentDb._checkedConfig(requested);
+    FluentDb._lastConfig = [...uniqueGroupsMap.values, ...accountGroups.values];
+    FluentDb._lastFluentConfig = config;
+    _setAccountGroups(accountGroups.values);
+    FluentEngine().applyConfig(config);
+    // The settings of every database are known to the engine before the first schema sync and relation graph run: the
+    // hints they raise follow the diagnostics of their own database.
+    FluentEngine().preloadDbConfigs({for (final FluentGroup g in uniqueGroupsMap.values) g.dbKey.dbName: g.config});
+
+    final Map<String, FluentDbConfig> dbConfigs = {};
+    final Map<String, Database> dbNameWithDb = {};
+    final Map<String, Map<String, int>> dbRelationsCount = {};
+    final Map<String, List<Map<String, Object?>>> stats = {};
+    final Set<String> persistStats = {};
+
+
+    _readAppState(); // read pools are not opened for an app started in the background
+    for (final FluentGroup group in uniqueGroupsMap.values) {
+      final String currentDbName = group.dbKey.dbName;
+
+      try {
+        final ({Map<String, int> relations, List<Map<String, Object?>>? stats}) opened = await _openGroupFiles(
+          group,
+          config,
+          opened: (db) => dbNameWithDb[currentDbName] = db,
+        );
+        dbConfigs[currentDbName] = group.config;
+        dbRelationsCount[currentDbName] = opened.relations;
+        if (opened.stats != null) {
+          stats[currentDbName] = opened.stats!;
+          persistStats.add(currentDbName);
+        }
+      } catch (e, st) {
+        final FluentException failure = _initFailure(e, st, currentDbName, isRetry: isRetry);
+
+        // A refused plan is a decision, a busy / locked file is in use, a read-only file is prebuilt: none of them is a
+        // broken file, so none deletes the database.
+        if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group)) {
+          // Every database this call opened is closed (the retry opens them again), then the failing file is deleted.
+          await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
+          final Object? left = await _deleteDatabaseFile(group);
+          if (left != null) {
+            // The file is still there: opening it again would fail the same way, and nothing was recreated.
+            FluentLog.issue(
+              FluentIssueKind.fileDeleteFailed,
+              'The file of database "$currentDbName" could not be deleted, so it was not recreated (resetOnSchemaError: true).',
+              database: currentDbName,
+              tag: 'FluentDb:init',
+              hint: 'Another process or connection probably holds the file. Close it, or delete the file by hand, and start again.',
+              error: left,
+            );
+            FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
+            Error.throwWithStackTrace(failure, st);
+          }
+          FluentLog.issue(
+            FluentIssueKind.databaseRecreated,
+            'Recreated database "$currentDbName" after an initialization failure (resetOnSchemaError: true). All its data was deleted.',
+            database: currentDbName,
+            tag: 'FluentDb:init',
+            hint: 'Only use resetOnSchemaError for data that can be downloaded again (caches).',
+            context: {'dbName': currentDbName},
+          );
+
+          uniqueGroupsMap.clear();
+          _reset();
+
+          return await _init(groupList, config, isRetry: true);
+        } else {
+          stopwatch.stop();
+          // Nothing stays half open: the databases this call opened before the failure are closed again.
+          await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
+          FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
+          Error.throwWithStackTrace(failure, st);
+        }
+      }
+    }
+
+    FluentLog.debug('Registry: Spawning FluentDb...', tag: 'FluentDb:init');
+
+    try {
+      await FluentEngine().initMultiple(
+        configs: dbConfigs,
+        dbRelationsCount: dbRelationsCount,
+        dbNameWithDb: dbNameWithDb,
+        stats: stats,
+        persistStats: persistStats,
+      );
+      for (final FluentGroup group in uniqueGroupsMap.values) {
+        final Database? main = dbNameWithDb[group.dbKey.dbName];
+        if (main == null) continue;
+        final List<Database> readers = _wantsReaders(group.dbKey.dbName) ? await _openReadConnections(group, main, config) : const [];
+        FluentEngine().attachReaders(group.dbKey.dbName, readers);
+        FluentLog.debug(
+          'Database "${group.dbKey.dbName}" ready',
+          tag: 'FluentDb:init',
+          context: {'readConnections': readers.length, 'diagnostics': '${group.config.diagnostics ?? config.diagnostics}'},
+        );
+      }
+      if (!FluentLifecycleHooks.workerMode) await FluentTuner().start(dbNameWithDb);
+    } catch (e, st) {
+      // Nothing stays half started: the engine stops and the databases this call opened are closed again.
+      final FluentException failure = e is FluentException
+          ? e
+          : FluentEngineException('The databases could not be started: ${FluentLog.redact('$e')}', hint: 'Usually a file another process holds. Fix the cause and call FluentDb.init again.', cause: e, stackTrace: st);
+      FluentLog.report(failure, tag: 'FluentDb:init');
+      await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
+      FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
+      Error.throwWithStackTrace(failure, st);
+    }
+    if (!FluentLifecycleHooks.workerMode) unawaited(_deleteLegacyStatsDb());
+
+    _isInitialized = true;
+    _signalAccounts(); // account databases a restart opened again: their pinned watches go on
+    stopwatch.stop();
+    FluentLog.info('Registry: Initialization complete in ${stopwatch.elapsedMilliseconds}ms', tag: 'FluentDb:init', context: {'totalGroups': uniqueGroupsMap.length});
+
+    if (!FluentLifecycleHooks.workerMode) unawaited(_purgeSoftDeletedGlobal(afterOpen: true));
+    _restartTimers(config);
+  }
+
+  /// Opens, checks and syncs the file of one [group] (the part of [FluentDb.init] that is the same for every database,
+  /// also for one opened at run time): registers its providers, builds the relation graph, opens the main connection
+  /// ([opened] gets it at once, so a failure later can close it), then syncs the schema and runs the start-up clean-up
+  /// (a read-only file and a background worker only check it). Returns the relations per table and, when the cost model
+  /// keeps its measurements in the file, the stored query costs. Throws what failed (the caller maps it).
+  Future<({Map<String, int> relations, List<Map<String, Object?>>? stats})> _openGroupFiles(
+    FluentGroup group,
+    FluentConfig config, {
+    required void Function(Database db) opened,
+  }) async {
+    final String currentDbName = group.dbKey.dbName;
+    List<Map<String, Object?>>? loadedStats;
+    FluentLog.debug('Initializing database group: $currentDbName', tag: 'FluentDb:init');
+
+    for (final FluentProvider dao in group.providerList) {
+      dao.setDbName(currentDbName);
+      dao.registerSelf(_register);
+    }
+    _warnSharedModelTypes(group);
+
+    final List<String> tableNames = [];
+    final Map<String, int> relationsManifest = {};
+
+    // Resolve relations once for the whole group: columns, link tables, delete rules.
+    buildFluentRelationGraph(
+      group.providerList,
+      foreignKeysEnabled: group.config.enableForeignKeys,
+      autoFallback: group.autoRelationFallback,
+      indexReferences: group.config.indexReferences ?? config.indexReferences,
+      autoRelations: group.config.autoRelations ?? config.autoRelations,
+    );
+
+    for (final FluentProvider dao in group.providerList) {
+      dao.refreshSchema();
+      tableNames.add(dao.tableName);
+      relationsManifest[dao.tableName] = dao.relationLinks.length;
+    }
+
+    group.providerList.forEach(FluentAnalyzer().onSchema);
+
+    final List<FluentProvider> sortedDaos = _getSortedProviders(group.providerList);
+    FluentLog.debug('Group "$currentDbName": Relations established and sorted.', tag: 'FluentDb:init');
+
+    final String path = await group.resolvePath();
+
+    if (group.inMemory && group.readOnly) {
+      FluentLog.issue(
+        FluentIssueKind.configFallback,
+        'Database "$currentDbName" is in memory and read-only; it is opened writable (an empty read-only database is useless).',
+        database: currentDbName,
+        tag: 'FluentDb:init',
+        hint: 'Remove readOnly: true, or drop inMemory: true to open a prebuilt file read-only.',
+      );
+    }
+    final bool readOnly = group.readOnly && !group.inMemory;
+
+    if (readOnly && !await databaseFactory.databaseExists(path)) {
+      throw FluentConfigException(
+        'Read-only database "$currentDbName" does not exist${FluentLog.showSqlArguments ? ' at $path' : ''}.',
+        code: FluentErrorCode.databaseNotFound,
+        hint: 'Copy the prebuilt database file to FluentGroup.resolvePath() before init, or set readOnly: false to create it.',
+      );
+    }
+
+    if (group.directory != null && !group.inMemory) {
+      final String dir = group.directory!;
+      await Directory(isAbsolute(dir) ? dir : join(await getDatabasesPath(), dir)).create(recursive: true);
+    }
+
+    if (!group.inMemory) await _refuseDamagedFile(path, currentDbName);
+    final Database db = FluentStatementCounter.track(readOnly
+        ? await openDatabase(path, readOnly: true, onConfigure: (db) => _applyPerformanceConfig(db, group.config))
+        : await openDatabase(
+      path,
+      version: 1,
+      // Every in-memory group is its own database (a shared instance would mix the groups).
+      singleInstance: !group.inMemory,
+      // Tables are created by the schema sync below (no separate onCreate pass).
+      onConfigure: (db) => _applyPerformanceConfig(db, group.config, isFullConfig: true),
+    ));
+
+    opened(db);
+
+    for (final FluentProvider dao in group.providerList) {
+      dao.setDb(db);
+    }
+    if (group is FluentAccountDatabase) await _claimAccountFile(db, group);
+
+    if (readOnly) {
+      FluentLog.info('Database "$currentDbName" opened read-only: schema sync, migrations and maintenance skipped.', tag: 'FluentDb:init');
+      await FluentRelationSchema.keepOneToOneSides(db, group.providerList);
+      // The full-text index the file was built with is used as it is (it cannot be created here).
+      for (final FluentProvider dao in group.providerList) {
+        await dao.adoptFullText(db, group.config.fullText);
+      }
+      await FluentProviderInternals.detectRowFlagsOf(db, group.providerList);
+    } else if (FluentLifecycleHooks.workerMode) {
+      // A background worker only syncs: the file is used as the app left it, or not at all.
+      final FluentSchemaSyncContext ctx = await _schemaContext(db, group, null);
+      if (!await fluentSchemaUpToDate(db, sortedDaos, ctx)) {
+        throw FluentSchemaException(
+          'The schema of "$currentDbName" differs from the models; a background worker never migrates.',
+          code: FluentErrorCode.migrationRefused,
+          hint: 'The app migrates it on its next start (an app update not opened yet); the worker syncs after that.',
+        );
+      }
+      // Only what saving the server's rows needs (relation sides); no full-text or row-flag probes (their defaults
+      // are the safe ones), no stats, no maintenance.
+      await FluentRelationSchema.keepOneToOneSides(db, group.providerList);
+    } else {
+      FluentLog.debug('Syncing schema and maintenance for $currentDbName', tag: 'FluentDb:init');
+      final bool danglingReferences = await _syncSchema(db, group, sortedProviders: sortedDaos);
+      // The probes come first: the maintenance cleans only the tables that hold rows with an expiry (a start of an
+      // unchanged database wrote a BEGIN, a DELETE and a COMMIT per table for nothing).
+      await FluentProviderInternals.detectRowFlagsOf(db, group.providerList);
+      if (!FluentLifecycleHooks.workerMode) await _runInitialMaintenance(group, cleanOrphans: danglingReferences || !group.config.enableForeignKeys);
+      // What the probes saw: a commit of another connection later (a worker isolate) is noticed by the version.
+      if (!group.inMemory) FluentEngine().noteDataVersion(currentDbName, Sqflite.firstIntValue(await db.rawQuery('PRAGMA data_version')) ?? 0);
+      if (!group.inMemory && (group.config.diagnostics ?? config.diagnostics).costModel) loadedStats = await _loadStats(db, currentDbName);
+    }
+    return (relations: relationsManifest, stats: loadedStats);
+  }
+
+  /// The typed error of a database that failed to open (in [FluentDb.init] or at run time), logged once as an
+  /// `initFailed` issue: a [FluentException] stays as it is, a damaged file becomes `databaseCorrupt`, anything else a
+  /// [FluentConfigException] that keeps the original as its cause.
+  FluentException _initFailure(Object e, StackTrace st, String dbName, {required bool isRetry}) {
+    const String keepHint =
+        'The database file was left untouched. Fix the cause and start again; for throw-away caches '
+        'FluentGroup(resetOnSchemaError: true) recreates the file automatically.';
+    final bool corrupt = TableHelper.isCorrupt(e);
+    final FluentException failure = e is FluentException && (!corrupt || e.code == FluentErrorCode.databaseCorrupt)
+        ? e
+        : corrupt
+        ? FluentConfigException(
+            'Database "$dbName" is damaged or not a database: ${FluentLog.redact('${e is FluentException ? e.cause ?? e : e}')}',
+            code: FluentErrorCode.databaseCorrupt,
+            hint:
+                'Restore the file from a backup, or start with an empty database: FluentGroup(resetOnSchemaError: true) recreates it '
+                '(all data in the file is lost then; the library never deletes the file on its own).',
+            cause: e is FluentException ? e.cause ?? e : e,
+            stackTrace: st,
+          )
+        : FluentConfigException(
+            'Database "$dbName" could not be opened: ${FluentLog.redact('$e')}',
+            hint: 'Usually a corrupted or locked file, or a constraint the existing data violates. $keepHint',
+            cause: e,
+            stackTrace: st,
+          );
+    // Logged once, as the issue: it carries the error, so nothing logs the exception again on its way to the caller.
+    FluentLog.issue(
+      FluentIssueKind.initFailed,
+      'Initialization of database "$dbName" failed (${failure.code.name}).',
+      database: dbName,
+      tag: 'FluentDb:init',
+      hint: failure.hint ?? keepHint,
+      context: {'isRetry': isRetry},
+      error: failure,
+      stackTrace: st,
+    );
+    return failure;
+  }
+
+  /// Whether deleting the file of [group] can fix [failure] (`resetOnSchemaError`): not for a refused plan, a missing
+  /// read-only file, a read-only group, or a file another connection holds (busy / locked).
+  bool _recreateFixes(FluentException failure, FluentGroup group) {
+    if (failure is _FluentAccountMismatch) return false; // another account's data: never deleted
+    if (group.readOnly && !group.inMemory) return false;
+    if (group.inMemory) return false; // no file to recreate
+    if (failure.code == FluentErrorCode.migrationRefused || failure.code == FluentErrorCode.databaseNotFound) return false;
+    final RegExp inUse = RegExp(r'database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED|database is busy', caseSensitive: false);
+    return !inUse.hasMatch('${failure.message} ${failure.cause ?? ''}');
+  }
+
+  /// (Re)starts the periodic trash purge and `PRAGMA optimize` of [config] (only while initialized).
+  void _restartTimers(FluentConfig config) {
+    _trashPurgeTimer?.cancel();
+    _optimizeTimer?.cancel();
+    _trashPurgeTimer = _optimizeTimer = null;
+    if (!_isInitialized || FluentLifecycleHooks.workerMode) return;
+    final Duration? purgeEvery = config.trashPurgeInterval;
+    // Library time (FluentClock): tests move them with the clock instead of waiting.
+    if (purgeEvery != null) _trashPurgeTimer = FluentClockTimer(purgeEvery, _purgeSoftDeletedGlobal, tag: 'FluentDb:purge');
+    final Duration? optimizeEvery = config.optimizeInterval;
+    if (optimizeEvery != null) _optimizeTimer = FluentClockTimer(optimizeEvery, _optimizeAll, tag: 'FluentDb:optimize');
+  }
+
+  /// [group] with every setting that cannot work replaced by a safe value (a `configFallback` warning each): a negative
+  /// `archiveRetention` would purge every archived column at once, a negative `historyLimit` / `busyTimeout` /
+  /// `readConnections` has no meaning.
+  FluentGroup _checkedGroup(FluentGroup group) {
+    final String name = group.dbKey.dbName;
+    void fixed(String setting, String message, String hint) => FluentLog.issue(FluentIssueKind.configFallback, message, database: name, subject: setting, tag: 'FluentDb:config', hint: hint);
+
+    Duration? archive = group.archiveRetention;
+    int history = group.historyLimit;
+    FluentDbConfig cfg = group.config;
+    if (archive != null && archive.isNegative) {
+      archive = const Duration(days: 30);
+      fixed('archiveRetention', 'FluentGroup.archiveRetention of "$name" is negative; the default (${archive.inDays} days) is used instead of purging every archived column at once.', 'Use a positive Duration, or null to keep archived columns until purgeArchivedColumns.');
+    }
+    if (history < 1) {
+      history = 100;
+      fixed('historyLimit', 'FluentGroup.historyLimit of "$name" is ${group.historyLimit}; at least one history entry per table is kept, the default (100) is used.', 'Use a positive number, e.g. FluentGroup(historyLimit: 100).');
+    }
+    final Duration? busy = cfg.busyTimeout;
+    final int? readers = cfg.readConnections;
+    final bool badBusy = busy != null && busy.isNegative;
+    final bool badReaders = readers != null && (readers < 0 || readers > 4);
+    if (badBusy || badReaders) {
+      if (badBusy) fixed('busyTimeout', 'FluentDbConfig.busyTimeout of "$name" is negative; the default (5 s) is used.', 'Use a positive Duration, or null to leave the SQLite default.');
+      if (badReaders) fixed('readConnections', 'FluentDbConfig.readConnections of "$name" is $readers; the pool has 0 to 4 connections, so ${readers < 0 ? 0 : 4} is used.', 'Set FluentDbConfig(readConnections: n) with n from 0 to 4.');
+      cfg = cfg.withLimits(busyTimeout: badBusy ? const Duration(seconds: 5) : busy, readConnections: badReaders ? (readers < 0 ? 0 : 4) : readers);
+    }
+    if (identical(cfg, group.config) && identical(archive, group.archiveRetention) && history == group.historyLimit) return group;
+    return group.copyWith(config: cfg, archiveRetention: archive, historyLimit: history);
+  }
+
+  /// Opens the read pool of [group] (`readConnections` of the group, else of `FluentConfig`): only for a database
+  /// file in WAL mode. Any problem leaves the pool empty (reads use the main connection) with a warning.
+  Future<List<Database>> _openReadConnections(FluentGroup group, Database main, FluentConfig config) async {
+    final FluentDbConfig cfg = group.config;
+    // A background worker reads little: no extra connections.
+    final int count = FluentLifecycleHooks.workerMode ? 0 : (cfg.readConnections ?? config.readConnections ?? FluentTuner.readConnections(group, config)).clamp(0, 4);
+    if (group.inMemory || count == 0) return const [];
+    final List<Database> readers = [];
+    try {
+      final List<Map<String, Object?>> mode = await main.rawQuery('PRAGMA journal_mode');
+      if (mode.isEmpty || mode.first.values.first.toString().toLowerCase() != 'wal') {
+        FluentLog.debug('No read pool for "${group.dbKey.dbName}": the database is not in WAL mode', tag: 'FluentDb:readers');
+        return const [];
+      }
+      final String path = await group.resolvePath();
+      for (int i = 0; i < count; i++) {
+        readers.add(FluentStatementCounter.track(await openDatabase(path, readOnly: true, singleInstance: false, onConfigure: (db) => _applyPerformanceConfig(db, cfg))));
+      }
+      return readers;
+    } catch (e, st) {
+      for (final Database r in readers) {
+        await r.close();
+      }
+      FluentLog.issue(
+        FluentIssueKind.readPoolFallback,
+        'Read connections of "${group.dbKey.dbName}" could not be opened; reads run on the main connection.',
+        database: group.dbKey.dbName,
+        tag: 'FluentDb:readers',
+        hint: 'Everything keeps working, only reads do not run in parallel. Set FluentDbConfig(readConnections: 0) to skip them.',
+        error: e,
+        stackTrace: st,
+      );
+      return const [];
+    }
+  }
+
+  /// The measured query costs kept in [db] (its `__fluent_stats` table, created when missing). A failure only means the
+  /// costs are measured again.
+  Future<List<Map<String, Object?>>> _loadStats(Database db, String dbName) async {
+    try {
+      try {
+        return await db.query(FluentTableStatsTracker.table);
+      } on DatabaseException {
+        // First start: no measurements yet.
+        await db.execute(FluentTableStatsTracker.createTableSql);
+        return const [];
+      }
+    } catch (e) {
+      FluentLog.debug('Query stats of "$dbName" not loaded (measured again): $e', tag: 'FluentDb:stats');
+      return const [];
+    }
+  }
+
+  /// Deletes the telemetry file of earlier versions (`fluent_system.db`); it only held measurements. The name now
+  /// belongs to the account registry, so a file that holds accounts is kept (`FluentAccountRegistry.deleteLegacyFile`).
+  /// Earlier versions only ever wrote it to the default databases folder; no group can have that name.
+  Future<void> _deleteLegacyStatsDb() async {
+    try {
+      await FluentAccountRegistry.instance.deleteLegacyFile();
+    } catch (e) {
+      FluentLog.debug('Old telemetry file not deleted: ${FluentLog.redact('$e')}', tag: 'FluentDb:stats');
+    }
+  }
+
+  /// Refuses a provider instance listed in two groups (in [groups], or already registered in another open database):
+  /// it holds one database name and connection, so the last group would silently win.
+  void _refuseSharedProviders(Iterable<FluentGroup> groups, {required String tag}) {
+    final Map<FluentProvider, String> owner = Map<FluentProvider, String>.identity();
+    for (final MapEntry<String, _FluentProviderIndex> e in _groupedRegistry.entries) {
+      for (final FluentProvider p in e.value.all) {
+        owner[p] = e.key;
+      }
+    }
+    for (final FluentGroup g in groups) {
+      final String name = g.dbKey.dbName;
+      for (final FluentProvider p in g.providerList) {
+        final String? other = owner[p];
+        if (other != null && other != name) {
+          throw FluentLog.raise(
+            FluentConfigException(
+              'The provider ${p.runtimeType} (table "${p.tableName}") is listed in two databases ("$other" and "$name"); one instance can only belong to one.',
+              hint: 'Create one provider instance per group, e.g. CacheNotes() and MainNotes(), or two instances of the same class.',
+            ),
+            tag: tag,
+          );
+        }
+        owner[p] = name;
+      }
+    }
+  }
+
+  /// Deletes the file of [group] and checks that it is really gone (sqflite swallows delete errors). Returns `null`
+  /// when it is gone, else the error (or a description) of why it stayed. An in-memory group has no file.
+  Future<Object?> _deleteDatabaseFile(FluentGroup group) async {
+    if (group.inMemory) return null;
+    Object? error;
+    String? path;
+    try {
+      path = await group.resolvePath();
+      await FluentLifecycleHooks.deleteFile(path);
+    } catch (e) {
+      error = e;
+    }
+    if (path == null) return error;
+    try {
+      if (await _fileStillThere(path)) return error ?? 'the file is still there after the delete';
+    } catch (e) {
+      return error ?? e;
+    }
+    return null;
+  }
+
+  /// Whether a file exists at [path] (any content: a damaged file is not a database for sqflite, but it is a file).
+  Future<bool> _fileStillThere(String path) async {
+    if (await databaseFactory.databaseExists(path)) return true;
+    final RegExp separator = RegExp(r'[\\/]');
+    final String name = path.split(separator).last;
+    final Directory folder = Directory(path).parent;
+    if (!folder.existsSync()) return false;
+    await for (final entity in folder.list()) {
+      if (entity.path.split(separator).last == name) return true;
+    }
+    return false;
+  }
+
+  /// One model type stored by several providers (in different tables) works through the providers themselves, but not
+  /// through calls that find the provider by model type (`FluentDb.find<T>()`, relations to `T`): warn once at init.
+  void _warnSharedModelTypes(FluentGroup group) {
+    final Map<Type, List<FluentProvider>> byType = {};
+    for (final FluentProvider p in group.providerList) {
+      byType.putIfAbsent(p.modelType, () => []).add(p);
+    }
+    for (final MapEntry<Type, List<FluentProvider>> e in byType.entries.where((e) => e.value.length > 1)) {
+      final String providers = e.value.map((p) => '${p.runtimeType} → ${p.tableName}').join(', ');
+      FluentLog.issue(
+        FluentIssueKind.sharedModelType,
+        '${e.key} is stored in ${e.value.length} tables of "${group.dbKey.dbName}" ($providers).',
+        database: group.dbKey.dbName,
+        tag: 'FluentDb:init',
+        hint: 'This works through each provider, or FluentDb.providerOf<${e.key}>(table: \'${e.value.last.tableName}\').find(...). Calls by model type '
+            '(FluentDb.find<${e.key}>(), model.save(), relations to ${e.key}) cannot choose a table and fail. If that is not intended, '
+            'give each table its own model type (class Archived${e.key} extends ${e.key}).',
+      );
+    }
+  }
+
+  /// [providers] ordered so that referenced tables come before the tables referencing them (depth-first). A cycle is
+  /// reported (`circularReference`) and broken where it is found.
+  List<FluentProvider> _getSortedProviders(Set<FluentProvider> providers) {
+    final List<FluentProvider> sorted = [];
+    final Set<FluentProvider> visited = {};
+    final Set<FluentProvider> visiting = {};
+
+    void visit(FluentProvider provider) {
+      if (visited.contains(provider)) return;
+
+      if (visiting.contains(provider)) {
+        FluentLog.issue(
+          FluentIssueKind.circularReference,
+          'Circular dependency detected for table "${provider.tableName}"',
+          table: provider.tableName,
+          tag: 'FluentDb:getSorted',
+          hint: 'The model graph contains a cycle. Ensure that foreign key constraints are not mutually dependent.',
+          context: {'table': provider.tableName},
+        );
+        return;
+      }
+
+      visiting.add(provider);
+      FluentLog.debug('Visiting provider', tag: 'FluentDb:getSorted', context: {'table': provider.tableName});
+
+      // Referenced tables first (Article.author → people is created before articles).
+      for (final FluentRelationLink link in provider.relationLinks) {
+        if (!link.isReference || identical(link.target, provider)) continue;
+        if (providers.contains(link.target)) visit(link.target);
+      }
+
+      visiting.remove(provider);
+      visited.add(provider);
+      sorted.add(provider);
+
+      FluentLog.debug('Sorted provider appended', tag: 'FluentDb:getSorted', context: {'table': provider.tableName});
+    }
+
+    FluentLog.debug('Starting topological sort of providers', tag: 'FluentDb:getSorted', context: {'count': providers.length});
+    providers.forEach(visit);
+    FluentLog.debug('Topological sort completed', tag: 'FluentDb:getSorted');
+    return sorted;
+  }
+}

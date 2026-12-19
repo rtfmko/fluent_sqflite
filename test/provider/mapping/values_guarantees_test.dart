@@ -7,10 +7,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show Color, Locale;
 
-import 'package:flutter/material.dart' show TimeOfDay;
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/material.dart' show TimeOfDay;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/fuzz.dart';
@@ -315,7 +315,7 @@ void main() {
           final VProvider p = await open(c, mode, format);
           final List<Object> values = valuesFor(c, mode);
           final List<VModel> models = [for (int i = 0; i < values.length; i++) p.row(id: i + 1, v: values[i])];
-          await p.saveAll([...models, p.row(id: values.length + 1, v: null)]);
+          await p.saveAll([...models, p.row(id: values.length + 1)]);
 
           final List<VModel> back = await p.find(orderBy: 'id');
           expect(back, hasLength(values.length + 1));

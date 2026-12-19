@@ -692,6 +692,10 @@ void main() {
     expect(group.copyWith(archiveRetention: null).archiveRetention, isNull);
     expect(group.copyWith(historyLimit: 5).archiveRetention, group.archiveRetention);
     expect(FluentDbColumn.text('note', defaultValue: 'x').copyWith(defaultValue: null).defaultValue, isNull);
+    expect(FluentDbColumn.text('source', isNotNull: true, backfill: 'import').backfill, 'import');
+    final FluentStatementCounter counter = FluentStatementCounter.install();
+    expect((counter.count, counter.reads, counter.writes), (0, 0, 0));
+    counter.uninstall();
   });
 
   test('audit 2 fixes: withTrash pluck / countDistinct, redacted errors, enum converter, NaN, FluentDb.trash', () async {

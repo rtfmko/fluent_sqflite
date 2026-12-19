@@ -64,6 +64,9 @@ extension _FluentDbMaintenance on FluentDb {
   Future<void> _runInitialMaintenance(FluentGroup group, {bool cleanOrphans = true}) async {
     if (group.providerList.isEmpty) return;
 
+    // Nothing to clean (no row with an expiry, references kept by SQLite): not even the empty transaction.
+    if (!cleanOrphans && !group.providerList.any((p) => p.mayExpire)) return;
+
     final Database db = group.providerList.first.db;
     FluentLog.debug('Starting hygiene maintenance for group "${group.dbKey.dbName}"', tag: 'FluentDb:maintenance');
     try {
@@ -75,7 +78,7 @@ extension _FluentDbMaintenance on FluentDb {
         for (final FluentProvider dao in group.providerList) {
           // 1. TTL Cleanup
           try {
-            await dao.clearExpired();
+            if (dao.mayExpire) await dao.clearExpired(); // the start probe found no row with an expiry: nothing to remove
             expiredCleaned++;
           } catch (e, st) {
             // Logged by the failed call; expired rows stay hidden from reads and are removed on the next start.
@@ -130,7 +133,11 @@ extension _FluentDbMaintenance on FluentDb {
   /// Deletes the trashed rows past their retention in every [FluentSoftDeletable] table (after `init` and on the
   /// `trashPurgeInterval` timer), or only in those of database [only] (after it was opened at run time). Databases the
   /// tuner keeps busy are skipped; a failing table does not stop the others.
-  Future<void> _purgeSoftDeletedGlobal({String? only}) async {
+  ///
+  /// [afterOpen]: the call follows the opening of a database, whose start just probed every table for trashed rows (`detectRowFlags`):
+  /// a table the probe found empty is skipped (its purge would be a BEGIN, a DELETE that finds nothing and a COMMIT at every start). The
+  /// timer does not skip: another executor (a sync worker) may have trashed rows since.
+  Future<void> _purgeSoftDeletedGlobal({String? only, bool afterOpen = false}) async {
     FluentLog.debug('Starting global soft-delete purge procedure', tag: 'FluentDb:purge');
 
     // A copy: close / init may change the registry while a purge waits.
@@ -138,6 +145,7 @@ extension _FluentDbMaintenance on FluentDb {
       if ((only != null && group.key != only) || group.value.all.isEmpty || _isReadOnly(group.key) || FluentTuner().defersMaintenance(group.key)) continue;
       if (_retiredAccounts.containsKey(FluentOutboxCore.accountsByDb[group.key])) continue; // deleted once drained
       for (final FluentProvider provider in group.value.all) {
+        if (afterOpen && !provider.mayHaveTrash) continue;
         try {
           await provider.purgeTrash(); // nothing (no call queued) for tables without soft delete
         } catch (e, s) {

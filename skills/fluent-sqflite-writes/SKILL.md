@@ -38,7 +38,7 @@ metadata:
 - Two saves of the same instance are never merged (double tap = one row). Keys generated in a rolled-back transaction /
   savepoint are taken back. `FluentDb.clear` inside a transaction runs in it. `clear`, `cleanOrphans`,
   `purgeArchivedColumns` inside another running task are skipped (`ignoredCall`); `purgeArchivedColumns` inside a
-  transaction too: call it after.
+  transaction runs after the commit.
 - Unawaited calls inside one transaction run in call order. A call that would close a wait cycle between databases fails
   with `FluentErrorCode.deadlock` (`FluentEngineException`): take databases in one order or call into the other one
   after the transaction.

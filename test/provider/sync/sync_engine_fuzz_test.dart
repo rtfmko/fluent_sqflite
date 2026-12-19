@@ -137,9 +137,7 @@ class Server {
     for (final Todo t in b.changed) {
       todos[t.id!] = t.title;
     }
-    for (final Object k in b.deletedKeys) {
-      todos.remove(k);
-    }
+    b.deletedKeys.forEach(todos.remove);
     return const FluentPushResult.accepted();
   }
 
@@ -164,7 +162,7 @@ void main() {
     bool up = true;
     final FluentWindow window = f.pick(const [
       FluentWindow.immediate,
-      FluentWindow(maxItems: 3, quiet: Duration(seconds: 10), maxWait: Duration(minutes: 1)),
+      FluentWindow(maxItems: 3, maxWait: Duration(minutes: 1)),
       FluentWindow(maxItems: 100, quiet: Duration(minutes: 5), maxWait: Duration(minutes: 10)),
     ]);
     final int batch = f.intIn(1, 5);

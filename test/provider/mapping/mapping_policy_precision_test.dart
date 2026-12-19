@@ -1,4 +1,4 @@
-// Round 3 fixes made by the lead: microseconds dropped by the timestamp format are reported (precisionLost).
+// Policy defaults of the provider calls and the precisionLost warning (renamed from mapping_round3 in dev.8).
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';

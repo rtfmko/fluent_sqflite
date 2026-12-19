@@ -40,7 +40,7 @@ extension _FluentPagedReads<T extends FluentStorable> on FluentProvider<T> {
 
   /// The rows of a read: [all] in one message, or [paged] through a cursor of the page size it is given.
   /// [fullRows]: the read returns whole rows of this table (its sizes then teach the page size).
-  Future<List<Map<String, dynamic>>> _readRows({
+  Future<List<Map<String, dynamic>>> _readPagedRows({
     required Future<List<Map<String, dynamic>>> Function() all,
     required Future<QueryCursor> Function(int pageRows) paged,
     int? limit,

@@ -57,7 +57,7 @@ void main() {
   test('ENG-2: clearing a database whose table cannot be emptied throws a typed exception', () async {
     await users.save(u(1, 'a@x', 'A'));
     await users.db.execute("CREATE TRIGGER audit_no_delete BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'locked'); END");
-    // fluent_engine.dart _clearDatabase rethrows the raw DatabaseException of the last pass (`throw lastError!`).
+    // fluent_engine_maintenance.dart _clearDatabase rethrows the raw DatabaseException of the last pass (`throw lastError!`).
     await expectLater(FluentDb.clear(dbKey: db.key), throwsA(isA<FluentException>()));
   });
 

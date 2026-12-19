@@ -81,9 +81,9 @@ void main() {
 
   Future<void> seed() => notes.saveAll([
     Note(id: 1, title: 'alpha', rank: 3, body: 'red apple'),
-    Note(id: 2, title: 'beta', rank: null, body: 'green apple pie'),
+    Note(id: 2, title: 'beta', body: 'green apple pie'),
     Note(id: 3, title: 'gamma', rank: 1, body: 'blue sky'),
-    Note(id: 4, title: 'delta', rank: null, body: 'apple tree'),
+    Note(id: 4, title: 'delta', body: 'apple tree'),
     Note(id: 5, title: 'eps', rank: 3, body: 'grape'),
     Note(id: 6, title: 'zeta', rank: 2, body: 'apple'),
   ]);

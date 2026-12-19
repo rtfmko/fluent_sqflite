@@ -282,12 +282,19 @@ enum FluentIssueKind {
 
   /// A saved value lost part of itself in its stored form (the microseconds of a `DateTime` in the timestamp format,
   /// which keeps milliseconds; the instant of a local `DateTime` stored as ISO text in the hour repeated when the clocks
-  /// go back, which reads back one hour earlier); the rest was saved.
+  /// go back, which reads back one hour earlier; on iOS a text with an embedded NUL, which sqflite stores only up to the NUL);
+  /// the rest was saved.
   precisionLost(FluentIssueType.warning),
 
   /// A saved value is over 1 MB (`FluentSqlSanitizer.largeValueBytes`): Android reads rows through a 2 MB
-  /// `CursorWindow`, so a row this big is stored but may not be readable on Android. Reported once per column.
+  /// `CursorWindow`, so a row this big is read back in chunks there (slower) and a raw query that returns it can fail with
+  /// `rowTooBig`. Also reported once per table when the values of one row add up to over 1 MB.
   largeValue(FluentIssueType.warning),
+
+  /// A paged `watchRemote` with `store: mirror` / `replace` holds the server keys of every page it has fetched until
+  /// the last page (to know what to delete); the count passed `FluentProviderInternals.pageKeysWarnAt` (50 000).
+  /// Reported once per watch.
+  pageKeysHeld(FluentIssueType.warning),
 
   /// A column of a full-text index was skipped, or the table cannot have one.
   fullTextSkipped(FluentIssueType.warning),

@@ -414,6 +414,9 @@ class FluentReadScope {
     return scope != null && scope.dbName == dbName ? scope.db : null;
   }
 
+  /// Runs [body] without a pooled read connection: its reads use the main connection.
+  static Future<R> onMain<R>(Future<R> Function() body) => runZoned(body, zoneValues: {_zoneKey: null});
+
   /// Runs [body] with [db] as the read connection of [dbName].
   static Future<R> run<R>(String dbName, Database db, Future<R> Function() body) => runZoned(body, zoneValues: {_zoneKey: FluentReadScope._(dbName, db)});
 }

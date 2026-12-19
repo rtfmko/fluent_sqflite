@@ -16,6 +16,11 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../internal.dart';
 
+part 'fluent_sync_engine_accounts.dart';
+part 'fluent_sync_engine_run.dart';
+part 'fluent_sync_engine_events.dart';
+part 'fluent_sync_engine_triggers.dart';
+
 const String _ownerTable = '__fluent_sync_owner';
 const String _runsTable = '__fluent_sync_runs';
 const String _deferredTable = '__fluent_deferred_deletes';
@@ -206,7 +211,6 @@ class FluentSyncEngine with WidgetsBindingObserver {
   /// Joins and leaves of databases, one at a time in call order ([_joinDb], [_leaveDb]).
   Future<void> _membership = Future<void>.value();
 
-
   /// A [_checkDrains] runs now.
   bool _checkingDrains = false;
 
@@ -235,6 +239,10 @@ class FluentSyncEngine with WidgetsBindingObserver {
   /// Runs in a row that moved nothing (entries held by a refused one, not ready, the file taken, rows the server
   /// refuses): what is "due" then cannot go now, so the next run by itself waits longer each time.
   int _idleRuns = 0;
+
+  /// Test hook: runs between the look for the next due time and the use of its answer (moves the clock there).
+  @visibleForTesting
+  static void Function()? beforeScheduleUse;
   bool? _online;
   int _offlineTries = 0;
   int _wakeAt = 0;
@@ -516,7 +524,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
       }
     }
     final List<_Route> shared = [for (final FluentRoute r in setup.routes) _Route(r, r.resolveProvider())];
-    _checkAfter(shared);
+    _FluentSyncEngineAccounts._checkAfter(shared);
     _checkSyncable(shared);
     _routes = shared;
     final Map<String, FluentProvider<FluentStorable>> books = {};
@@ -569,18 +577,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
       }
       return;
     }
-    await p.bookkeeping((ex) => _ensureTables(ex), write: true);
-  }
-
-  // ---------------------------------------------------------------------------------------------------------------
-  // Accounts: databases join and leave at run time
-  // ---------------------------------------------------------------------------------------------------------------
-
-  /// Joins every account database open now (at start).
-  Future<void> _joinOpenAccounts() async {
-    for (final String db in List.of(FluentOutboxCore.accountsByDb.keys)) {
-      await _joinDb(db);
-    }
+    await p.bookkeeping((ex) => _FluentSyncEngineAccounts._ensureTables(ex), write: true);
   }
 
   /// The hook of a database opened at run time: an account database joins.
@@ -588,115 +585,6 @@ class FluentSyncEngine with WidgetsBindingObserver {
 
   /// The hook of a database about to close: its routes leave (a running run ends first).
   Future<void> _onDbClosing(String dbName) => _leaveDb(dbName);
-
-  /// Runs [body] after every join / leave asked for before it.
-  Future<void> _member(Future<void> Function() body) {
-    final Future<void> next = _membership.then((_) => body());
-    _membership = next.then<void>((_) {}, onError: (Object _) {});
-    return next;
-  }
-
-  /// Adds the routes of the account database [dbName] ([FluentSyncSetup.accountRoutes] of its account, bound to its
-  /// database). Nothing for a database of no account, without `accountRoutes`, when the app's function returns no route
-  /// for it, or when it already syncs. A route of a model that is not in this database's account group is left out
-  /// (another account group's database joins on its own). A failing setup is reported; the account then does not sync.
-  Future<void> _joinDb(String dbName) => _member(() async {
-    final String? accountId = FluentOutboxCore.accountsByDb[dbName];
-    final List<FluentRoute>? Function(FluentAccount account)? build = setup.accountRoutes;
-    if (_stopped || accountId == null || build == null || _books.containsKey(dbName)) return;
-    try {
-      final FluentAccount account = _publicAccount(
-        await FluentAccountRegistry.instance.get(accountId) ?? FluentAccount(id: accountId, state: FluentAccountState.open, createdAt: FluentClock.now(), lastUsed: FluentClock.now()),
-      );
-      final List<FluentRoute> all = build(account) ?? const [];
-      final Set<String> names = {};
-      final List<_Route> routes = [];
-      for (final FluentRoute r in all) {
-        if (!names.add(r.name)) {
-          throw FluentConfigException('Two routes of FluentSyncSetup.accountRoutes are called "${r.name}".', hint: 'Give every route of one account its own name.');
-        }
-        final FluentAccountGroup? group = FluentDbInternals.accountGroupOf(modelType: r.modelType);
-        if (group == null) {
-          throw FluentConfigException(
-            'The route "${r.name}" of FluentSyncSetup.accountRoutes sends ${r.modelType}, which is not a model of an account group.',
-            hint: 'List routes of shared models in FluentSyncSetup.routes, and routes of FluentGroup.account models in accountRoutes.',
-          );
-        }
-        if (group.dbNameOf(accountId) != dbName) continue;
-        final FluentRoute bound = r.bindTo(FluentDbKey(dbName));
-        routes.add(_Route(bound, bound.resolveProvider(), account: accountId));
-      }
-      if (routes.isEmpty || _stopped) return;
-      _checkAfter(routes);
-      _checkSyncable(routes);
-      await _prepareDb(routes.first.provider);
-      if (_stopped) return;
-      _setCaptures(routes);
-      _routes = [..._routes, ...routes];
-      _books = {..._books, dbName: routes.first.provider};
-      _tables = {..._tables, for (final _Route r in routes) '${r.db}/${r.provider.tableName}'};
-      if (runner == FluentSyncRunner.app) _unseen = [..._unseen, ...await _takeUnseenRunsOf(routes.first.provider)];
-      FluentLog.debug('Account database joined sync', tag: 'sync:accounts', context: {'db': dbName, 'routes': routes.length});
-    } on FluentConfigException catch (e) {
-      // The app's setup is wrong: a warning with the fix, the account stays without sync, nothing else stops.
-      FluentLog.issue(
-        FluentIssueKind.configFallback,
-        'An account does not sync: ${e.message}',
-        database: dbName,
-        subject: 'accountRoutes',
-        tag: 'sync:accounts',
-        hint: e.hint ?? 'Fix FluentSyncSetup.accountRoutes.',
-      );
-      return;
-    } catch (e, st) {
-      if (e is FluentSchemaException && e.code == FluentErrorCode.migrationRefused) {
-        // A worker found no sync tables in this account's file (the app never synced it): the app makes them.
-        FluentLog.debug('Account database not synced in the background: ${e.message}', tag: 'sync:accounts', context: {'db': dbName});
-        return;
-      }
-      FluentLog.report(e, stackTrace: st, tag: 'sync:accounts');
-      return;
-    }
-    if (runner == FluentSyncRunner.app) {
-      await _publish();
-      unawaited(run(pull: true));
-    }
-  });
-
-  /// Removes the routes of [dbName] before it closes: no run takes them any more; a running run ends first (unless the
-  /// close comes from inside the run, e.g. a sign-out in a route callback, which would wait for itself); their captures
-  /// end and the claim on the file is given back.
-  Future<void> _leaveDb(String dbName) => _member(() async {
-    final List<_Route> leaving = [for (final _Route r in _routes) if (r.db == dbName) r];
-    final FluentProvider<FluentStorable>? book = _books[dbName];
-    if (leaving.isEmpty && book == null) return;
-    for (final _Route r in leaving) {
-      r.gone = true;
-    }
-    _routes = [for (final _Route r in _routes) if (r.db != dbName) r];
-    _tables = {for (final _Route r in _routes) '${r.db}/${r.provider.tableName}'};
-    _books = {for (final MapEntry<String, FluentProvider<FluentStorable>> e in _books.entries) if (e.key != dbName) e.key: e.value};
-    _dataVersions.remove(dbName);
-    if (!identical(Zone.current[_runZoneKey], this)) {
-      try {
-        await _running;
-      } catch (_) {
-        // reported by the run
-      }
-    }
-    for (final _Route r in leaving) {
-      r.provider.setEventCaptures(const []);
-    }
-    if (book != null) {
-      try {
-        await book.bookkeeping((ex) => ex.rawUpdate('UPDATE $_ownerTable SET alive_until = 0, wanted = 0 WHERE id = 1 AND owner = ?', [owner]), write: true);
-      } catch (e, st) {
-        FluentLog.report(e, stackTrace: st, tag: 'sync:claim');
-      }
-    }
-    FluentLog.debug('Database left sync', tag: 'sync:accounts', context: {'db': dbName});
-    if (!_stopped) await _publish();
-  });
 
   /// The account [accountId] signs out with `FluentDb.signOut()` (before its unsent changes are counted): the routes
   /// with `afterSignOut: drop` forget theirs (event entries discarded, pending rows of a state route counted as synced);
@@ -712,7 +600,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
         continue;
       }
       dropped += await r.provider.bookkeeping(
-        (ex) => _rowsIn(ex, "UPDATE $_outbox SET status = 'discarded', last_attempt_at = ? WHERE tbl = ? AND kind = 'event' AND route = ? AND status IN ('pending', 'failed')", [FluentClock.millis, r.provider.tableName, r.route.name]),
+        (ex) => _FluentSyncEngineTriggers._rowsIn(ex, "UPDATE $_outbox SET status = 'discarded', last_attempt_at = ? WHERE tbl = ? AND kind = 'event' AND route = ? AND status IN ('pending', 'failed')", [FluentClock.millis, r.provider.tableName, r.route.name]),
         write: true,
       );
     }
@@ -720,215 +608,14 @@ class FluentSyncEngine with WidgetsBindingObserver {
     _schedule();
   }
 
-  /// [record] as the app sees it: the database of an earlier sign-in that still drains ([FluentAccountIds.drainKey])
-  /// is shown with its user's id, retired (the app picks credentials by the id).
-  static FluentAccount _publicAccount(FluentAccount record) => !FluentAccountIds.isDrainKey(record.id)
-      ? record
-      : FluentAccount(
-          id: FluentAccountIds.publicId(record.id),
-          state: FluentAccountState.retired,
-          createdAt: record.createdAt,
-          lastUsed: record.lastUsed,
-          meta: record.meta,
-          retiredAt: record.retiredAt,
-        );
-
   /// Whether [r] belongs to a retired account (signed out, draining: push only).
   static bool _retired(_Route r) => r.account != null && FluentDbInternals.isRetired(r.account!);
-
-  /// Whether [FluentSyncSetup.accountRoutes] returns no route for [accountId]. `false` without `accountRoutes` (the
-  /// app may send such accounts itself) and when it throws.
-  Future<bool> _hasNoRoutes(String accountId) async {
-    final List<FluentRoute>? Function(FluentAccount account)? build = setup.accountRoutes;
-    final FluentAccount? record = build == null ? null : await FluentAccountRegistry.instance.get(accountId);
-    if (record == null) return false;
-    try {
-      return build!(_publicAccount(record))?.isEmpty ?? true;
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:accounts');
-      return false;
-    }
-  }
-
-  /// After a run (the app): every retired account whose routes have nothing left to send (refused entries do not
-  /// count), or whose drain ran out, gets [FluentSyncSetup.onDrained] and is then deleted
-  /// ([FluentDbInternals.drainCheck]). One check at a time; errors are reported.
-  Future<void> _checkDrains() async {
-    if (_stopped || _checkingDrains || runner != FluentSyncRunner.app) return;
-    final Set<String> retired = {for (final _Route r in _routes) if (!r.gone && _retired(r)) r.account!};
-    _checkingDrains = true;
-    try {
-      // A retired account the app gives no route has nothing that could send it: it does not wait for drainFor.
-      // Without accountRoutes the app may send it itself, so it waits only while something is still unsent.
-      final Set<String> unroutable = {};
-      for (final String id in FluentDbInternals.retiredAccountIds) {
-        if (retired.contains(id)) continue;
-        if (setup.accountRoutes == null ? await FluentDbInternals.hasNothingUnsent(id) : await _hasNoRoutes(id)) unroutable.add(id);
-      }
-      retired.addAll(unroutable);
-      for (final String id in retired) {
-        int waiting = 0, dead = 0;
-        for (final _Route r in _routes) {
-          if (r.account != id || r.gone) continue;
-          if (r.route is FluentStateRoute) {
-            if (r.route.afterSignOut == FluentAfterSignOut.send) waiting += (await r.provider.pendingWindow()).count;
-            continue;
-          }
-          if (r.route.afterSignOut == FluentAfterSignOut.drop) continue;
-          final List<int> n = await r.provider.bookkeeping((ex) async => [
-            Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status IN ('pending', 'failed', 'sending')", [r.provider.tableName, r.route.name])) ?? 0,
-            Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status = 'dead'", [r.provider.tableName, r.route.name])) ?? 0,
-          ], write: false);
-          waiting += n[0];
-          dead += n[1];
-        }
-        final bool expired = waiting > 0 && FluentDbInternals.drainExpired(id);
-        if (waiting > 0 && !expired) continue;
-        final int left = unroutable.contains(id) ? await FluentDbInternals.unsentOf(id) : waiting;
-        final FutureOr<void> Function(FluentAccount account, FluentDrainReport report)? done = setup.onDrained;
-        if (done != null) {
-          final FluentAccount account = _publicAccount(
-            await FluentAccountRegistry.instance.get(id) ?? FluentAccount(id: id, state: FluentAccountState.retired, createdAt: FluentClock.now(), lastUsed: FluentClock.now()),
-          );
-          try {
-            await done(account, FluentDrainReport(sent: await FluentAccountRegistry.instance.drainSent(id), dead: dead, left: left, expired: expired));
-          } catch (e, st) {
-            FluentLog.report(e, stackTrace: st, tag: 'sync:accounts');
-          }
-        }
-        await FluentDbInternals.drainCheck(id, drained: waiting == 0);
-      }
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:accounts');
-    } finally {
-      _checkingDrains = false;
-    }
-  }
-
-  /// The routes of a run: the active account's first, then the shared ones, then other accounts' (each in setup
-  /// order), so a budget or a stop cuts the others.
-  List<_Route> _ordered() {
-    final String? active = FluentDb.account;
-    return [
-      for (final _Route r in _routes) if (r.account != null && r.account == active) r,
-      for (final _Route r in _routes) if (r.account == null) r,
-      for (final _Route r in _routes) if (r.account != null && r.account != active) r,
-    ];
-  }
-
-  /// `after` names an event route of the same table declared earlier: the entries of one write are numbered in the
-  /// order of the routes, so a route declared later (or of another table) could never be waited for.
-  static void _checkAfter(List<_Route> routes) {
-    for (int i = 0; i < routes.length; i++) {
-      final FluentRoute route = routes[i].route;
-      if (route is! FluentEventRoute) continue;
-      for (final String name in route.after) {
-        final int j = routes.indexWhere((o) => o.route.name == name);
-        final String? why = j < 0
-            ? 'no route is called "$name"'
-            : j == i
-            ? 'a route cannot wait for itself'
-            : routes[j].route is! FluentEventRoute
-            ? '"$name" is a state route'
-            : routes[j].db != routes[i].db || routes[j].provider.tableName != routes[i].provider.tableName
-            ? '"$name" sends another table (${routes[j].provider.tableName})'
-            : j > i
-            ? '"$name" is declared after it'
-            : null;
-        if (why != null) {
-          throw FluentConfigException(
-            'The route "${route.name}" waits for "$name" (after), but $why.',
-            hint: 'Name in `after` only event routes of the same table that come earlier in FluentSyncSetup.routes.',
-          );
-        }
-      }
-    }
-  }
-
-  static Future<void> _ensureTables(DatabaseExecutor ex) async {
-    await ex.execute('CREATE TABLE IF NOT EXISTS $_ownerTable (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, kind TEXT NOT NULL, alive_until INTEGER NOT NULL, wanted INTEGER NOT NULL DEFAULT 0)');
-    await ex.execute(
-      'CREATE TABLE IF NOT EXISTS $_runsTable (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, '
-      'sent INTEGER NOT NULL, failed INTEGER NOT NULL, dead INTEGER NOT NULL, pulled INTEGER NOT NULL, skipped TEXT, errors TEXT, routes TEXT, seen INTEGER NOT NULL DEFAULT 0)',
-    );
-    await ex.execute('CREATE TABLE IF NOT EXISTS $_deferredTable (tbl TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (tbl, key))');
-    await ex.execute('CREATE TABLE IF NOT EXISTS $_attemptsTable (entry_id INTEGER NOT NULL, at INTEGER NOT NULL, outcome TEXT NOT NULL, error TEXT, runner TEXT NOT NULL)');
-    await ex.execute('CREATE INDEX IF NOT EXISTS __fluent_outbox_attempts_entry ON $_attemptsTable (entry_id, at)');
-  }
-
-  // ---------------------------------------------------------------------------------------------------------------
-  // The claim to sync (one executor per database file: the app or a worker)
-  // ---------------------------------------------------------------------------------------------------------------
-
-  /// Takes or renews the claim on every database; `false` when another executor holds a live one (then the app asks
-  /// it to hand over).
-  Future<bool> _claim() async {
-    final int now = FluentClock.millis;
-    final int until = now + setup.leaseFor.inMilliseconds;
-    bool all = true;
-    for (final FluentProvider<FluentStorable> p in _books.values) {
-      final bool got = await p.bookkeeping((ex) async {
-        await ex.rawInsert("INSERT OR IGNORE INTO $_ownerTable (id, owner, kind, alive_until, wanted) VALUES (1, '', '', 0, 0)");
-        // Free, ours, run out, or set far ahead by a clock that went back: one statement, so two executors never both win.
-        // The app also takes a claim of an earlier app run at once: there is one app, so that run was killed (a restart
-        // must not wait for its claim to run out); a worker's claim is respected (it is asked to hand over).
-        final int n = await ex.rawUpdate(
-          'UPDATE $_ownerTable SET wanted = CASE WHEN owner = ? THEN wanted ELSE 0 END, owner = ?, kind = ?, alive_until = ? '
-          "WHERE id = 1 AND (owner = ? OR alive_until <= ? OR alive_until > ?${runner == FluentSyncRunner.app ? " OR kind = 'app'" : ''})",
-          [owner, owner, runner.name, until, owner, now, until + setup.leaseFor.inMilliseconds],
-        );
-        if (n == 0 && runner == FluentSyncRunner.app) await ex.rawUpdate('UPDATE $_ownerTable SET wanted = 1 WHERE id = 1 AND owner <> ?', [owner]);
-        return n > 0;
-      }, write: true);
-      all = all && got;
-    }
-    _claimLost = !all;
-    if (all) _claimedAt = now;
-    return all;
-  }
 
   /// When this engine last held the claim on every database (its own clock).
   int _claimedAt = 0;
 
   /// The last claim failed: another executor holds one.
   bool _claimLost = false;
-
-  /// Whether the app asked this worker to hand over.
-  Future<bool> _handoverWanted() async {
-    for (final FluentProvider<FluentStorable> p in _books.values) {
-      final List<Map<String, Object?>> r = await p.bookkeeping((ex) => ex.rawQuery('SELECT owner, wanted FROM $_ownerTable WHERE id = 1'), write: false);
-      if (r.isNotEmpty && (r.first['wanted'] == 1 || r.first['owner'] != owner)) return true;
-    }
-    return false;
-  }
-
-  /// A worker between two calls: stops when the app asked for the claim, else renews it (a run longer than `leaseFor`
-  /// must not let its claim run out while it still sends: the app would take it and both would send).
-  /// The app between two calls: when its claim may have run out (it renews every `leaseRenewEvery`; a frozen app or a
-  /// clock jump lets more time pass), it takes the claim again and stops when a worker holds it: the worker took a claim
-  /// that ran out and sends now (it is asked to hand over).
-  Future<bool> _mustYield() async {
-    if (runner == FluentSyncRunner.worker) return _appWaits() || await _handoverWanted() || !await _claim();
-    if (!_claimLost && FluentClock.millis - _claimedAt < setup.leaseRenewEvery.inMilliseconds) return false;
-    if (await _claim()) return false;
-    _wakeIn(const Duration(seconds: 5)); // a worker hands over between calls
-    return true;
-  }
-
-  /// Whether the app waits for the write lock of a database of this run (a signal next to the file): a worker gives
-  /// way before its next call, so the app's writes come first.
-  bool _appWaits() => _books.values.any((p) => fluentAppIsWaiting(p.db.path));
-
-  /// Gives the claim back (the app takes it at once).
-  Future<void> _release() async {
-    for (final FluentProvider<FluentStorable> p in _books.values) {
-      try {
-        await p.bookkeeping((ex) => ex.rawUpdate('UPDATE $_ownerTable SET alive_until = 0, wanted = 0 WHERE id = 1 AND owner = ?', [owner]), write: true);
-      } catch (e, st) {
-        FluentLog.report(e, stackTrace: st, tag: 'sync:claim');
-      }
-    }
-  }
 
   // ---------------------------------------------------------------------------------------------------------------
   // A run
@@ -1006,7 +693,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
     FluentClockTimer? renew;
     try {
       final FutureOr<bool> Function()? ready = setup.ready;
-      if (ready != null && !await _safe(ready, false)) {
+      if (ready != null && !await _FluentSyncEngineTriggers._safe(ready, false)) {
         skipped = FluentSyncSkip.notReady;
         return report();
       }
@@ -1147,697 +834,23 @@ class FluentSyncEngine with WidgetsBindingObserver {
     }
   }
 
-  // ---------------------------------------------------------------------------------------------------------------
-  // State routes: syncWithServer on the engine's triggers
-  // ---------------------------------------------------------------------------------------------------------------
-
-  Future<({int sent, int failed, int dead, int pulled, _Failure? failure, String? error})> _runState(_Route r, FluentStateRoute<FluentStorable> route, _Connection net, {required bool force}) async {
-    final ({int count, int oldest, int newest}) w = await r.provider.pendingWindow();
-    final int now = FluentClock.millis;
-    final bool push = route.pushes && w.count > 0 && (force || _due(route.window, w.count, w.oldest, w.newest, now));
-    final Duration? every = setup.pullEvery;
-    final bool pullDue = r.pullWanted && (force || r.lastPull == 0 || now - r.lastPull >= setup.pullMinInterval.inMilliseconds);
-    // A retired account (signed out, draining) only sends: nothing of the server is stored for a user who left.
-    final bool pull = route.pulls && !_retired(r) && (pullDue || (every != null && now - r.lastPull >= every.inMilliseconds));
-    if (!push && !pull) return (sent: 0, failed: 0, dead: 0, pulled: 0, failure: null, error: null);
-    final FluentSyncStrategy strategy = push && pull ? FluentSyncStrategy.full : (push ? FluentSyncStrategy.push : FluentSyncStrategy.pull);
-    final bool worker = runner == FluentSyncRunner.worker;
-    final FluentSyncResult<Object?> result = await route.run(strategy, deferDeletes: worker ? (keys) => _deferDeletes(r, keys) : null);
-    if (result.isSuccess && pull) {
-      r.pullWanted = false;
-      r.lastPull = FluentClock.millis;
-    }
-    final _Failure? failure = result.isSuccess ? null : _classify(result.error);
-    if (failure == _Failure.network) {
-      net.lost(r);
-    } else if (failure != _Failure.other) {
-      net.answer();
-    }
-    if (!result.isSuccess && !result.isCancelled) _reportError(r, result.error ?? FluentSyncException(result.errorMessage ?? 'sync failed', hint: 'Nothing local was lost; the remaining changes are sent with the next sync.'), null, const []);
-    return (sent: result.pushed, failed: result.isSuccess ? 0 : 1, dead: 0, pulled: result.pulled, failure: failure, error: result.isSuccess ? null : result.errorMessage);
-  }
-
-  /// A worker's pull: deletions the server sent are kept for the app (a worker never deletes).
-  Future<void> _deferDeletes(_Route r, List<Object> keys) => r.provider.bookkeeping((ex) async {
-    final Batch b = ex.batch();
-    for (final Object key in keys) {
-      b.rawInsert('INSERT OR IGNORE INTO $_deferredTable (tbl, key) VALUES (?, ?)', [r.provider.tableName, r.provider.rowKeyText(key)]);
-    }
-    await b.commit(noResult: true);
-  }, write: true);
-
-  /// The app applies the deletions a worker received (as the route's `remoteDeletes` says).
-  Future<void> _applyDeferredDeletes() async {
-    for (final _Route r in _routes) {
-      final FluentRoute route = r.route;
-      if (route is! FluentStateRoute) continue;
-      try {
-        final List<Map<String, Object?>> rows = await r.provider.bookkeeping((ex) => ex.rawQuery('SELECT key FROM $_deferredTable WHERE tbl = ?', [r.provider.tableName]), write: false);
-        if (rows.isEmpty) continue;
-        final List<Object> keys = [for (final Map<String, Object?> row in rows) r.provider.rowKeyOf(row['key']! as String)];
-        await route.applyDeletes(keys);
-        await r.provider.bookkeeping((ex) => ex.rawDelete('DELETE FROM $_deferredTable WHERE tbl = ?', [r.provider.tableName]), write: true);
-      } catch (e, st) {
-        FluentLog.report(e, stackTrace: st, tag: 'sync:${route.name}');
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------------------------------------------------
-  // Event routes: entries of the outbox
-  // ---------------------------------------------------------------------------------------------------------------
-
-  /// Event routes that follow each other in the setup, run together by one scheduler: at most `concurrency` calls of a
-  /// route and `maxConcurrency` in all are in flight; entries of one row (and the routes named in `after`) still go one
-  /// after the other (the query never takes an entry whose row has an earlier one waiting or in flight). Each answer
-  /// is stored as it arrives. A failed call (no answer, 5xx, 429) is about its entry; [_failuresInARow] of a route stop
-  /// that route, several routes without an answer stop the run. A stopped run, the budget, a stop or a handover start no
-  /// new call; calls in flight end first (never abandoned).
-  Future<Map<_Route, ({int sent, int failed, int dead, int pulled, _Failure? failure, String? error})>> _runEventGroup(List<_Route> group, _Connection net, {required bool force, int? deadline}) async {
-    final Map<_Route, ({int sent, int failed, int dead, int pulled, _Failure? failure, String? error})> out = {
-      for (final _Route r in group) r: (sent: 0, failed: 0, dead: 0, pulled: 0, failure: null, error: null),
-    };
-    // The window decides whether a route sends now; once it does, everything that may go goes in this run.
-    final List<_Route> eligible = [];
-    for (final _Route r in group) {
-      if (force) {
-        eligible.add(r);
-        continue;
-      }
-      final int now = FluentClock.millis;
-      final ({int count, int oldest, int newest}) w = await _eventWindow(r, r.route as FluentEventRoute<FluentStorable>, now);
-      if (w.count > 0 && _due(r.route.window, w.count, w.oldest, w.newest, now)) eligible.add(r);
-    }
-    if (eligible.isEmpty) return out;
-    final Map<_Route, int> inFlight = {for (final _Route r in eligible) r: 0};
-    final Set<_Route> done = {}; // routes that stop for this run (a pause, an error of the callback, a failing server)
-    final Map<_Route, int> inARow = {};
-    // Routes with nothing more to take in this run (a take returned fewer than it asked for). A route whose `after`
-    // routes of this group still send waits for them: its entries are held by those routes row by row, and looking
-    // them over after every finished call grew with the queue (stress: 3 210 takes of 12 ms for 10 000 held entries).
-    // Each row's order is kept either way; the route sends right after the routes it waits for, in the same run.
-    final Set<_Route> drained = {};
-    bool waitsFor(_Route r) {
-      final List<String> after = (r.route as FluentEventRoute<FluentStorable>).after;
-      if (after.isEmpty) return false;
-      for (final _Route o in eligible) {
-        if (after.contains(o.route.name) && (inFlight[o]! > 0 || (!drained.contains(o) && !done.contains(o)))) return true;
-      }
-      return false;
-    }
-    final int maxAll = math.max(1, setup.maxConcurrency);
-    int total = 0;
-    bool halt = false;
-    Completer<void> finished = Completer<void>();
-    // Answers not stored yet: stored together, one transaction per database (a kill before that leaves the entries
-    // leased: they go again with the same keys).
-    final List<_Answer> answered = [];
-    Future<void> store() async {
-      if (answered.isEmpty) return;
-      final List<_Answer> now = [...answered];
-      answered.clear();
-      for (final MapEntry<_Route, ({int sent, int failed, int dead})> c in (await _storeAnswers(now)).entries) {
-        final ({int sent, int failed, int dead, int pulled, _Failure? failure, String? error}) o = out[c.key]!;
-        out[c.key] = (sent: o.sent + c.value.sent, failed: o.failed + c.value.failed, dead: o.dead + c.value.dead, pulled: 0, failure: o.failure, error: o.error);
-      }
-    }
-
-    try {
-      for (int round = 0; round < 1000000; round++) {
-        // The claim first: answers that come in meanwhile are stored before new calls start (progress counts them).
-        if (!halt && round > 0 && await _mustYield()) halt = true;
-        await store();
-        if (!halt && (_stopped || (deadline != null && FluentClock.millis >= deadline))) halt = true;
-        bool launched = false;
-        if (!halt) {
-          for (final _Route r in eligible) {
-            if (done.contains(r) || drained.contains(r) || halt || waitsFor(r)) continue;
-            final FluentEventRoute<FluentStorable> route = r.route as FluentEventRoute<FluentStorable>;
-            final int free = math.min(math.max(1, route.concurrency) - inFlight[r]!, maxAll - total);
-            if (free <= 0) continue;
-            // The free slots of the route in one query, split into calls of `send.max` entries.
-            final List<Map<String, Object?>> leased = await _take(r, route, force: force, limit: free * route.send.max);
-            if (leased.length < free * route.send.max) drained.add(r);
-            // Calls of `send.max` entries; an entry tried before goes alone: a call that failed as a whole says
-            // nothing about which entry broke it, so one bad entry never makes the others of its batch dead.
-            final List<List<Map<String, Object?>>> calls = [];
-            List<Map<String, Object?>> batch = [];
-            for (final Map<String, Object?> t in leased) {
-              if ((t['attempts']! as int) > 1 && route.send.max > 1) {
-                calls.add([t]);
-              } else {
-                batch.add(t);
-                if (batch.length == route.send.max) {
-                  calls.add(batch);
-                  batch = [];
-                }
-              }
-            }
-            if (batch.isNotEmpty) calls.add(batch);
-            int c = 0;
-            for (; c < calls.length && c < free && !halt && !done.contains(r); c++) {
-              final List<Map<String, Object?>> taken = calls[c];
-              inFlight[r] = inFlight[r]! + 1;
-              total++;
-              launched = true;
-              _progressCall(route.name, 1);
-              unawaited(_send(r, route, taken).then((_Answer a) {
-                answered.add(a);
-                _progressAnswered();
-                if ((a.failure != null && a.failure != _Failure.auth && a.failure != _Failure.client) || (a.results?.any((x) => x.kind == FluentSendOutcome.retryLater) ?? false)) {
-                  _retryLater = true;
-                }
-                final ({int sent, int failed, int dead, int pulled, _Failure? failure, String? error}) o = out[r]!;
-                if (a.failure == _Failure.network) {
-                  net.lost(r);
-                  if (net.down) halt = true; // every route would fail the same way
-                } else if (a.failure != _Failure.other) {
-                  net.answer();
-                }
-                final Duration? wait = a.throttled;
-                if (wait != null) r.throttledUntil = math.max(r.throttledUntil, FluentClock.millis + wait.inMilliseconds);
-                _Failure? f;
-                if (a.failure == _Failure.auth || a.failure == _Failure.other) {
-                  f = a.failure;
-                } else if (a.failure == _Failure.network || a.failure == _Failure.server || wait != null) {
-                  // About this entry, until the route fails several times in a row: then its server is the problem.
-                  inARow[r] = (inARow[r] ?? 0) + 1;
-                  if (inARow[r]! >= _failuresInARow) f = a.failure ?? _Failure.server;
-                } else {
-                  inARow[r] = 0;
-                }
-                if (f != null) done.add(r);
-                out[r] = (sent: o.sent, failed: o.failed, dead: o.dead, pulled: 0, failure: o.failure ?? f, error: o.error ?? a.text);
-                inFlight[r] = inFlight[r]! - 1;
-                total--;
-                drained.remove(r); // its next entries of these rows may go now
-                if (!finished.isCompleted) finished.complete();
-              }));
-            }
-            // A call that ended while these were leased stopped the run or the route (or more calls than free slots):
-            // they go back, untried.
-            if (c < calls.length) {
-              drained.remove(r);
-              await _unlease(r, [for (final List<Map<String, Object?>> rest in calls.sublist(c)) for (final Map<String, Object?> t in rest) t['id']! as int]);
-            }
-          }
-        }
-        if (total == 0) {
-          if ((!launched || halt) && answered.isEmpty) break;
-          continue;
-        }
-        await finished.future;
-        finished = Completer<void>();
-      }
-    } catch (_) {
-      // A failing take / claim / store (a busy file in a worker): the calls in flight still answer and their outcome is
-      // stored before the error goes on; otherwise their entries stay leased and are sent again when the lease ends.
-      halt = true;
-      while (total > 0) {
-        await finished.future;
-        finished = Completer<void>();
-      }
-      try {
-        await store();
-      } catch (e, st) {
-        FluentLog.report(e, stackTrace: st, tag: 'sync:store'); // the leases run out: sent again later
-      }
-      rethrow;
-    }
-    await store();
-    return out;
-  }
-
-  /// Leases the next due entries of [route] (at most [limit]): the first entry of each row, only when the routes it
-  /// waits for have nothing earlier for that row, not taken by a live lease of another sync.
-  Future<List<Map<String, Object?>>> _take(_Route r, FluentEventRoute<FluentStorable> route, {required bool force, required int limit}) {
-    final String table = r.provider.tableName;
-    final int lease = math.max(setup.leaseFor.inMilliseconds, 60000);
-    return r.provider.bookkeeping((ex) async {
-      final int now = FluentClock.millis;
-      final int dueBy = force ? (1 << 62) : now; // syncNow ignores the backoff of failed entries
-      final String waitsFor = route.after.isEmpty
-          ? ''
-          : " AND NOT EXISTS (SELECT 1 FROM $_outbox a WHERE a.kind = 'event' AND a.row_key = o.row_key AND a.route IN (${List.filled(route.after.length, '?').join(', ')}) "
-                "AND a.tbl = ? AND a.id < o.id AND a.status IN ('pending', 'sending', 'failed', 'dead'))";
-      // The first entry of a row only (an earlier one waiting, in flight or refused holds it), not tried in this run.
-      final String head =
-          "NOT EXISTS (SELECT 1 FROM $_outbox p WHERE p.tbl = o.tbl AND p.kind = 'event' AND p.route = o.route AND p.row_key = o.row_key AND p.id < o.id "
-          "AND p.status IN ('pending', 'sending', 'failed', 'dead'))$waitsFor AND (o.run_id IS NULL OR o.run_id <> ?)";
-      // Retries that are due (and leases of a killed sync that ran out) first, from their own index; then the waiting
-      // entries in queue order from theirs: neither query passes sent entries or retries that are not due.
-      final List<Map<String, Object?>> due = [
-        ...await ex.rawQuery(
-        "SELECT id FROM $_outbox o WHERE o.tbl = ? AND o.kind = 'event' AND o.route = ? AND o.status IN ('failed', 'sending') "
-        "AND ((o.status = 'failed' AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?)) OR (o.status = 'sending' AND o.lease_until < ?)) "
-        'AND $head ORDER BY o.id LIMIT $limit',
-        [table, route.name, dueBy, now, ...route.after, if (route.after.isNotEmpty) table, _runId],
-        ),
-      ];
-      if (due.length < limit) {
-        due.addAll(await ex.rawQuery(
-          "SELECT id FROM $_outbox o WHERE o.tbl = ? AND o.kind = 'event' AND o.route = ? AND o.status = 'pending' AND $head ORDER BY o.id LIMIT ${limit - due.length}",
-          [table, route.name, ...route.after, if (route.after.isNotEmpty) table, _runId],
-        ));
-      }
-      if (due.isEmpty) return const <Map<String, Object?>>[];
-      final List<int> ids = [for (final Map<String, Object?> d in due) d['id']! as int]..sort();
-      final String marks = List.filled(ids.length, '?').join(', ');
-      await ex.rawUpdate(
-        "UPDATE $_outbox SET status = 'sending', lease_owner = ?, lease_until = ?, attempts = attempts + 1, last_attempt_at = ?, run_id = ? "
-        "WHERE id IN ($marks) AND (status IN ('pending', 'failed') OR lease_until < ?)",
-        [owner, now + lease, now, _runId, ...ids, now],
-      );
-      return ex.rawQuery("SELECT * FROM $_outbox WHERE id IN ($marks) AND lease_owner = ? AND status = 'sending' ORDER BY id", [...ids, owner]);
-    }, write: true);
-  }
-
-  /// Gives back leased entries that were not sent: waiting again (their try does not count; they may go later in
-  /// this run).
-  Future<void> _unlease(_Route r, List<int> ids) async {
-    if (ids.isEmpty) return;
-    try {
-      await r.provider.bookkeeping(
-        (ex) => ex.rawUpdate(
-          "UPDATE $_outbox SET status = CASE WHEN next_attempt_at IS NULL THEN 'pending' ELSE 'failed' END, attempts = attempts - 1, lease_owner = NULL, lease_until = NULL, run_id = NULL "
-          "WHERE id IN (${List.filled(ids.length, '?').join(', ')}) AND lease_owner = ? AND status = 'sending'",
-          [...ids, owner],
-        ),
-        write: true,
-      );
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:unlease'); // the leases run out: sent again later
-    }
-  }
-
-  /// One call of [route] with the leased entries [taken] (the network part; [_storeAnswers] stores it).
-  Future<_Answer> _send(_Route r, FluentEventRoute<FluentStorable> route, List<Map<String, Object?>> taken) async {
-    List<FluentSendResult>? results;
-    Object? error;
-    StackTrace? stack;
-    try {
-      results = await route.sendRecords(taken, r.provider);
-      if (results.length != taken.length) {
-        error = FluentSyncException('The send callback of route "${route.name}" answered ${results.length} result(s) for ${taken.length} entries.', hint: 'Return one FluentSendResult per entry, in the order given.');
-        results = null;
-      }
-    } catch (e, st) {
-      error = e;
-      stack = st;
-    }
-    // Never throws (the app's error may: a `toString` that throws would leave the call in flight forever).
-    return _Answer(r, route, taken, results, error, stack, error == null ? null : _classify(error), error == null ? null : FluentLog.redactError(error), FluentClock.millis);
-  }
-
-  /// Stores the outcome of every entry of [answers]: one transaction per database. Returns the counts per route.
-  Future<Map<_Route, ({int sent, int failed, int dead})>> _storeAnswers(List<_Answer> answers) async {
-    final Map<_Route, ({int sent, int failed, int dead})> counts = {};
-    final Map<String, List<_Answer>> byDb = {};
-    for (final _Answer a in answers) {
-      (byDb[a.r.db] ??= []).add(a);
-    }
-    for (final List<_Answer> group in byDb.values) {
-      final Map<_Answer, ({int sent, int failed, int dead})> each = {};
-      try {
-        await group.first.r.provider.bookkeeping((ex) async {
-          final Batch b = ex.batch();
-          for (final _Answer a in group) {
-            each[a] = _outcomes(b, a);
-          }
-          await b.commit(noResult: true);
-        }, write: true);
-      } catch (e, st) {
-        // Not stored (a closing database): the leases run out and the entries go again, with the same keys.
-        FluentLog.report(e, stackTrace: st, tag: 'sync:store');
-        for (final _Answer a in group) {
-          counts[a.r] = (sent: counts[a.r]?.sent ?? 0, failed: (counts[a.r]?.failed ?? 0) + a.taken.length, dead: counts[a.r]?.dead ?? 0);
-        }
-        continue;
-      }
-      int sent = 0, failed = 0, dead = 0;
-      for (final _Answer a in group) {
-        final ({int sent, int failed, int dead}) c = each[a]!;
-        final ({int sent, int failed, int dead}) o = counts[a.r] ?? (sent: 0, failed: 0, dead: 0);
-        counts[a.r] = (sent: o.sent + c.sent, failed: o.failed + c.failed, dead: o.dead + c.dead);
-        sent += c.sent;
-        failed += c.failed;
-        dead += c.dead;
-        _afterCall(a.r, a.route, a.taken, a.results, a.error, a.stack);
-      }
-      _progressDone(sent, failed, dead); // one step per stored batch
-    }
-    return counts;
-  }
-
-  /// The statements that store the outcome of every entry of [a] (into [b]) and their counts.
-  ({int sent, int failed, int dead}) _outcomes(Batch b, _Answer a) {
-    int sent = 0, failed = 0, dead = 0;
-    final int at = a.at;
-    final _Failure? failure = a.failure;
-    final String? text = a.text;
-    final FluentEventRoute<FluentStorable> route = a.route;
-    for (int i = 0; i < a.taken.length; i++) {
-      final Map<String, Object?> t = a.taken[i];
-      final int id = t['id']! as int;
-      final FluentSendResult? res = a.results?[i];
-      final int attempts = t['attempts']! as int;
-      final int created = t['created_at'] as int? ?? 0;
-      if (res != null && res.kind == FluentSendOutcome.sent) {
-        b.rawUpdate(
-          "UPDATE $_outbox SET status = 'sent', sent_at = ?, waited_ms = ?, last_error = NULL, lease_owner = NULL, lease_until = NULL, next_attempt_at = NULL WHERE id = ?",
-          [at, created > 0 ? math.max(0, at - created) : null, id],
-        );
-        sent++;
-      } else if ((res != null && res.kind == FluentSendOutcome.rejected) || (failure == _Failure.client && a.taken.length == 1) || (res == null && failure != _Failure.auth && failure != _Failure.network && attempts >= route.maxAttempts && a.taken.length == 1) ||
-          (res != null && res.kind == FluentSendOutcome.retryLater && attempts >= route.maxAttempts)) {
-        b.rawUpdate("UPDATE $_outbox SET status = 'dead', last_error = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?", [res?.reason ?? text ?? 'out of attempts', id]);
-        dead++;
-      } else if (failure == _Failure.auth) {
-        // Not the entry's fault: it waits for the route to be allowed again, the try does not count.
-        b.rawUpdate("UPDATE $_outbox SET status = 'pending', attempts = attempts - 1, last_error = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?", [text, id]);
-        failed++;
-      } else if (failure == _Failure.network) {
-        // No answer: not the entry's fault either (a phone without a connection must never make entries dead), so the
-        // try does not count; it waits about 30 s, then the wait for the network decides.
-        b.rawUpdate(
-          "UPDATE $_outbox SET status = 'failed', attempts = attempts - 1, last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?",
-          [text, at + fluentRetryDelay(const Duration(seconds: 30), 0).inMilliseconds, id],
-        );
-        failed++;
-      } else {
-        final Duration wait = res?.after ?? fluentRetryDelay(const Duration(seconds: 5), attempts - 1);
-        b.rawUpdate(
-          "UPDATE $_outbox SET status = 'failed', last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?",
-          [text ?? 'the server asked to try later', at + wait.inMilliseconds, id],
-        );
-        failed++;
-      }
-      final int keep = setup.keepAttempts;
-      if (keep > 0) {
-        final String outcome = res?.kind.name ?? (failure == _Failure.auth ? 'paused' : 'failed');
-        final String? why = res?.kind == FluentSendOutcome.rejected ? res?.reason : (res == null ? text : null);
-        b.rawInsert('INSERT INTO $_attemptsTable (entry_id, at, outcome, error, runner) VALUES (?, ?, ?, ?, ?)', [id, at, outcome, why, runner.name]);
-        b.rawDelete('DELETE FROM $_attemptsTable WHERE entry_id = ? AND rowid NOT IN (SELECT rowid FROM $_attemptsTable WHERE entry_id = ? ORDER BY at DESC, rowid DESC LIMIT $keep)', [id, id]);
-      }
-    }
-    return (sent: sent, failed: failed, dead: dead);
-  }
-
-  /// After one call of an event route: the failure goes to `onError` (the original error) and to the log (once per
-  /// run and route), refused entries too; with `logEntries` every entry's outcome is logged.
-  void _afterCall(_Route r, FluentEventRoute<FluentStorable> route, List<Map<String, Object?>> taken, List<FluentSendResult>? results, Object? error, StackTrace? stack) {
-    List<FluentOutboxEntry<Object?>> entriesOf(Iterable<Map<String, Object?>> rows) => [for (final Map<String, Object?> t in rows) FluentOutboxEntry<Object?>.fromRecord(t, r.provider)];
-    if (error != null) {
-      _reportError(r, error, stack, entriesOf(taken));
-    } else if (results != null) {
-      final List<Map<String, Object?>> refused = [for (int i = 0; i < taken.length; i++) if (results[i].kind == FluentSendOutcome.rejected) taken[i]];
-      if (refused.isNotEmpty) {
-        final String reasons = {for (int i = 0; i < taken.length; i++) if (results[i].kind == FluentSendOutcome.rejected) results[i].reason ?? 'refused'}.join('; ');
-        _reportError(
-          r,
-          FluentSyncException(
-            'The server refused ${refused.length} entr${refused.length == 1 ? 'y' : 'ies'} of route "${route.name}": $reasons',
-            hint: 'They are dead now: fix the data or the server, then FluentAutoSync.retry(entry) / retryFailed(), or discard(entry).',
-          ),
-          null,
-          entriesOf(refused),
-        );
-      }
-    }
-    if (setup.logEntries) {
-      for (int i = 0; i < taken.length; i++) {
-        final String outcome = error != null ? 'error ${FluentLog.redactError(error)}' : (results?[i].kind.name ?? 'no answer');
-        FluentLog.debug('Entry #${taken[i]['id']} of route "${route.name}" (${r.provider.tableName}, key ${taken[i]['entry_key']}): $outcome', tag: 'sync:${route.name}');
-      }
-    }
-  }
-
-  /// Hands a failed call to `onError` and logs it (a warning, once per run and route).
-  void _reportError(_Route r, Object error, StackTrace? stack, List<FluentOutboxEntry<Object?>> entries) {
-    final String route = r.route.name;
-    final bool worker = runner == FluentSyncRunner.worker;
-    FluentLog.issue(
-      FluentIssueKind.syncFailed,
-      'Route "$route" failed${worker ? ' in a background worker' : ''}: ${FluentLog.redactError(error)}',
-      table: r.provider.tableName,
-      subject: route,
-      tag: 'sync:$route',
-      hint: worker
-          ? 'Callbacks of a background worker run in their own isolate, without the app\'s objects: create the HTTP client '
-                'and read the token inside the call (from storage), never from app state. Nothing was lost; it is sent again.'
-          : 'Nothing was lost: the entries are sent again (see FluentAutoSync.entries for each one\'s error).',
-      error: error,
-      stackTrace: stack,
-    );
-    _callback('onError', () => setup.onError?.call(FluentSyncError(route: route, table: r.provider.tableName, runner: runner, error: error, stackTrace: stack, entries: entries, account: r.provider.account)));
-  }
-
-  /// Runs an app callback of the setup; what it throws is reported, never stops the sync.
-  void _callback(String name, void Function() f) {
-    try {
-      f();
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:$name');
-    }
-  }
-
-  /// Waiting entries of an event route that may go now: how many, the oldest and newest change.
-  Future<({int count, int oldest, int newest})> _eventWindow(_Route r, FluentEventRoute<FluentStorable> route, int now) async {
-    final String t = r.provider.tableName;
-    return r.provider.bookkeeping((ex) async {
-      // Counts from the partial indexes; the oldest / newest change are the first / last entry in queue order.
-      final int pending = Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status = 'pending'", [t, route.name])) ?? 0;
-      final List<Map<String, Object?>> retry = await ex.rawQuery(
-        "SELECT COUNT(*) AS n, MIN(created_at) AS o, MAX(created_at) AS m FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status IN ('failed', 'sending') "
-        "AND ((status = 'failed' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)) OR (status = 'sending' AND lease_until < ?))",
-        [t, route.name, now, now],
-      );
-      int oldest = retry.first['o'] as int? ?? 0, newest = retry.first['m'] as int? ?? 0;
-      if (pending > 0) {
-        Future<int> at(String order) async => (await ex.rawQuery(
-              "SELECT created_at FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status = 'pending' ORDER BY id $order LIMIT 1",
-              [t, route.name],
-            )).firstOrNull?['created_at'] as int? ?? 0;
-        final int first = await at('ASC'), last = await at('DESC');
-        oldest = oldest == 0 ? first : math.min(oldest, first);
-        newest = math.max(newest, last);
-      }
-      return (count: pending + (retry.first['n'] as int? ?? 0), oldest: oldest, newest: newest);
-    }, write: false);
-  }
-
-  /// What waits, fails and is refused over all routes, from the partial indexes (no scan of the outbox): the start of a
-  /// run and the status use it; `stats()` is the full report.
-  Future<({int pending, int failed, int dead})> _quickCounts() async {
-    int pending = 0, failed = 0, dead = 0;
-    for (final _Route r in _routes) {
-      if (r.gone) continue;
-      final String t = r.provider.tableName;
-      if (r.route is FluentStateRoute) {
-        pending += (await r.provider.pendingWindow()).count;
-        continue;
-      }
-      final String route = r.route.name;
-      final List<int> n = await r.provider.bookkeeping((ex) async => [
-        Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status = 'pending'", [t, route])) ?? 0,
-        Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status IN ('failed', 'sending')", [t, route])) ?? 0,
-        Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM $_outbox WHERE tbl = ? AND route = ? AND kind = 'event' AND status = 'dead'", [t, route])) ?? 0,
-      ], write: false);
-      pending += n[0] + n[1];
-      failed += n[1];
-      dead += n[2];
-    }
-    return (pending: pending, failed: failed, dead: dead);
-  }
-
   static bool _due(FluentWindow w, int count, int oldest, int newest, int now) =>
       count >= w.maxItems || (newest == 0 && oldest == 0) || now - newest >= w.quiet.inMilliseconds || now - oldest >= w.maxWait.inMilliseconds;
-
-  /// The class of a sync error, through its causes.
-  static _Failure _classify(Object? error) {
-    Object? e = error;
-    for (int i = 0; i < 8 && e != null; i++) {
-      if (e is FluentSyncException && e.statusCode != null) {
-        final int s = e.statusCode!;
-        if (s == 401 || s == 403) return _Failure.auth;
-        if (s == 408 || s == 429 || s >= 500) return _Failure.server;
-        if (s >= 400) return _Failure.client;
-      }
-      if (e is SocketException || e is TimeoutException || e is HandshakeException || e is TlsException || e is HttpException) return _Failure.network;
-      e = e is FluentException ? e.cause : null;
-    }
-    return _Failure.other;
-  }
-
-  // ---------------------------------------------------------------------------------------------------------------
-  // Reachability
-  // ---------------------------------------------------------------------------------------------------------------
-
-  Future<bool> _reachable({required bool force}) async {
-    final FluentReachability? r = setup.reachability;
-    if (r == null) return true;
-    bool ok = await _safe(r.probe, false);
-    // Back from offline: online must hold for stableFor (flapping networks).
-    if (ok && _online == false && !force && setup.stableFor > Duration.zero) {
-      await Future<void>.delayed(setup.stableFor);
-      ok = await _safe(r.probe, false);
-    }
-    _setOnline(ok);
-    return ok;
-  }
-
-  void _setOnline(bool online) {
-    if (online) {
-      _offlineTries = 0;
-    } else if (_online != false || _offlineTries == 0) {
-      _offlineTries = 1;
-    } else {
-      _offlineTries++;
-    }
-    _online = online;
-  }
-
-  static Future<T> _safe<T>(FutureOr<T> Function() f, T fallback) async {
-    try {
-      return await f();
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:callback');
-      return fallback;
-    }
-  }
-
-  // ---------------------------------------------------------------------------------------------------------------
-  // Triggers (app)
-  // ---------------------------------------------------------------------------------------------------------------
-
-  void _startTriggers() {
-    _changes = FluentEngine().changeStream.where((e) => _tables.contains('${e.dbName}/${e.table}')).listen((FluentChangeEvent<dynamic> e) {
-      if (!_changed.isClosed) _changed.add(null);
-      if (!_lookAgain(e)) return;
-      // A pause that later changes do not move: writes in a row never put the look off for good.
-      if (_debounce?.isActive ?? false) return;
-      _debounce = Timer(const Duration(milliseconds: 50), _schedule);
-    });
-    final Stream<bool>? reach = fluentReachabilityChanges(setup.reachability);
-    if (reach != null) {
-      _reach = reach.listen((bool online) {
-        if (online && _online == false) unawaited(run(pull: true));
-        if (!online) _setOnline(false);
-      });
-    }
-    try {
-      WidgetsBinding.instance.addObserver(this);
-      _observing = true;
-    } catch (_) {
-      FluentLog.debug('No Flutter binding: auto sync does not follow the app lifecycle', tag: 'sync:auto');
-    }
-    _startForegroundTimers();
-  }
-
-  void _startForegroundTimers() {
-    _lease?.cancel();
-    _lease = FluentClockTimer(setup.leaseRenewEvery, () async {
-      if (_foreground && !_stopped) await _claim();
-    }, tag: 'sync:lease');
-    _pullTimer?.cancel();
-    final Duration? every = setup.pullEvery;
-    _pullTimer = every == null ? null : FluentClockTimer(every, () => run(pull: true).then((_) {}), tag: 'sync:pull');
-  }
-
-  void _stopForegroundTimers() {
-    _lease?.cancel();
-    _pullTimer?.cancel();
-    _wake?.cancel();
-    _lease = _pullTimer = _wake = null;
-    _wakeAt = 0;
-  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) => unawaited(_lifecycle(state));
 
-  Future<void> _lifecycle(AppLifecycleState state) async {
-    if (_stopped) return;
-    if (state == AppLifecycleState.resumed) {
-      if (_foreground) return;
-      _foreground = true;
-      await _claim();
-      await _refreshFromOtherIsolates();
-      if (!_foreground || _stopped) return; // paused again meanwhile: the pause stopped the timers, they stay off
-      _startForegroundTimers();
-      unawaited(run(pull: true));
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.detached) {
-      if (!_foreground) return;
-      _foreground = false;
-      // Going away: what waits goes now; then nothing runs (and the claim runs out) until the app comes back.
-      await run(force: true);
-      if (_foreground) return; // back meanwhile: the resume started the timers, they stay on
-      _stopForegroundTimers();
-      await _rememberDataVersions();
-    }
-  }
-
-  /// After a worker ran: screens of the routes' tables read again (change events do not cross isolates).
-  Future<void> _refreshFromOtherIsolates() async {
-    for (final MapEntry<String, FluentProvider<FluentStorable>> e in _books.entries) {
-      final int? before = _dataVersions[e.key];
-      final int now = await _dataVersion(e.value);
-      if (before == null || before == now) continue;
-      for (final _Route r in _routes) {
-        if (r.db == e.key) FluentEngine().broadcastSystemAction(FluentDbAction.save, r.provider);
-      }
-    }
-  }
-
-  Future<void> _rememberDataVersions() async {
-    for (final MapEntry<String, FluentProvider<FluentStorable>> e in _books.entries) {
-      _dataVersions[e.key] = await _dataVersion(e.value);
-    }
-  }
-
-  static Future<int> _dataVersion(FluentProvider<FluentStorable> p) async {
-    try {
-      final List<Map<String, Object?>> r = await p.bookkeeping((ex) => ex.rawQuery('PRAGMA data_version'), write: true);
-      final int version = r.first.values.first as int? ?? 0;
-      FluentEngine().noteDataVersion(p.dbName, version); // a worker's commits: the tables check trash / expiry again
-      return version;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  /// Whether a change must look at the windows again. While a wake-up is armed, a change to a route that already waits
-  /// can make it due sooner only by reaching its `maxItems` (a new change moves `quiet` later, `maxWait` counts from the
-  /// oldest): the look counts the whole queue, so doing it after every write made writing O(queue) per call (stress
-  /// x1000: a COUNT over 1.5M entries after each batch, 15x slower writes).
-  bool _lookAgain(FluentChangeEvent<dynamic> e) {
-    final int rows = e.items.isEmpty ? 1 << 30 : e.items.length; // no items (updateWhere, deleteWhere): unknown
-    for (final _Route r in _routes) {
-      if (r.db == e.dbName && r.provider.tableName == e.table) r.changedSince = math.min(r.changedSince + rows, 1 << 30);
-    }
-    // A running sync looks again when it ends; offline, the armed probe is the next step whatever waits.
-    if (_running != null) return false;
-    if (_wake == null) return true;
-    if (_online == false) return false;
-    final int now = FluentClock.millis;
-    for (final _Route r in _routes) {
-      if (r.db != e.dbName || r.provider.tableName != e.table) continue;
-      final FluentRoute route = r.route;
-      if (r.needsAttention || (route is FluentStateRoute && !route.pushes)) continue;
-      final FluentWindow w = route.window;
-      if (r.seen < 0 || r.seen + r.changedSince >= w.maxItems) return true;
-      // Nothing waited: this change may start the route's window, which may end before the wake-up.
-      if (r.seen == 0 && now + math.min(w.quiet.inMilliseconds, w.maxWait.inMilliseconds) < _wakeAt) return true;
-    }
-    return false;
-  }
-
   /// Arms the next wake-up: the earliest window, backoff, retry or offline probe that is due.
   void _schedule({bool afterRun = false}) {
     if (_stopped || !_foreground || runner != FluentSyncRunner.app) return;
-    unawaited(_nextDue().then((int? at) {
+    int plannedAt = 0;
+    unawaited(_nextDue(planned: (int p) => plannedAt = p).then((int? at) {
+      FluentSyncEngine.beforeScheduleUse?.call();
       if (at == null || _stopped || !_foreground) return;
       final int now = FluentClock.millis;
-      if (at <= now && afterRun && _idleRuns > 0) {
+      // Idle back-off only for what was due when it was looked at: an entry that became due while the look ran (the
+      // clock moved on) never had its run, so it runs now instead of waiting out a pause nobody moves a test clock past.
+      if (at <= plannedAt && afterRun && _idleRuns > 0) {
         final Duration wait = fluentRetryDelay(const Duration(seconds: 5), _idleRuns - 1);
         _wakeIn(wait < _maxOfflineWait ? wait : _maxOfflineWait);
       } else if (at <= now) {
@@ -1850,136 +863,6 @@ class FluentSyncEngine with WidgetsBindingObserver {
     }));
   }
 
-  void _wakeIn(Duration d) {
-    final int at = FluentClock.millis + d.inMilliseconds;
-    if (_wake != null && _wakeAt != 0 && _wakeAt <= at) return;
-    _wake?.cancel();
-    _wakeAt = at;
-    late final FluentClockTimer t;
-    t = FluentClockTimer(d < const Duration(milliseconds: 1) ? const Duration(milliseconds: 1) : d, () async {
-      t.cancel();
-      if (identical(_wake, t)) {
-        _wake = null;
-        _wakeAt = 0;
-      }
-      if (!_stopped && _foreground) await run();
-    }, tag: 'sync:wake');
-    _wake = t;
-  }
-
-  /// The earliest time something should run, or `null` when nothing waits.
-  Future<int?> _nextDue() async {
-    final int now = FluentClock.millis;
-    int? best;
-    void take(int at) => best = best == null ? at : math.min(best!, at);
-    if (_online == false) {
-      final int pending = await _pendingTotal();
-      if (pending == 0) return null;
-      final int wait = math.min(setup.offlineRetry.inMilliseconds * (1 << math.min(_offlineTries, 10)), _maxOfflineWait.inMilliseconds);
-      return now + wait;
-    }
-    for (final _Route r in _routes) {
-      if (r.needsAttention || r.gone) continue;
-      final FluentRoute route = r.route;
-      final ({int count, int oldest, int newest}) w;
-      r.changedSince = 0; // before the look: a change it may miss is counted again
-      if (route is FluentStateRoute) {
-        if (!route.pushes) continue;
-        w = await r.provider.pendingWindow();
-      } else {
-        w = await _eventWindow(r, route as FluentEventRoute, now);
-        // What is not due yet: the next retry, or the end of the lease of a killed sync.
-        final List<Map<String, Object?>> next = await r.provider.bookkeeping(
-          (ex) => ex.rawQuery(
-            "SELECT MIN(CASE WHEN status = 'failed' THEN next_attempt_at ELSE lease_until + 1 END) AS t FROM $_outbox "
-            "WHERE tbl = ? AND kind = 'event' AND route = ? AND status IN ('failed', 'sending') "
-            "AND CASE WHEN status = 'failed' THEN next_attempt_at ELSE lease_until + 1 END > ?",
-            [r.provider.tableName, route.name, now],
-          ),
-          write: false,
-        );
-        final int? t = next.first['t'] as int?;
-        if (t != null) take(math.max(t, r.retryAt));
-      }
-      r.seen = w.count;
-      if (w.count == 0) continue;
-      int at = math.min(w.newest + route.window.quiet.inMilliseconds, w.oldest + route.window.maxWait.inMilliseconds);
-      if (w.count >= route.window.maxItems || w.oldest == 0) at = now;
-      take(math.max(at, r.retryAt));
-    }
-    return best;
-  }
-
-  Future<int> _pendingTotal() async => (await _quickCounts()).pending;
-
-  // ---------------------------------------------------------------------------------------------------------------
-  // Reports, retention, observability
-  // ---------------------------------------------------------------------------------------------------------------
-
-  /// The database that keeps the run reports: the first one of the setup (a shared one when there is any). `null` while
-  /// no database syncs (only account routes, nobody signed in): reports are then not kept.
-  FluentProvider<FluentStorable>? get _book => _books.values.firstOrNull;
-
-  Future<void> _storeRun(FluentSyncRunReport r) async {
-    try {
-      await _book?.bookkeeping((ex) async {
-        await ex.insert(_runsTable, {
-          'kind': r.runner.name,
-          'started_at': r.startedAt.millisecondsSinceEpoch,
-          'ended_at': r.endedAt.millisecondsSinceEpoch,
-          'sent': r.sent,
-          'failed': r.failed,
-          'dead': r.dead,
-          'pulled': r.pulled,
-          'skipped': r.skipped?.name,
-          'errors': r.errors.isEmpty ? null : jsonEncode(r.errors),
-          'routes': r.routes.isEmpty ? null : jsonEncode(r.routes),
-          'seen': r.runner == FluentSyncRunner.app ? 1 : 0,
-        });
-        await ex.rawDelete('DELETE FROM $_runsTable WHERE id NOT IN (SELECT id FROM $_runsTable ORDER BY id DESC LIMIT $_maxRuns)');
-      }, write: true);
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:runs');
-    }
-  }
-
-  /// At app start: drops the reports seen at the last start ([FluentRunRetention.untilSeen]), returns the unseen
-  /// worker reports and marks them seen.
-  Future<List<FluentSyncRunReport>> _takeUnseenRuns() async => [
-    for (final FluentProvider<FluentStorable> book in _books.values) ...await _takeUnseenRunsOf(book),
-  ];
-
-  /// The worker runs stored in the database of [book] the app has not seen yet (marked seen now). A worker stores each
-  /// run in the first database it synced, so every database is read (an account's when it joins).
-  Future<List<FluentSyncRunReport>> _takeUnseenRunsOf(FluentProvider<FluentStorable> book) async {
-    final List<FluentSyncRunReport> out = [];
-    try {
-      await book.bookkeeping((ex) async {
-        if (setup.keepRuns.duration == null) await ex.rawDelete('DELETE FROM $_runsTable WHERE seen = 1');
-        for (final Map<String, Object?> row in await ex.rawQuery("SELECT * FROM $_runsTable WHERE kind = 'worker' AND seen = 0 ORDER BY id")) {
-          out.add(_reportOf(row));
-        }
-        await ex.rawUpdate('UPDATE $_runsTable SET seen = 1 WHERE seen = 0');
-      }, write: true);
-    } catch (e, st) {
-      FluentLog.report(e, stackTrace: st, tag: 'sync:runs');
-    }
-    return out;
-  }
-
-  static FluentSyncRunReport _reportOf(Map<String, Object?> row) => FluentSyncRunReport(
-    runner: FluentSyncRunner.values.byName(row['kind']! as String),
-    startedAt: DateTime.fromMillisecondsSinceEpoch(row['started_at']! as int),
-    endedAt: DateTime.fromMillisecondsSinceEpoch(row['ended_at']! as int),
-    sent: row['sent']! as int,
-    failed: row['failed']! as int,
-    dead: row['dead']! as int,
-    pulled: row['pulled']! as int,
-    skipped: row['skipped'] == null ? null : FluentSyncSkip.values.byName(row['skipped']! as String),
-    errors: row['errors'] == null ? const [] : [for (final Object? e in jsonDecode(row['errors']! as String) as List<Object?>) '$e'],
-    routes: row['routes'] == null ? const {} : {for (final MapEntry<String, Object?> e in (jsonDecode(row['routes']! as String) as Map<String, Object?>).entries) e.key: e.value! as int},
-  );
-
   /// Reports of worker runs: the ones of this start ([FluentRunRetention.untilSeen]) or all kept.
   Future<List<FluentSyncRunReport>> backgroundRuns() async {
     if (setup.keepRuns.duration == null) return _unseen;
@@ -1987,30 +870,9 @@ class FluentSyncEngine with WidgetsBindingObserver {
     final List<FluentSyncRunReport> out = [];
     for (final FluentProvider<FluentStorable> book in _books.values) {
       final List<Map<String, Object?>> rows = await book.bookkeeping((ex) => ex.rawQuery("SELECT * FROM $_runsTable WHERE kind = 'worker' ORDER BY id"), write: false);
-      out.addAll([for (final Map<String, Object?> r in rows) _reportOf(r)]);
+      out.addAll([for (final Map<String, Object?> r in rows) _FluentSyncEngineTriggers._reportOf(r)]);
     }
     return out..sort((a, b) => a.startedAt.compareTo(b.startedAt));
-  }
-
-  /// Drops sent entries past `keepSent`, dead / discarded ones past `keepDead`, reports past their retention (at most
-  /// once an hour; the app only).
-  Future<void> _purge({bool force = false}) async {
-    final int now = FluentClock.millis;
-    if (!force && now - _lastPurge < const Duration(hours: 1).inMilliseconds) return;
-    _lastPurge = now;
-    for (final FluentProvider<FluentStorable> p in _books.values) {
-      try {
-        await p.bookkeeping((ex) async {
-          await ex.rawDelete("DELETE FROM $_outbox WHERE status = 'sent' AND sent_at < ?", [now - setup.keepSent.inMilliseconds]);
-          await ex.rawDelete("DELETE FROM $_outbox WHERE status IN ('dead', 'discarded') AND COALESCE(last_attempt_at, created_at) < ?", [now - setup.keepDead.inMilliseconds]);
-          final Duration? keep = setup.keepRuns.duration;
-          if (keep != null) await ex.rawDelete('DELETE FROM $_runsTable WHERE ended_at < ?', [now - keep.inMilliseconds]);
-          await ex.rawDelete('DELETE FROM $_attemptsTable WHERE entry_id NOT IN (SELECT id FROM $_outbox)');
-        }, write: true);
-      } catch (e, st) {
-        FluentLog.report(e, stackTrace: st, tag: 'sync:purge');
-      }
-    }
   }
 
   /// Entries of the routes, newest first.
@@ -2040,6 +902,11 @@ class FluentSyncEngine with WidgetsBindingObserver {
     return out.take(limit).toList();
   }
 
+  /// Test seam: awaited inside every refresh of [watchEntries] right after the entries are read and before they are
+  /// emitted (a test holds it and changes the outbox meanwhile, which must cause one more read); `null` in production.
+  @visibleForTesting
+  static Future<void> Function()? afterWatchRead;
+
   /// [entries] as a stream.
   Stream<List<FluentOutboxEntry<Object?>>> watchEntries({String? route, FluentOutboxStatus? status, int limit = 200}) {
     StreamSubscription<void>? changes;
@@ -2055,6 +922,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
         dirty = false;
         try {
           final List<FluentOutboxEntry<Object?>> now = await entries(route: route, status: status, limit: limit);
+          await afterWatchRead?.call();
           if (!cancelled && !c.isClosed) c.add(now);
         } catch (e, st) {
           if (!cancelled && !c.isClosed) c.addError(e, st);
@@ -2183,20 +1051,10 @@ class FluentSyncEngine with WidgetsBindingObserver {
     if (!_changed.isClosed) _changed.add(null);
   }
 
-  /// The database that holds [entry]: the one of its route (name, table and account); ids are per database.
-  FluentProvider<FluentStorable>? _bookOf(FluentOutboxEntry<Object?> entry) {
-    // An entry read from an outbox knows its database; one the app made itself goes to its user's current database.
-    final String? db = fluentOutboxEntryDb[entry];
-    for (final _Route r in _routes) {
-      if (r.route.name == entry.route && r.provider.tableName == entry.table && (db != null ? r.db == db : FluentOutboxCore.accountsByDb[r.db] == entry.account)) return r.provider;
-    }
-    return entry.account == null ? _book : null; // a route no longer in the setup: the first database, as before
-  }
-
   Future<bool> retry(FluentOutboxEntry<Object?> entry) async {
     final FluentProvider<FluentStorable>? book = _bookOf(entry);
     if (book == null) return false;
-    final int n = await book.bookkeeping((ex) => _rowsIn(ex, "UPDATE $_outbox SET status = 'pending', attempts = 0, next_attempt_at = NULL WHERE id = ? AND kind = 'event' AND status IN ('failed', 'dead')", [entry.id]), write: true);
+    final int n = await book.bookkeeping((ex) => _FluentSyncEngineTriggers._rowsIn(ex, "UPDATE $_outbox SET status = 'pending', attempts = 0, next_attempt_at = NULL WHERE id = ? AND kind = 'event' AND status IN ('failed', 'dead')", [entry.id]), write: true);
     _schedule();
     return n > 0;
   }
@@ -2206,7 +1064,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
     for (final _Route r in _routes) {
       if (r.route is! FluentEventRoute || (route != null && r.route.name != route)) continue;
       n += await r.provider.bookkeeping(
-        (ex) => _rowsIn(ex, "UPDATE $_outbox SET status = 'pending', attempts = 0, next_attempt_at = NULL WHERE tbl = ? AND kind = 'event' AND route = ? AND status IN ('failed', 'dead')", [r.provider.tableName, r.route.name]),
+        (ex) => _FluentSyncEngineTriggers._rowsIn(ex, "UPDATE $_outbox SET status = 'pending', attempts = 0, next_attempt_at = NULL WHERE tbl = ? AND kind = 'event' AND route = ? AND status IN ('failed', 'dead')", [r.provider.tableName, r.route.name]),
         write: true,
       );
     }
@@ -2218,41 +1076,11 @@ class FluentSyncEngine with WidgetsBindingObserver {
     final FluentProvider<FluentStorable>? book = _bookOf(entry);
     if (book == null) return false;
     final int n = await book.bookkeeping(
-      (ex) => _rowsIn(ex, "UPDATE $_outbox SET status = 'discarded', last_attempt_at = ? WHERE id = ? AND kind = 'event' AND status IN ('pending', 'failed', 'dead')", [FluentClock.millis, entry.id]),
+      (ex) => _FluentSyncEngineTriggers._rowsIn(ex, "UPDATE $_outbox SET status = 'discarded', last_attempt_at = ? WHERE id = ? AND kind = 'event' AND status IN ('pending', 'failed', 'dead')", [FluentClock.millis, entry.id]),
       write: true,
     );
     if (!_changed.isClosed) _changed.add(null);
     return n > 0;
-  }
-
-  static Future<int> _rowsIn(DatabaseExecutor ex, String sql, List<Object?> args) => ex.rawUpdate(sql, args);
-
-  Future<void> _publish({bool? running}) async {
-    int pending = _current.pending, failed = _current.failed, dead = _current.dead;
-    try {
-      if (!_stopped) {
-        final ({int pending, int failed, int dead}) q = await _quickCounts();
-        pending = q.pending;
-        failed = q.failed;
-        dead = q.dead;
-      }
-    } catch (_) {
-      // a closing database: the last counts stay
-    }
-    _current = FluentAutoSyncStatus(
-      online: _online,
-      running: running ?? _running != null,
-      pending: pending,
-      needsAttention: {for (final _Route r in _routes) if (r.needsAttention) r.route.name},
-      lastError: _lastError,
-      lastRun: _lastRun,
-      nextRunAt: _wakeAt == 0 ? null : DateTime.fromMillisecondsSinceEpoch(_wakeAt),
-      backgroundRuns: _unseen,
-      waiting: pending - failed,
-      failed: failed,
-      dead: dead,
-    );
-    if (!_status.isClosed) _status.add(_current);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -2289,6 +1117,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
     }
     for (final _Route r in _routes) {
       r.provider.setEventCaptures(const []);
+      FluentOutboxCore.routedDbs.remove(r.db);
     }
     await _release();
     if (identical(_app, this)) _app = null;

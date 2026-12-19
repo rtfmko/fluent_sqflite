@@ -401,6 +401,66 @@ void main() {
     });
   });
 
+  group('dev.8 B8: entries of routes the target account lacks', () {
+    FluentRoute status() => FluentRoute.event<Order>(
+      'status',
+      when: (o, n) => n != null,
+      send: FluentSend.one((e) async {
+        if (down) return const FluentSendResult.retryLater();
+        sent.add('${e.account}:${e.model!.id}:${e.model!.status}');
+        return const FluentSendResult.sent();
+      }),
+      window: FluentWindow.immediate,
+    );
+
+    Future<void> startWith(List<FluentRoute> Function(String account) routes) async => sync = await FluentDb.autoSync(
+      () => FluentSyncSetup(groups: const [], routes: const [], accountRoutes: (a) => routes(a.id), stableFor: Duration.zero),
+    );
+
+    Future<int> unsentOf(String account) async => (await FluentDb.rawQuery<Order>("SELECT COUNT(*) AS n FROM __fluent_outbox WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending')", account: account)).single['n']! as int;
+
+    test('a target with no route at all: the entries are dropped and reported, nothing waits in its outbox', () async {
+      await init();
+      await startWith((id) => id == 'u42' ? const [] : [status()]);
+      await FluentDb.signIn('u42');
+      await FluentDb.signIn('guest');
+      down = true;
+      await Order(status: 'guest').save();
+      await sync!.syncNow();
+      final FluentMoveReport report = await FluentDb.moveAccount(from: 'guest', to: 'u42');
+      expect((report.moved, report.entries, report.droppedEntries), (1, 0, 1));
+      expect(await unsentOf('u42'), 0);
+      expect(await FluentDb.count<Order>(account: 'u42'), 1, reason: 'the row itself moved');
+    });
+
+    test('a target with the same route keeps the entries', () async {
+      await init();
+      await startWith((id) => [status()]);
+      await FluentDb.signIn('u42');
+      await FluentDb.signIn('guest');
+      down = true;
+      await Order(status: 'guest').save();
+      await sync!.syncNow();
+      final FluentMoveReport kept = await FluentDb.moveAccount(from: 'guest', to: 'u42');
+      expect((kept.entries, kept.droppedEntries), (1, 0));
+      expect(await unsentOf('u42'), 1);
+    });
+
+    test('without a running sync engine nothing is known: the entries are carried over as before', () async {
+      await init();
+      await start();
+      await FluentDb.signIn('u42');
+      await FluentDb.signIn('guest');
+      down = true;
+      await Order(status: 'guest').save();
+      await sync!.syncNow();
+      await sync!.stop();
+      sync = null;
+      final FluentMoveReport report = await FluentDb.moveAccount(from: 'guest', to: 'u42');
+      expect((report.entries, report.droppedEntries), (1, 0));
+    });
+  });
+
   group('failures', () {
     test('argument and state errors', () async {
       await init();

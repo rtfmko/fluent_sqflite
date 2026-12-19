@@ -68,6 +68,7 @@ extension _FluentDbAccountStatus on FluentDb {
         final List<FluentProvider>? providers = _groupedRegistry[db]?.all;
         if (providers == null || providers.isEmpty || _closingDbs.contains(db)) {
           if (g.inMemory) continue;
+          FluentDbInternals.countedThroughFile++;
           // As an account operation: a deletion must not run into this open file.
           await _accountOp(() async {
             final String path = join(g.directory ?? await getDatabasesPath(), '$db.db');
@@ -108,6 +109,11 @@ extension _FluentDbAccountStatus on FluentDb {
   /// its outbox counts. Nothing for a file that does not exist; only reads.
   Future<({int pending, List<Map<String, Object?>> outbox})> _countFile(String path, String dbName, FluentAccountGroup group) async {
     if (!File(path).existsSync()) return (pending: 0, outbox: const <Map<String, Object?>>[]);
+    // A file nobody wrote since the last count (same size and modification time of the file and its -wal) is not
+    // opened again.
+    final String signature = _fileSignature(path);
+    final ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})? cached = _closedCounts[path];
+    if (cached != null && cached.signature == signature) return cached.counts;
     await FluentLifecycleHooks.refuseDamagedFile(path, dbName);
     Future<({int pending, List<Map<String, Object?>> outbox})> read(bool readOnly) async {
       final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(readOnly: readOnly, singleInstance: false));
@@ -131,11 +137,28 @@ extension _FluentDbAccountStatus on FluentDb {
     }
 
     try {
-      return await read(true);
+      final counts = await read(true);
+      _closedCounts[path] = (signature: _fileSignature(path), counts: counts); // after the read: closing a WAL file may checkpoint it
+      return counts;
     } on DatabaseException {
-      return read(false); // a WAL file without its -shm does not open read-only everywhere (iOS)
+      final counts = await read(false); // a WAL file without its -shm does not open read-only everywhere (iOS)
+      _closedCounts[path] = (signature: _fileSignature(path), counts: counts);
+      return counts;
     }
   }
+
+  /// Size and modification time of a database file and its `-wal`: they change with every write.
+  static String _fileSignature(String path) {
+    String of(String p) {
+      final File f = File(p);
+      return f.existsSync() ? '${f.lengthSync()}@${f.lastModifiedSync().microsecondsSinceEpoch}' : '-';
+    }
+
+    return '${of(path)}|${of('$path-wal')}';
+  }
+
+  /// Counts of closed account files by path, valid while [_fileSignature] is the same (forgotten on `close`).
+  static final Map<String, ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})> _closedCounts = {};
 
   /// [FluentDb.accountStatusChanges]: the last map first (counted for the first listener), then every change.
   Stream<Map<String, FluentAccountStatus>> _accountStatusStream() => Stream<Map<String, FluentAccountStatus>>.multi((m) {

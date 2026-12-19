@@ -55,7 +55,8 @@ final class FluentMoveReport {
   final int entries;
 
   /// Unsent event entries dropped: their row was dropped for the target's row ([kept]), or it is gone and its key was
-  /// made by the source database (nothing in the target account to point them to).
+  /// made by the source database (nothing in the target account to point them to), or their event route is one the
+  /// target account does not have (decided while the sync engine runs; without it the entries are carried over).
   final int droppedEntries;
 
   /// This report plus [other].

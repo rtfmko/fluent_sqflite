@@ -64,7 +64,7 @@ No test hung. Every run finished inside its limit.
 |---|---|
 | `db`: error_detection_dev34 "damaged file (19)": "a real damaged file" (expects `databaseCorrupt`) | passed |
 | `db`: error_detection_dev34 "busy database (20)": "a real lock held by another connection is busy" (expects `databaseBusy`) | passed |
-| `provider_crud`: `row_flags_other_connection_test.dart` | passed (6 lines, no failure) |
+| `provider_crud`: `row_flags_other_connection_test.dart` (now a group of `row_flags_test.dart`) | passed (6 lines, no failure) |
 | `provider_crud`: `large_values_test.dart` (incl. the 1 MB, UTF-8 and edge cases) | passed |
 | `provider_crud`: `big_reads_test.dart` "on the desktop (no platform channel) reads are not paged" | **failed** (see A1) |
 | `provider_crud`: `unknown_names_test.dart` "a column the schema drops is refused again after the provider learns the new schema" | **failed** (see A2) |

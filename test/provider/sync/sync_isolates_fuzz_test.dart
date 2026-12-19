@@ -70,6 +70,7 @@ class WorkerArgs {
 
   final String dir;
   final String db;
+
   final SendPort server;
   final SendPort done;
   final String name;
@@ -227,7 +228,7 @@ void main() {
         FluentRoute.event<Order>('status', when: statusWhen, concurrency: appConcurrency, send: FluentSend.one((e) async {
           await server.send('app', e.key, e.model!.id!, e.model!.status);
           return const FluentSendResult.sent();
-        }), window: f.chance(0.5) ? FluentWindow.immediate : const FluentWindow(quiet: Duration(seconds: 10), maxWait: Duration(minutes: 1))),
+        }), window: f.chance(0.5) ? FluentWindow.immediate : const FluentWindow(maxWait: Duration(minutes: 1))),
       ],
     );
 

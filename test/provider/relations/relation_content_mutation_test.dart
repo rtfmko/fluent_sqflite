@@ -118,14 +118,14 @@ void main() {
       await seed();
       Future<List<int?>> ids(FluentFilter f) async => [for (final Shelf s in await shelves.find(where: f, orderBy: 'id', relations: FluentLoad.none)) s.id];
       final FluentFilter hasBooks = FluentFilter.related<Book>('books');
-      expect(await ids(FluentFilter("name <> 'what?' AND name <> ?", ['s2']).and(hasBooks)), [1]);
-      expect(await ids(FluentFilter("name <> ? /* is it ? */", ['s1']).and(hasBooks)), [2]);
-      expect(await ids(FluentFilter('name <> ? -- is it ?\n', ['s1']).and(hasBooks)), [2]);
-      expect(await ids(FluentFilter("name <> 'it''s ?' AND name <> ?", ['s1']).and(hasBooks)), [2]);
-      expect(await ids(FluentFilter('[name] <> ? AND "name" <> ? AND `name` <> ?', ['s9', 's9', 's1']).and(hasBooks)), [2]);
-      expect(await ids(hasBooks.and(FluentFilter("name <> '?' AND name <> ?", ['s1']))), [2]);
-      expect(await ids(FluentFilter('name = ? OR name = ?', ['s1', 's3']).and(FluentFilter.notRelated<Book>('books').or(FluentFilter.eq('name', 's1')))), [1, 3]);
-      await expectLater(ids(FluentFilter('name = ? AND name <> ?', ['a']).and(hasBooks)), throwsA(isA<FluentArgumentException>().having((e) => e.message, 'message', contains('more "?" placeholders'))));
+      expect(await ids(const FluentFilter("name <> 'what?' AND name <> ?", ['s2']).and(hasBooks)), [1]);
+      expect(await ids(const FluentFilter("name <> ? /* is it ? */", ['s1']).and(hasBooks)), [2]);
+      expect(await ids(const FluentFilter('name <> ? -- is it ?\n', ['s1']).and(hasBooks)), [2]);
+      expect(await ids(const FluentFilter("name <> 'it''s ?' AND name <> ?", ['s1']).and(hasBooks)), [2]);
+      expect(await ids(const FluentFilter('[name] <> ? AND "name" <> ? AND `name` <> ?', ['s9', 's9', 's1']).and(hasBooks)), [2]);
+      expect(await ids(hasBooks.and(const FluentFilter("name <> '?' AND name <> ?", ['s1']))), [2]);
+      expect(await ids(const FluentFilter('name = ? OR name = ?', ['s1', 's3']).and(FluentFilter.notRelated<Book>('books').or(FluentFilter.eq('name', 's1')))), [1, 3]);
+      await expectLater(ids(const FluentFilter('name = ? AND name <> ?', ['a']).and(hasBooks)), throwsA(isA<FluentArgumentException>().having((e) => e.message, 'message', contains('more "?" placeholders'))));
     });
   });
 }

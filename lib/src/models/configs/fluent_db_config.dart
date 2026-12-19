@@ -10,7 +10,7 @@ import 'fluent_diagnostics.dart';
 /// Settings of one database (`FluentGroup.config`): SQLite pragmas, plus overrides of the global [FluentConfig].
 ///
 /// The override fields ([readConnections], [trashRetention], [indexReferences], [autoRelations], [fullText],
-/// [diagnostics], [batchKeys]) are `null` by default: the database follows `FluentConfig`. A table may override some of them again
+/// [diagnostics], [batchKeys], [bigValueBytes]) are `null` by default: the database follows `FluentConfig`. A table may override some of them again
 /// in its model's `tableConfig`.
 ///
 /// ```dart
@@ -61,6 +61,10 @@ class FluentDbConfig {
   /// Where the keys of batched `findById` / `findByIds` lookups come from; `null` follows `FluentConfig.batchKeys`.
   final FluentBatchKeys? batchKeys;
 
+  /// The size in bytes from which a value of this database is read in chunks at once; `null` follows
+  /// `FluentConfig.bigValueBytes`. A table may override it.
+  final int? bigValueBytes;
+
   /// Creates the settings of a database.
   const FluentDbConfig({
     this.enableForeignKeys = true,
@@ -76,6 +80,7 @@ class FluentDbConfig {
     this.fullText,
     this.diagnostics,
     this.batchKeys,
+    this.bigValueBytes,
   });
 
   /// This config with [busyTimeout] and [readConnections] replaced (the start's fallbacks for values that cannot
@@ -95,6 +100,7 @@ class FluentDbConfig {
     fullText: fullText,
     diagnostics: diagnostics,
     batchKeys: batchKeys,
+    bigValueBytes: bigValueBytes,
   );
 
   /// Data safety over speed, for records that must survive a crash or a power loss (payments, ledgers): rollback

@@ -222,7 +222,7 @@ void main() {
     final int total = versions > 0 ? versions : fz.intIn(3, 6);
     final FluentTestDb db = FluentTestDb(name: 'sfz_$seed', persistent: true);
     addTearDown(db.close);
-    db.clock.set(DateTime.utc(2026, 4, 1));
+    db.clock.set(DateTime.utc(2026, 4));
     List<FluentProvider> ps = providers(w);
     await db.open(ps);
     await insertRows(fz, w, db, ps);
@@ -246,14 +246,14 @@ void main() {
         final Map<String, Object?> before = await dumpFile(db.name);
         final int seen = db.issues.length;
         ps = providers(w);
-        db.clock.set(DateTime.utc(2026, 4, 1));
+        db.clock.set(DateTime.utc(2026, 4));
         await db.open(ps);
         await db.settle();
         await db.close(keepFile: true);
         expect(dumpDiff(before, await dumpFile(db.name)), isNull, reason: 'G31: a second start after "$what" changes nothing');
         expect([for (final FluentIssue x in db.issues.skip(seen)) if (x.type != FluentIssueType.hint && x.kind != FluentIssueKind.sharedModelType) x.kind], isEmpty, reason: 'G31: a second start says nothing');
         // Next version: more rows, using the live column names.
-        db.clock.set(DateTime.utc(2026, 4, 1));
+        db.clock.set(DateTime.utc(2026, 4));
         ps = providers(w);
         await db.open(ps);
         await insertRows(fz, w, db, ps);

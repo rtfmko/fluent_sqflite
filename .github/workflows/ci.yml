@@ -1,0 +1,76 @@
+# CI for fluent_sqflite: analyze + tests (+ coverage) for the library and its three packages, one job per package.
+# The Flutter version is pinned like in .fvmrc (keep both in step). Tests use sqflite_common_ffi, no device needed.
+# The API snapshot, mirror parity and docs checks run as part of the library's `flutter test` (test/docs).
+name: CI
+
+on:
+  push:
+    branches: [master, main, beta]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.9"
+
+jobs:
+  library:
+    name: library (analyze + tests + coverage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      # A hung test must not hold the runner: hard limit on the whole run.
+      - run: timeout 1200 flutter test --coverage
+      - name: Coverage summary
+        run: |
+          bash tool/coverage_report.sh coverage/lcov.info .coverage | head -30
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          head -30 .coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-library
+          path: |
+            coverage/lcov.info
+            .coverage/
+          retention-days: 14
+
+  package:
+    name: ${{ matrix.package }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - fluent_sqflite_test
+          - fluent_sqflite_benchmark
+          - fluent_sqflite_background
+    defaults:
+      run:
+        working-directory: packages/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: timeout 900 flutter test --coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.package }}
+          path: packages/${{ matrix.package }}/coverage/lcov.info
+          retention-days: 14

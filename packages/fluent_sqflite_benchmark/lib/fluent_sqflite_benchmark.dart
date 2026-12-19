@@ -23,15 +23,15 @@ library;
 
 import 'dart:async';
 
+import 'package:fluent_sqflite/diagnostics.dart' show FluentStatementCounter;
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'src/benchmark_result.dart';
 import 'src/scenarios.dart';
-import 'src/statement_counter.dart';
 
+export 'package:fluent_sqflite/diagnostics.dart' show FluentStatementCounter;
 export 'src/benchmark_result.dart' show FluentBenchmarkDelta, FluentBenchmarkReport, FluentBenchmarkResult, FluentBenchmarkSuite;
-export 'src/statement_counter.dart' show FluentStatementCounter;
 
 /// Runs the benchmark scenarios and reports them as text.
 // ignore: avoid_classes_with_only_static_members
@@ -49,8 +49,8 @@ abstract final class FluentBenchmark {
       out.writeln('  $parallelReads parallel reads, $connections read connection(s): $ms ms');
     }
     final Map<String, FluentConfig> mappings = {
-      'UI isolate, not sliced': const FluentConfig(isolateMapping: FluentIsolateMapping.never, sliceAfterRows: 0),
-      'UI isolate, sliced': const FluentConfig(isolateMapping: FluentIsolateMapping.never),
+      'UI isolate, not sliced': const FluentConfig(sliceAfterRows: 0),
+      'UI isolate, sliced': const FluentConfig(),
       'background isolate': const FluentConfig(isolateMapping: FluentIsolateMapping.always),
     };
     for (final MapEntry<String, FluentConfig> m in mappings.entries) {
@@ -90,12 +90,12 @@ abstract final class FluentBenchmark {
     int warmUp = 1,
   }) async {
     assert(runs > 0 && warmUp >= 0 && size > 0, 'runs and size must be positive');
-    final FluentStatementCounter? counter = await FluentStatementCounter.tryInstall();
+    final FluentStatementCounter counter = FluentStatementCounter.install();
     final FluentScenarioRunner runner = FluentScenarioRunner(size: size, bulkSizes: bulkSizes, runs: runs, warmUp: warmUp, counter: counter);
     try {
       await runner.run(suites);
     } finally {
-      counter?.uninstall();
+      counter.uninstall();
     }
     return FluentBenchmarkReport(runner.results);
   }

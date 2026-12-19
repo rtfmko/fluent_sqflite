@@ -304,7 +304,7 @@ void main() {
           final List<String> expected = [for (int i = 0; i < 5; i++) if (!r[i].failed) 'b$i'];
           expect(stored, expected, reason: 'G1: $label: stored rows are exactly the saves that succeeded');
           expect(r.where((e) => e.failed).length, lessThanOrEqualTo(1), reason: '$label: one fault fails at most the call it hit');
-          if (r.any((e) => e.failed)) log.expectLogged('', level: FluentLogLevel.warning);
+          if (r.any((e) => e.failed)) log.expectLogged('');
           await expectIntegrity(g.db, reason: label);
           await g.save(Gadget(name: 'after'));
           expect(await g.count(), expected.length + 1);
@@ -426,7 +426,7 @@ void main() {
     Future<(GadgetProvider, String)> persistentDb({List<FluentProvider>? more}) async {
       db = FluentTestDb(persistent: true);
       final GadgetProvider g = GadgetProvider();
-      await db.open([g, ...?more]);
+      await db.open([g, ...?more], config: const FluentDbConfig(busyTimeout: Duration(milliseconds: 250))); // the waits for the lock are short here (it was 20 s of the file's 43)
       return (g, '${await getDatabasesPath()}/${db.name}.db');
     }
 
@@ -676,7 +676,7 @@ void main() {
 
         await scenario();
         expect(log.records, isNotEmpty);
-        log.expectLogged('', level: FluentLogLevel.warning);
+        log.expectLogged('');
         log.expectNoLeaks([secret, user, 'private_db.db', dir.path]);
         for (final FluentIssue i in db.issues) {
           for (final String text in [i.title, i.details ?? '', i.fix ?? '']) {

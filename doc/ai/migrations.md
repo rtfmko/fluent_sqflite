@@ -38,6 +38,7 @@ No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedE
 | `MigrationPlanCallback` | `FluentMigrationPlanCallback` | 2.0.0-dev.7 | — | `MigrationPlanCallback` | `MigrationPlanCallback cb` → `FluentMigrationPlanCallback cb` |
 | `fromCacheJson` | `fromJson` | 2.0.0-dev.7 | — | `fromCacheJson` | `Note fromCacheJson(json)` → `Note fromJson(json)` in the provider (a call of a same-named static needs its class: `Note.fromJson(json)`) |
 | `isolateFactory` | `isolateFromJson` | 2.0.0-dev.7 | — | `isolateFactory` | `get isolateFactory => Note.fromJson` → `get isolateFromJson => Note.fromJson` |
+| `FluentConfig.isolateMapping` default `smart` | default `never`; `smart` is now the same as `never` | — | 2.0.0-dev.8 | `FluentConfig()` mapped big lists of a provider with `isolateFromJson` in a background isolate after one measurement | measured on a phone: the isolate never beat the sliced UI isolate; to keep it: `FluentConfig(isolateMapping: FluentIsolateMapping.always)` |
 
 ## Reading
 

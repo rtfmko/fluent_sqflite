@@ -101,6 +101,16 @@ void main() {
     await app.stop();
   });
 
+  test('dev.8 B15: a task run inside the app\'s isolate leaves the app\'s open database open and usable', () async {
+    await FluentDb.init([FluentGroup(dbKey: FluentDbKey(dbName), providerList: [OrderProvider()])]);
+    await FluentDb.providerOf<Order>().saveAll([Order(id: 1, status: 'new')]);
+    expect(await FluentBackgroundSync.runTask(FluentBackgroundSync.taskName, null, syncSetup, platform: TargetPlatform.android), isTrue);
+    expect(FluentDb.isOpen(), isTrue, reason: 'the worker did not open it, so it must not close it');
+    expect((await FluentDb.providerOf<Order>().findAll()).single.status, 'new');
+    await FluentDb.providerOf<Order>().saveAll([Order(id: 2, status: 'paid')]);
+    expect(await FluentDb.providerOf<Order>().count(), 2);
+  });
+
   test('iOS: a periodic run arrives under its unique name (BGTask identifier) and syncs', () async {
     // workmanager_apple 0.9 hands a BGAppRefresh run to Dart under the BGTask identifier, which is the unique name
     // `fluent_sqflite.sync.periodic`, not the task name.

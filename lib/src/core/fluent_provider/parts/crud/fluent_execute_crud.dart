@@ -32,6 +32,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
     return _readRows(
       limit: rows,
       fullRows: columns == null,
+      keyRows: columns == null ? () => executor.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset) : null,
       all: () => executor.query(tableName.quotedIdentifier, distinct: grouped ? null : h?.distinct, columns: selected, groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset),
       paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, distinct: grouped ? null : h?.distinct, columns: selected, groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset, bufferSize: page),
     );
@@ -44,7 +45,12 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
     final FluentFilter visible = _taskFilter(task);
     if (!task.isBatched) {
       final FluentFilter where = keyFilter(task.helper!.id).and(visible);
-      final List<Map<String, dynamic>> rows = await executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), limit: 1);
+      final List<Map<String, dynamic>> rows = await _readRows(
+        all: () => executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), limit: 1),
+        paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), limit: 1, bufferSize: page),
+        limit: 1,
+        keyRows: () => executor.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), limit: 1),
+      );
       return rows.isEmpty ? null : (await _assembleRows(rows, task)).first;
     }
     final List<Object> ids = [for (final FluentTask part in task.mergedTasks!) part.helper!.id as Object];
@@ -58,6 +64,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
       final List<Map<String, dynamic>> rows = await _readRows(
         all: () => executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs)),
         paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), bufferSize: page),
+        keyRows: () => executor.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs)),
         limit: math.min(step, ids.length - i), // one row per key at most
       );
       final List<T> models = await _assembleRows(rows, task);
@@ -80,7 +87,12 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
         final String key = _keyTuple(id);
         if (found.containsKey(key)) continue;
         final FluentFilter one = keyFilter(id).and(visible);
-        final List<Map<String, dynamic>> rows = await executor.query(tableName.quotedIdentifier, where: one.whereClause, whereArgs: _sqlArgs(one.whereArgs), limit: 1);
+        final List<Map<String, dynamic>> rows = await _readRows(
+          all: () => executor.query(tableName.quotedIdentifier, where: one.whereClause, whereArgs: _sqlArgs(one.whereArgs), limit: 1),
+          paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: one.whereClause, whereArgs: _sqlArgs(one.whereArgs), limit: 1, bufferSize: page),
+          limit: 1,
+          keyRows: () => executor.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: one.whereClause, whereArgs: _sqlArgs(one.whereArgs), limit: 1),
+        );
         if (rows.isNotEmpty) found[key] = (await _assembleRows(rows, task)).first;
       }
     }
@@ -194,14 +206,14 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
       } else {
         final List<_WrittenRow> written = await _writeRows(
           txn,
-          [for (final T item in items) _prepareSqlJson(item)],
+          await _prepareSqlJsons(items),
           strategy,
           conflictOn: conflictOn,
           synced: task.helper?.syncWrite ?? false,
           // A merged batch keeps the order of its calls' inserts and updates (G7).
           calls: task.isBatched ? [for (final FluentTask part in task.mergedTasks!) part.data is List ? (part.data as List).length : (part.data == null ? 0 : 1)] : null,
         );
-        _injectKeys(items, written);
+        await _injectKeys(items, written);
         outcomes = [for (final _WrittenRow w in written) w.$1];
       }
       // Server writes may update a row in the trash in place (it stays there): their models are not touched. Only

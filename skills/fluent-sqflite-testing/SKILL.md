@@ -23,6 +23,7 @@ metadata:
 - Never wait with `Future.delayed` for `watch` / `watchValue` / `watchRemote`: `await db.settle()`.
 - Never wait real days for expiry or the trash: `db.clock.advance(...)` / `db.clock.set(...)` (moving it also runs
   the trash purge / `PRAGMA optimize` timers that are due).
+- Guard a call against N+1 reads with `FluentStatementCounter.install()` before `db.open`, `reset()`, the call, then `count` / `statements`.
 - Check warnings with `db.warnings` or `FluentTestDb(failOnWarnings: true)`, not by reading logs.
 
 - Regression benchmarks: `FluentBenchmark.runScenarios(suites: {...})` (queue, save, relations, deletes) with

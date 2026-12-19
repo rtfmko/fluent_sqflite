@@ -340,6 +340,7 @@ void main() {
       final Future<Object?> good = registry.add('b');
       await expectLater(bad, throwsA(isA<FluentArgumentException>()));
       expect((await good as ({FluentAccount account, bool created})).created, isTrue);
+      expect([for (final FluentAccount a in await registry.list()) a.id], ['b'], reason: 'the failed call left nothing behind');
     });
 
     test('the connection waits up to 5 s for another writer (a background worker in another isolate)', () async {

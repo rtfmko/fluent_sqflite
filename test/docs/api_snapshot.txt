@@ -87,13 +87,14 @@ class FluentConfig
   Duration? get trashPurgeInterval
   ExecutionPolicy get defaultPolicy
   FluentBatchKeys get batchKeys
-  FluentConfig({Duration? transactionWatchdog = const Duration(seconds: 2), Duration? committedReadTimeout = const Duration(seconds: 30), Duration? pauseWatchdog = const Duration(seconds: 60), Duration? trashPurgeInterval = const Duration(hours: 24), Duration? optimizeInterval = const Duration(hours: 6), FluentIsolateMapping isolateMapping = FluentIsolateMapping.smart, int sliceAfterRows = 300, Duration frameBudget = const Duration(milliseconds: 4), FluentDiagnostics diagnostics = FluentDiagnostics.recommend, ExecutionPolicy defaultPolicy = const ExecutionPolicy(), Duration trashRetention = const Duration(days: 7), bool indexReferences = true, bool autoRelations = true, FluentFullText fullText = FluentFullText.auto, int? readConnections, FluentBatchKeys batchKeys = FluentBatchKeys.fromRows})
+  FluentConfig({Duration? transactionWatchdog = const Duration(seconds: 2), Duration? committedReadTimeout = const Duration(seconds: 30), Duration? pauseWatchdog = const Duration(seconds: 60), Duration? trashPurgeInterval = const Duration(hours: 24), Duration? optimizeInterval = const Duration(hours: 6), FluentIsolateMapping isolateMapping = FluentIsolateMapping.never, int sliceAfterRows = 300, Duration frameBudget = const Duration(milliseconds: 4), FluentDiagnostics diagnostics = FluentDiagnostics.recommend, ExecutionPolicy defaultPolicy = const ExecutionPolicy(), Duration trashRetention = const Duration(days: 7), bool indexReferences = true, bool autoRelations = true, FluentFullText fullText = FluentFullText.auto, int? readConnections, FluentBatchKeys batchKeys = FluentBatchKeys.fromRows, int? bigValueBytes})
   FluentDiagnostics get diagnostics
   FluentFullText get fullText
   FluentIsolateMapping get isolateMapping
   bool get autoRelations
   bool get indexReferences
   int get sliceAfterRows
+  int? get bigValueBytes
   int? get readConnections
 class FluentConfigException extends FluentException
   FluentConfigException(String message, {FluentErrorCode code = FluentErrorCode.invalidConfiguration, String? hint, Object? cause, StackTrace? stackTrace})
@@ -197,21 +198,22 @@ class FluentDbColumn
   FluentCollation? get collation
   FluentConverter<Object?, Object?>? get converter
   FluentDbColumn blob(String name, {bool isNotNull = false})
-  FluentDbColumn boolean(String name, {bool isNotNull = false, bool indexed = false, bool? defaultValue})
+  FluentDbColumn boolean(String name, {bool isNotNull = false, bool indexed = false, bool? defaultValue, bool? backfill})
   FluentDbColumn converted<D, S>(String name, FluentConverter<D, S> converter, {bool isNotNull = false, bool indexed = false, Object? defaultValue})
-  FluentDbColumn copyWith({String? name, FluentDbDataType? type, Object? oldName = _keep, Object? customSql = _keep, bool? isPrimaryKey, bool? isAutoIncrement, bool? isNotNull, bool? isUnique, Object? defaultValue = _keep, Object? checkConstraint = _keep, bool? indexed, bool? autoCorrectAllowed, Object? collation = _keep, Object? converter = _keep, Object? valueKind = _keep})
-  FluentDbColumn integer(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, int? defaultValue})
+  FluentDbColumn copyWith({String? name, FluentDbDataType? type, Object? oldName = _keep, Object? customSql = _keep, bool? isPrimaryKey, bool? isAutoIncrement, bool? isNotNull, bool? isUnique, Object? defaultValue = _keep, Object? backfill = _keep, Object? checkConstraint = _keep, bool? indexed, bool? autoCorrectAllowed, Object? collation = _keep, Object? converter = _keep, Object? valueKind = _keep})
+  FluentDbColumn integer(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, int? defaultValue, int? backfill})
   FluentDbColumn primary({String? name, bool isAutoIncrement = true})
-  FluentDbColumn real(String name, {bool isNotNull = false, bool indexed = false, double? defaultValue})
+  FluentDbColumn real(String name, {bool isNotNull = false, bool indexed = false, double? defaultValue, double? backfill})
   FluentDbColumn systemExpiryDate(String name)
   FluentDbColumn systemMetadata()
   FluentDbColumn systemSoftDelete(String name)
-  FluentDbColumn text(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, String? defaultValue, FluentCollation? collation})
+  FluentDbColumn text(String name, {bool isNotNull = false, bool isUnique = false, bool indexed = false, String? defaultValue, String? backfill, FluentCollation? collation})
   FluentDbColumn timestamp(String name, {bool isNotNull = false, bool indexed = false})
-  FluentDbColumn({required String name, required FluentDbDataType type, String? oldName, String? customSql, bool isPrimaryKey = false, bool isAutoIncrement = false, bool isNotNull = false, bool isUnique = false, Object? defaultValue, String? checkConstraint, bool indexed = false, bool autoCorrectAllowed = true, FluentCollation? collation, FluentConverter<Object?, Object?>? converter, FluentValueKind? valueKind})
+  FluentDbColumn({required String name, required FluentDbDataType type, String? oldName, String? customSql, bool isPrimaryKey = false, bool isAutoIncrement = false, bool isNotNull = false, bool isUnique = false, Object? defaultValue, Object? backfill, String? checkConstraint, bool indexed = false, bool autoCorrectAllowed = true, FluentCollation? collation, FluentConverter<Object?, Object?>? converter, FluentValueKind? valueKind})
   FluentDbDataType get type
   FluentValueKind? get valueKind
   List<FluentDbColumn> systemColumns(String expiryColumnName)
+  Object? get backfill
   Object? get defaultValue
   String get name
   String get sqlDefinition
@@ -231,7 +233,7 @@ class FluentDbConfig
   FluentBatchKeys? get batchKeys
   FluentCacheSize get cacheSize
   FluentDbConfig get highIntegrity
-  FluentDbConfig({bool enableForeignKeys = true, FluentJournalMode journalMode = FluentJournalMode.wal, FluentSynchronous synchronous = FluentSynchronous.normal, FluentCacheSize cacheSize = FluentCacheSize.defaultSize, bool tempStoreInMemory = true, Duration? busyTimeout = const Duration(seconds: 5), int? readConnections, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentDiagnostics? diagnostics, FluentBatchKeys? batchKeys})
+  FluentDbConfig({bool enableForeignKeys = true, FluentJournalMode journalMode = FluentJournalMode.wal, FluentSynchronous synchronous = FluentSynchronous.normal, FluentCacheSize cacheSize = FluentCacheSize.defaultSize, bool tempStoreInMemory = true, Duration? busyTimeout = const Duration(seconds: 5), int? readConnections, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentDiagnostics? diagnostics, FluentBatchKeys? batchKeys, int? bigValueBytes})
   FluentDiagnostics? get diagnostics
   FluentFullText? get fullText
   FluentJournalMode get journalMode
@@ -240,6 +242,7 @@ class FluentDbConfig
   bool get tempStoreInMemory
   bool? get autoRelations
   bool? get indexReferences
+  int? get bigValueBytes
   int? get readConnections
 abstract class FluentDbKey
   FluentDbKey(String dbName)
@@ -600,11 +603,12 @@ class FluentTableConfig
   FluentDateTimeFormat get dateTimeFormat
   FluentFullText? get fullText
   FluentIsolateMapping? get isolateMapping
-  FluentTableConfig({FluentDateTimeFormat dateTimeFormat = FluentDateTimeFormat.timestamp, bool storeEnumsAsNames = true, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentIsolateMapping? isolateMapping, List<String>? serverKey, FluentBatchKeys? batchKeys})
+  FluentTableConfig({FluentDateTimeFormat dateTimeFormat = FluentDateTimeFormat.timestamp, bool storeEnumsAsNames = true, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentIsolateMapping? isolateMapping, List<String>? serverKey, FluentBatchKeys? batchKeys, int? bigValueBytes})
   List<String>? get serverKey
   bool get storeEnumsAsNames
   bool? get autoRelations
   bool? get indexReferences
+  int? get bigValueBytes
 extension FluentTextColumn on FluentColumn<String?>
   FluentFilter contains(String text)
   FluentFilter endsWith(String text)

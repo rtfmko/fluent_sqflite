@@ -4,6 +4,7 @@
 !.pubignore
 # the pinned Flutter SDK version (FVM)
 !.fvmrc
+!.github/
 # Claude Code area rules (the path-scoped parts of CLAUDE.md) are versioned; the rest of .claude stays local
 !.claude/
 .claude/*
