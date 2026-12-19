@@ -1606,6 +1606,7 @@ class FluentDb {
           dbName: dbName,
           data: () => fluentRetryBusy<Object?>(
             database,
+            busyTimeout: FluentEngine().dbConfig(dbName)?.busyTimeout ?? Duration.zero,
             (started) => database.transaction((txn) {
               started();
               final FluentTransactionScope open = scope = FluentTransactionScope(dbName, txn);

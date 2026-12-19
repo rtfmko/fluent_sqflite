@@ -335,6 +335,7 @@ class FluentTransactionScope {
     Object? fromAction; // the error [action] threw itself (a provider maps its own SQL errors)
     return fluentRetryBusy<R>(
           db,
+          busyTimeout: FluentEngine().dbConfig(dbName)?.busyTimeout ?? Duration.zero,
           (started) => db.transaction(
             (txn) => (scope = FluentTransactionScope(dbName, txn)).run(() async {
               started();
@@ -732,12 +733,17 @@ final RegExp _lockedText = RegExp(r'database table is locked|SQLITE_LOCKED|\(cod
 /// isolate or process) holds the write lock past `busy_timeout`: only while [attempt] has not started its body (it
 /// calls `started`), so nothing runs twice. Meanwhile a signal next to the file asks a worker to yield before its next
 /// call: the app's writes come first. The pauses between tries are short; reads are not held (WAL, read pool).
+///
+/// [busyTimeout] is what the connection was told to wait (`PRAGMA busy_timeout`). A SQLite build whose busy handler
+/// does not sleep (some Linux builds) fails a try at once; then the rest of [busyTimeout] is waited here before the
+/// next try, so a lock held for a while is still waited for. A try that already took [busyTimeout] gets no extra wait.
 @internal
-Future<R> fluentRetryBusy<R>(Database db, Future<R> Function(void Function() started) attempt) async {
+Future<R> fluentRetryBusy<R>(Database db, Future<R> Function(void Function() started) attempt, {Duration busyTimeout = Duration.zero}) async {
   bool began = false;
   File? signal;
   try {
     for (int i = 0;; i++) {
+      final Stopwatch tried = Stopwatch()..start();
       try {
         return await attempt(() => began = true);
       } on DatabaseException catch (e) {
@@ -749,7 +755,9 @@ Future<R> fluentRetryBusy<R>(Database db, Future<R> Function(void Function() sta
           signal = null; // in memory: nothing to signal
         }
         FluentLog.debug('Database "${FluentLog.showSqlArguments ? db.path : 'file'}" is locked by another connection; try ${i + 2} of $fluentBusyTries', tag: 'FluentDb:busy');
-        await Future<void>.delayed(Duration(milliseconds: 20 * (i + 1)));
+        final Duration rest = busyTimeout - tried.elapsed;
+        if (rest > Duration.zero) await fluentBusySleep(rest);
+        await fluentBusySleep(Duration(milliseconds: 20 * (i + 1)));
       }
     }
   } finally {
@@ -758,6 +766,10 @@ Future<R> fluentRetryBusy<R>(Database db, Future<R> Function(void Function() sta
     } catch (_) {}
   }
 }
+
+/// How [fluentRetryBusy] waits (tests replace it to see the waits without taking the time).
+@visibleForTesting
+Future<void> Function(Duration) fluentBusySleep = (d) => Future<void>.delayed(d);
 
 /// Tries of a transaction whose start finds the file locked (each waits `busy_timeout` inside SQLite).
 @internal

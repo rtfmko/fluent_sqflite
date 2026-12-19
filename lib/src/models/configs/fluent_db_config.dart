@@ -35,7 +35,8 @@ class FluentDbConfig {
   final bool tempStoreInMemory;
 
   /// How long SQLite waits for a lock held by another connection before failing with `database is locked`
-  /// (`PRAGMA busy_timeout`, default 5 s). `null` keeps the SQLite default (fail at once).
+  /// (`PRAGMA busy_timeout`, default 5 s). `null` keeps the SQLite default (fail at once). On a SQLite build whose
+  /// busy handler does not sleep (some Linux builds) a write waits the rest of this time itself before it tries again.
   final Duration? busyTimeout;
 
   /// Extra read-only connections of this database (0–4); `null` follows `FluentConfig.readConnections`. Only used

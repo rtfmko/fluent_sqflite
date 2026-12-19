@@ -9,6 +9,9 @@
   only, with the reason (`KNOWN_BUGS.md`). Version numbers of the four packages follow the changelog (2.0.0-dev.8).
 * Added: a text with an embedded NUL saved on iOS is reported (`precisionLost`, subject `<column>:nul`; sqflite there stores the text only up to the
   NUL); `FluentSqlSanitizer.nulCuts` overrides the platform in tests. The value is saved unchanged.
+* Fixed: on a SQLite build whose busy handler does not sleep (CI on Linux) a write gave up after about 0.12 s with `databaseBusy` instead of
+  waiting `FluentDbConfig.busyTimeout`; the retry now waits the rest of the timeout itself (`test/db/busy_retry_test.dart`).
+  The test `G6: DateTime / plain / timestamp` assumed a UTC+2 time zone and is time-zone independent now.
 * Tests: the API snapshot tests share one analysis context (81 to 13 s), the G20 lock tests use a 250 ms busy timeout (43 to 17 s). A
   mutation check of the suite (`tool/mutation_check.py`, see `doc/testing.md`) found two missing tests, now written: key chunks at their
   boundaries (`key_chunks_test.dart`) and one route losing its connection must not stop the others (`sync_engine_mutation_test.dart`).
