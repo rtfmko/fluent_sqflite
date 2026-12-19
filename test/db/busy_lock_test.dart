@@ -93,4 +93,45 @@ void main() {
     expect(seen, isTrue, reason: 'a worker checks this before each call and yields');
     expect(signal.existsSync(), isFalse);
   });
+
+  // TEMPORARY DIAGNOSTIC (remove after the Linux cause of the failing busy-lock tests is fixed): prints what this SQLite does
+  // when a second connection finds the write lock held, so the CI log shows it. It asserts nothing.
+  test('DIAGNOSTIC (temporary): busy_timeout under a foreign lock', () async {
+    void log(String s) => print('[busy-diag] $s'); // ignore: avoid_print
+    final Database probe = await databaseFactory.openDatabase(gadgets.db.path, options: OpenDatabaseOptions(singleInstance: false));
+    try {
+      log('os=${Platform.operatingSystem} sqlite_version=${(await probe.rawQuery('select sqlite_version() v')).first['v']}');
+      log('journal_mode=${(await probe.rawQuery('PRAGMA journal_mode')).first.values.first} synchronous=${(await probe.rawQuery('PRAGMA synchronous')).first.values.first}');
+      log('compile_options=${(await probe.rawQuery('PRAGMA compile_options')).map((r) => r.values.first).join(',')}');
+      for (final int ms in [100, 500, 1500]) {
+        await probe.execute('PRAGMA busy_timeout = $ms');
+        await takeLock();
+        final Stopwatch sw = Stopwatch()..start();
+        String result = 'got the lock (no conflict)';
+        try {
+          await probe.execute('BEGIN IMMEDIATE');
+          await probe.execute('ROLLBACK');
+        } on DatabaseException catch (e) {
+          result = 'failed: ${e.toString().split('\n').first}';
+        }
+        sw.stop();
+        log('busy_timeout=${ms}ms: BEGIN IMMEDIATE under a foreign lock took ${sw.elapsedMilliseconds} ms, $result');
+        await other!.execute('ROLLBACK');
+      }
+      // The same for a PRAGMA that needs the file (the sync_worker case: a second isolate opens while the first migrates).
+      await probe.execute('PRAGMA busy_timeout = 500');
+      await takeLock();
+      final Stopwatch sw = Stopwatch()..start();
+      String result = 'ok';
+      try {
+        await probe.execute('PRAGMA synchronous = NORMAL');
+      } on DatabaseException catch (e) {
+        result = 'failed: ${e.toString().split('\n').first}';
+      }
+      log('PRAGMA synchronous under a foreign lock (busy_timeout 500 ms) took ${sw.elapsedMilliseconds} ms, $result');
+      await other!.execute('ROLLBACK');
+    } finally {
+      await probe.close();
+    }
+  });
 }

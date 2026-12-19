@@ -339,7 +339,14 @@ void main() {
           expect(plucked.last, isNull);
 
           // eq filter: a value finds exactly the rows that read back equal to it (-0.0 and 0.0 are equal for SQL)
-          final Same looseEq = c.name == 'double' ? (a, b) => a is double && b is double && a == b : c.same;
+          // A timestamp stores the moment only: a local and a UTC DateTime of the same moment find each other (in a UTC time zone,
+          // e.g. a CI runner, DateTime(2024, 5, 6, 7, 8, 9, 10) and DateTime.utc(...) are one moment).
+          final bool momentOnly = c.name == 'DateTime' && mode.name == 'plain' && format == FluentDateTimeFormat.timestamp;
+          final Same looseEq = c.name == 'double'
+              ? (a, b) => a is double && b is double && a == b
+              : momentOnly
+                  ? (a, b) => a is DateTime && b is DateTime && a.isAtSameMomentAs(b)
+                  : c.same;
           for (int i = 0; i < values.length; i++) {
             final Object want = expectedOf(c, mode, format, values[i])!;
             final List<VModel> found = await p.find(where: FluentFilter.eq('v', values[i]), orderBy: 'id');
