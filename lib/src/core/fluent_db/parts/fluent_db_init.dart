@@ -117,9 +117,8 @@ extension _FluentDbInit on FluentDb {
       } catch (e, st) {
         final FluentException failure = _initFailure(e, st, currentDbName, isRetry: isRetry);
 
-        // A refused plan is a decision, a busy / locked file is in use, a read-only file is prebuilt: none of them is a
-        // broken file, so none deletes the database.
-        if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group)) {
+        // Only a file whose content is the problem is deleted (see _recreateFixes).
+        if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group, opened: dbNameWithDb.containsKey(currentDbName))) {
           // Every database this call opened is closed (the retry opens them again), then the failing file is deleted.
           await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
           final Object? left = await _deleteDatabaseFile(group);
@@ -170,15 +169,8 @@ extension _FluentDbInit on FluentDb {
         persistStats: persistStats,
       );
       for (final FluentGroup group in uniqueGroupsMap.values) {
-        final Database? main = dbNameWithDb[group.dbKey.dbName];
-        if (main == null) continue;
-        final List<Database> readers = _wantsReaders(group.dbKey.dbName) ? await _openReadConnections(group, main, config) : const [];
-        FluentEngine().attachReaders(group.dbKey.dbName, readers);
-        FluentLog.debug(
-          'Database "${group.dbKey.dbName}" ready',
-          tag: 'FluentDb:init',
-          context: {'readConnections': readers.length, 'diagnostics': '${group.config.diagnostics ?? config.diagnostics}'},
-        );
+        if (!dbNameWithDb.containsKey(group.dbKey.dbName)) continue;
+        FluentLog.debug('Database "${group.dbKey.dbName}" ready', tag: 'FluentDb:init', context: {'diagnostics': '${group.config.diagnostics ?? config.diagnostics}'});
       }
       if (!FluentLifecycleHooks.workerMode) await FluentTuner().start(dbNameWithDb);
     } catch (e, st) {
@@ -194,6 +186,9 @@ extension _FluentDbInit on FluentDb {
     if (!FluentLifecycleHooks.workerMode) unawaited(_deleteLegacyStatsDb());
 
     _isInitialized = true;
+    // The read pools open behind the caller (about a third of a start on a phone): the first reads use the main
+    // connection until they are ready.
+    _applyReaders();
     _signalAccounts(); // account databases a restart opened again: their pinned watches go on
     stopwatch.stop();
     FluentLog.info('Registry: Initialization complete in ${stopwatch.elapsedMilliseconds}ms', tag: 'FluentDb:init', context: {'totalGroups': uniqueGroupsMap.length});
@@ -267,8 +262,7 @@ extension _FluentDbInit on FluentDb {
     }
 
     if (group.directory != null && !group.inMemory) {
-      final String dir = group.directory!;
-      await Directory(isAbsolute(dir) ? dir : join(await getDatabasesPath(), dir)).create(recursive: true);
+      await Directory(path).parent.create(recursive: true);
     }
 
     if (!group.inMemory) await _refuseDamagedFile(path, currentDbName);
@@ -277,6 +271,17 @@ extension _FluentDbInit on FluentDb {
     // opens a connection of its own, since the plugin would hand it the app's (another isolate of the same process)
     // and its close at the end of the run would close the app's connection.
     final bool singleInstance = !group.inMemory && !FluentLifecycleHooks.workerMode;
+    final bool fullCheck = group.config.fullFileCheck ?? config.fullFileCheck;
+    if (!fullCheck && !readOnly && !group.inMemory && !FluentLifecycleHooks.workerMode && (FluentLifecycleHooks.platformDeletesDamaged ?? Platform.isAndroid)) {
+      FluentLog.issue(
+        FluentIssueKind.fileCheckOff,
+        'The full check of the file of "$currentDbName" is off (fullFileCheck: false): Android deletes the whole file when a call meets a damaged page.',
+        database: currentDbName,
+        tag: 'FluentDb:init',
+        hint: 'Turn it on unless the start of a very large database gets too slow (1 to 10 ms per MB); keep a backup of such a '
+            "database. To keep it off without this warning: FluentDb.setupLogging(mute: {'fileCheckOff:*'}).",
+      );
+    }
     final Database db = FluentStatementCounter.track(readOnly
         ? await FluentLifecycleHooks.openConnection(path, readOnly: true, singleInstance: singleInstance, busyKey: currentDbName, busyTimeout: group.config.busyTimeout, onConfigure: (db) => _applyPerformanceConfig(db, group.config))
         : await FluentLifecycleHooks.openConnection(
@@ -285,8 +290,8 @@ extension _FluentDbInit on FluentDb {
       // Waits for a file another connection holds within busyTimeout (the open, then every later call: FluentBusyWait).
       busyKey: currentDbName,
       busyTimeout: group.config.busyTimeout,
-      // Android opens a WAL group in WAL mode at once (no switch to `truncate` and back before onConfigure).
-      wal: group.inMemory ? null : group.config.journalMode == FluentJournalMode.wal,
+      keepWal: group.config.journalMode == FluentJournalMode.wal,
+      fullCheck: fullCheck,
       // Tables are created by the schema sync below (no separate onCreate pass). No `version:`: sqflite would read and
       // write the version after onConfigure, outside the busy retry; onConfigure stamps it (`_stampVersion`).
       onConfigure: (db) => _applyPerformanceConfig(db, group.config, isFullConfig: true),
@@ -340,7 +345,7 @@ extension _FluentDbInit on FluentDb {
   FluentException _initFailure(Object e, StackTrace st, String dbName, {required bool isRetry}) {
     const String keepHint =
         'The database file was left untouched. Fix the cause and start again; for throw-away caches '
-        'FluentGroup(resetOnSchemaError: true) recreates the file automatically.';
+        'FluentGroup(resetOnSchemaError: true) recreates a file that is damaged or whose schema cannot be applied.';
     final bool corrupt = TableHelper.isCorrupt(e);
     final FluentException failure = e is FluentException && (!corrupt || e.code == FluentErrorCode.databaseCorrupt)
         ? e
@@ -356,7 +361,7 @@ extension _FluentDbInit on FluentDb {
           )
         : FluentConfigException(
             'Database "$dbName" could not be opened: ${FluentLog.redact('$e')}',
-            hint: 'Usually a corrupted or locked file, or a constraint the existing data violates. $keepHint',
+            hint: 'Usually a locked or read-only file, a full disk, or a constraint the existing data violates. $keepHint',
             cause: e,
             stackTrace: st,
           );
@@ -386,15 +391,38 @@ extension _FluentDbInit on FluentDb {
     return failure;
   }
 
-  /// Whether deleting the file of [group] can fix [failure] (`resetOnSchemaError`): not for a refused plan, a missing
-  /// read-only file, a read-only group, or a file another connection holds (busy / locked).
-  bool _recreateFixes(FluentException failure, FluentGroup group) {
+  /// Whether deleting the file of [group] is what `resetOnSchemaError` was set for: [failure] says that the content of
+  /// the file is the problem. A list of the causes that count, so an unknown one keeps the data:
+  ///
+  /// * the file is damaged or not a database;
+  /// * its schema or rows do not take the models' schema: a SQL error or a constraint while the schema was applied
+  ///   (also inside a migration step), or a step that does not fit the table.
+  ///
+  /// Everything else keeps the file, because a new file fails the same way or the cause passes: a full disk, an I/O
+  /// error, a file that is read-only, busy or cannot be opened now (`open_failed`, an iPhone before the first unlock),
+  /// any other error the app's `onMigrate` throws (a failed download, its own bug), settings or models refused before
+  /// the file was [opened], a refused plan, another account's file.
+  bool _recreateFixes(FluentException failure, FluentGroup group, {required bool opened}) {
     if (failure is _FluentAccountMismatch) return false; // another account's data: never deleted
-    if (group.readOnly && !group.inMemory) return false;
-    if (group.inMemory) return false; // no file to recreate
+    if (group.inMemory || group.readOnly) return false; // no file to recreate, or a prebuilt one
     if (failure.code == FluentErrorCode.migrationRefused || failure.code == FluentErrorCode.databaseNotFound) return false;
-    return !_isInUse(failure);
+    if (TableHelper.isCorrupt(failure)) return true;
+    if (!opened) return false;
+    Object? e = failure;
+    for (int i = 0; i < 8 && e is FluentException && e.cause != null; i++) {
+      e = e.cause;
+    }
+    if (e is DatabaseException) return _isContentError(e);
+    // A schema error of the library is its own cause; what `onMigrate` threw is wrapped in one and keeps the file.
+    return e is FluentSchemaException;
   }
+
+  /// Whether [e] is SQLite refusing a statement because of the schema or the rows of the file: `SQLITE_ERROR` (1: no such
+  /// table, a syntax error), `SQLITE_CONSTRAINT` (19), `SQLITE_MISMATCH` (20). An error without a result code
+  /// (`open_failed`, `transaction_closed`) is none. Neither is a transaction that is gone: SQLite ends it itself on a full
+  /// or failing disk, and the statements after that report only its absence, as `SQLITE_ERROR`.
+  static bool _isContentError(DatabaseException e) =>
+      const {1, 19, 20}.contains((e.getResultCode() ?? 0) & 0xff) && !e.isOpenFailedError() && !'$e'.contains('no transaction is active');
 
   /// Whether [failure] says another connection holds the file (busy / locked), in its message or its cause.
   static bool _isInUse(FluentException failure) => _inUse.hasMatch('${failure.message} ${failure.cause ?? ''}');
@@ -435,11 +463,11 @@ extension _FluentDbInit on FluentDb {
     final Duration? busy = cfg.busyTimeout;
     final int? readers = cfg.readConnections;
     final bool badBusy = busy != null && busy.isNegative;
-    final bool badReaders = readers != null && (readers < 0 || readers > 4);
+    final bool badReaders = readers != null && readers < 0;
     if (badBusy || badReaders) {
       if (badBusy) fixed('busyTimeout', 'FluentDbConfig.busyTimeout of "$name" is negative; the default (no limit: a call waits as long as another connection holds the file) is used.', 'Use a positive Duration (the longest wait of one call), Duration.zero to fail at once, or null to wait without a limit.');
-      if (badReaders) fixed('readConnections', 'FluentDbConfig.readConnections of "$name" is $readers; the pool has 0 to 4 connections, so ${readers < 0 ? 0 : 4} is used.', 'Set FluentDbConfig(readConnections: n) with n from 0 to 4.');
-      cfg = cfg.withLimits(busyTimeout: badBusy ? null : busy, readConnections: badReaders ? (readers < 0 ? 0 : 4) : readers);
+      if (badReaders) fixed('readConnections', 'FluentDbConfig.readConnections of "$name" is $readers; a pool cannot be smaller than 0, so 0 is used.', 'Set FluentDbConfig(readConnections: n) with n from 0.');
+      cfg = cfg.withLimits(busyTimeout: badBusy ? null : busy, readConnections: badReaders ? 0 : readers);
     }
     if (identical(cfg, group.config) && identical(archive, group.archiveRetention) && history == group.historyLimit) return group;
     return group.copyWith(config: cfg, archiveRetention: archive, historyLimit: history);
@@ -447,27 +475,49 @@ extension _FluentDbInit on FluentDb {
 
   /// Opens the read pool of [group] (`readConnections` of the group, else of `FluentConfig`): only for a database
   /// file in WAL mode. Any problem leaves the pool empty (reads use the main connection) with a warning.
-  Future<List<Database>> _openReadConnections(FluentGroup group, Database main, FluentConfig config) async {
+  ///
+  /// Nothing here uses the main connection: the pool opens behind `init` / an account open, where a transaction of the
+  /// app may hold that connection, and a close waits for the warm-up.
+  Future<List<Database>> _openReadConnections(FluentGroup group, FluentConfig config) async {
     final FluentDbConfig cfg = group.config;
     // A background worker reads little: no extra connections.
-    final int count = FluentLifecycleHooks.workerMode ? 0 : (cfg.readConnections ?? config.readConnections ?? FluentTuner.readConnections(group, config)).clamp(0, 4);
-    if (group.inMemory || count == 0) return const [];
+    final int count = FluentLifecycleHooks.workerMode ? 0 : math.max(0, cfg.readConnections ?? config.readConnections ?? FluentTuner.readConnections(group, config));
+    // A writable group sets its journal mode on every start: without WAL there is nothing to look at.
+    if (group.inMemory || count == 0 || (!group.readOnly && cfg.journalMode != FluentJournalMode.wal)) return const [];
+    // Android runs every database of the app on one worker thread: a third reader there only holds memory.
+    final int useful = Platform.isAndroid ? 2 : 4;
+    if (count > useful) {
+      FluentLog.issue(
+        FluentIssueKind.costlySetting,
+        'The read pool of "${group.dbKey.dbName}" has $count connections; more than $useful rarely makes reads faster on this platform.',
+        database: group.dbKey.dbName,
+        subject: 'readConnections',
+        tag: 'FluentDb:readers',
+        hint: 'Each costs a connection and its page cache; measured, 2 to 4 readers added 1 to 3 %. Set readConnections: $useful or less.',
+      );
+    }
     final List<Database> readers = [];
     try {
-      final List<Map<String, Object?>> mode = await main.rawQuery('PRAGMA journal_mode');
-      if (mode.isEmpty || mode.first.values.first.toString().toLowerCase() != 'wal') {
-        FluentLog.debug('No read pool for "${group.dbKey.dbName}": the database is not in WAL mode', tag: 'FluentDb:readers');
-        return const [];
-      }
       final String path = await group.resolvePath();
       for (int i = 0; i < count; i++) {
         readers.add(FluentStatementCounter.track(await FluentLifecycleHooks.openConnection(path, readOnly: true, busyKey: group.dbKey.dbName, busyTimeout: cfg.busyTimeout, onConfigure: (db) => _applyPerformanceConfig(db, cfg))));
+        // The first one says what the file's journal mode is (a prebuilt or changed file may not be in WAL).
+        if (i == 0) {
+          final List<Map<String, Object?>> mode = await readers.first.rawQuery('PRAGMA journal_mode');
+          if (mode.isEmpty || mode.first.values.first.toString().toLowerCase() != 'wal') {
+            FluentLog.debug('No read pool for "${group.dbKey.dbName}": the database is not in WAL mode', tag: 'FluentDb:readers');
+            await readers.removeLast().close();
+            return const [];
+          }
+        }
       }
       return readers;
     } catch (e, st) {
       for (final Database r in readers) {
         await r.close();
       }
+      // The database closed while a reader waited for the file: no problem of the pool, the next open tries again.
+      if (e is FluentCancelledException) rethrow;
       FluentLog.issue(
         FluentIssueKind.readPoolFallback,
         'Read connections of "${group.dbKey.dbName}" could not be opened; reads run on the main connection.',

@@ -178,6 +178,10 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
         final FluentSyncResult<T> result = await _sync(strategy, onPush, onPull, where, batchSize, conflicts, remoteDeletes, relationSync, cancel);
         if (result.isSuccess || result.isCancelled) return result;
         if (!configured || attempt >= retries || !fluentRetryCanHelp(result.error)) {
+          if (FluentLifecycleHooks.workerMode && fluentIsBusy(result.error)) {
+            FluentLog.debug('Sync of "$tableName" stopped: the app holds the database file', tag: 'sync:$tableName'); // the worker gives way
+            return result;
+          }
           // One log per failed sync (not per attempt).
           FluentLog.issue(
             FluentIssueKind.syncFailed,

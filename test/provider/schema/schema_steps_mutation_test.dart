@@ -8,6 +8,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/schema_models.dart';
 
 List<FluentDbColumn> Function() cols(List<FluentDbColumn> Function() extra) => () => [FluentDbColumn.primary(), ...extra()];
@@ -114,7 +115,8 @@ void main() {
       final v2 = await reopen(DynamicProvider('t', cols(() => [FluentDbColumn.text('name')])));
       final String changes = await allChanges();
       expect(changes, contains('archived column "n"'));
-      expect(changes, isNot(contains('rebuilt table')), reason: 'a default makes the archive harmless: rows written without it are accepted');
+      // In place needs RENAME COLUMN (3.25); before it the table is rebuilt.
+      expect(changes.contains('rebuilt table'), !await sqliteAtLeast(25), reason: 'a default makes the archive harmless: rows written without it are accepted');
       final List<String> archives = await archivesOf(v2.db, 't');
       expect((await v2.db.rawQuery('SELECT "${archives.single}" AS v FROM t')).single['v'], 5);
       await v2.db.insert('t', {'name': 'b'});

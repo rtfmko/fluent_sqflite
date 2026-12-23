@@ -191,6 +191,11 @@ class _CountingTransaction with _CountingExecutor implements Transaction {
   final FluentStatementCounter counter;
   final Database _database;
 
+  /// sqflite's own mark of a transaction SQLite ended itself, passed on for the rollback guard
+  /// (`FluentTransactionScope.sqliteEnded` reads it dynamically: every wrapper of a transaction must have it).
+  // ignore: avoid_dynamic_calls
+  Object? get closed => (inner as dynamic).closed;
+
   /// The counting connection, so statements sent through `txn.database` are counted too.
   @override
   Database get database => _database;

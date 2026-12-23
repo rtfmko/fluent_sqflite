@@ -31,9 +31,13 @@ what it sets, `FluentConfig.defaultPolicy` fills the rest.
 ## Parallel reads
 
 sqflite runs the statements of one connection one after another. In WAL mode (the default) the library opens
-`readConnections` read-only connections (`FluentConfig`, per database `FluentDbConfig`; default 2, up to 4) and runs one read on each at the
+`readConnections` read-only connections (`FluentConfig`, per database `FluentDbConfig`; default 2; more than 4, on Android more than 2, is accepted with a `costlySetting` warning) and runs one read on each at the
 same time. Reads inside a transaction use the transaction. In-memory and non-WAL databases have no pool; set
 `readConnections: 0` to turn it off.
+
+The pool opens right after `init` (also `restart` and the open of an account database) and does not delay it: reads made
+before it is ready run on the main connection. A pool that cannot be opened is reported as `readPoolFallback`, which can
+therefore arrive after `init` returned.
 
 ## Smooth UI with big lists
 

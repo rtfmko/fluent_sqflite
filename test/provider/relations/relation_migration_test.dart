@@ -3,6 +3,8 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/old_sqlite.dart';
+
 /// Version without a back-reference: `User.posts` is many-to-many (nothing says a post has one user).
 class Post extends FluentStorable {
   Post({this.id, required this.title});
@@ -198,7 +200,7 @@ void main() {
     await users.save(User(name: 'Ann', posts: [Post(title: 'a')]));
     // An older version stored an extra column in the link table.
     await users.db.execute('ALTER TABLE posts_users ADD COLUMN "extra" TEXT');
-    await users.db.execute(r"UPDATE __fluent_schema SET snapshot = json_remove(snapshot, '$.fingerprint')"); // written by that version
+    await editSchemaSnapshot(users.db, (s) => s.remove('fingerprint')); // written by that version
 
     final UserProvider again = UserProvider();
     await db.restart([again, PostProvider()]);

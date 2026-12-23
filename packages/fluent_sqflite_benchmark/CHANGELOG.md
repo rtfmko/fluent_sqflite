@@ -1,3 +1,7 @@
+## 2.0.0-dev.8.2
+
+* Version aligned with `fluent_sqflite` 2.0.0-dev.8.2 (no changes).
+
 ## 2.0.0-dev.5.2
 
 * Version aligned with `fluent_sqflite` 2.0.0-dev.5.2 (no changes).

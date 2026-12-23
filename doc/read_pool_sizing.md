@@ -4,7 +4,7 @@ Question: would a pool that grows and shrinks at run time beat a fixed 4 (or fix
 
 ## How the pool works today
 
-- **Created:** `_openReadConnections` (`fluent_db_init.dart`) opens `readConnections` read-only connections (0–4; global
+- **Created:** `_openReadConnections` (`fluent_db_init.dart`) opens `readConnections` read-only connections (0 or more, more than 4 warns since dev.8.2; global
   `FluentConfig`, per database `FluentDbConfig`, else the tuner: 2, or half the cores with `FluentTuning.readConnections`)
   for a file in WAL mode. `init` opens them; `_warmReaders` (`fluent_db_account_pool.dart`) opens them in the background
   for an account that becomes active or an app that resumes.
@@ -15,7 +15,7 @@ Question: would a pool that grows and shrinks at run time beat a fixed 4 (or fix
   for running reads and run on the main connection. Concurrency of reads is therefore exactly the pool size.
 - **A resize would touch:** `attachReaders` / `detachReaders` (free list and `_readers` list), the `maxReads` in the
   scheduler, `_warmReaders` / `_applyReadersOf` (generation counter), the tuner (`readConnections`), account switches,
-  `FluentDbConfig.readConnections` validation (0–4), and the `readConnectionCount` users.
+  `FluentDbConfig.readConnections` validation (not negative), and the `readConnectionCount` users.
 - **Races a resize must survive:** closing a connection a read has borrowed (today: orphan list); a resize during a
   transaction or a pause; a grow that finishes after the account went inactive (today: generation check); two resizes in
   flight; a read that starts between `removeLast` and the close; restart while a job runs (`_stopWarmUps`).

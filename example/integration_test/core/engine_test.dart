@@ -28,9 +28,10 @@ import '../../../test/engine/read_order_mutation_test.dart' as t16;
 import '../../../test/engine/read_performance_test.dart' as t17;
 import '../../../test/engine/root_zone_test.dart' as t18;
 import '../../../test/engine/savepoint_events_mutation_test.dart' as t19;
-import '../../../test/engine/sqlite_rollback_test.dart' as t20;
-import '../../../test/engine/transaction_errors_mutation_test.dart' as t21;
-import '../../../test/engine/transaction_test.dart' as t22;
+import '../../../test/engine/sqlite_rollback_file_test.dart' as t20;
+import '../../../test/engine/sqlite_rollback_test.dart' as t21;
+import '../../../test/engine/transaction_errors_mutation_test.dart' as t22;
+import '../../../test/engine/transaction_test.dart' as t23;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -54,7 +55,8 @@ void main() {
   group('engine/read_performance_test.dart', t17.main);
   group('engine/root_zone_test.dart', t18.main);
   group('engine/savepoint_events_mutation_test.dart', t19.main);
-  group('engine/sqlite_rollback_test.dart', t20.main);
-  group('engine/transaction_errors_mutation_test.dart', t21.main);
-  group('engine/transaction_test.dart', t22.main);
+  group('engine/sqlite_rollback_file_test.dart', t20.main);
+  group('engine/sqlite_rollback_test.dart', t21.main);
+  group('engine/transaction_errors_mutation_test.dart', t22.main);
+  group('engine/transaction_test.dart', t23.main);
 }

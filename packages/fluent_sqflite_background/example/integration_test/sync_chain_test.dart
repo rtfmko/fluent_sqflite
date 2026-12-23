@@ -257,6 +257,9 @@ void main() {
           (Platform.environment['HOME'] ?? '').contains('/CoreSimulator/'));
   test('worker: a WorkManager task sends what the app left, with the token from FluentSecrets', skip: iosSimulator ? 'the iOS Simulator runs no BGTask' : false, () async {
     holdInApp = true;
+    // A run of the app that passed `ready` before the hold goes on and would send what is saved now (a follow-up of
+    // the run above can still be under way): wait for it. syncNow answers with the run after it, which is held.
+    expect((await sync.syncNow()).skipped, FluentSyncSkip.notReady);
     await FluentDb.save<Note>(Note(id: 'd', title: 'written before the app went away'));
     final Order o = (await FluentDb.findAll<Order>()).first;
     await FluentDb.save<Order>(Order(id: o.id, status: 'archived'));

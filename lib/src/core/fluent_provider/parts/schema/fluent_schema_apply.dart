@@ -103,6 +103,18 @@ extension _FluentSchemaApply<T extends FluentStorable> on FluentProvider<T> {
         for (final FluentArchivedColumn a in snapshot.archived) if (ctx.now.difference(a.removedAt) > retention) a,
     ];
 
+    // A rename onto the name of a kept archived column is refused: a rebuild would copy the archive over the renamed
+    // values and lose them (RENAME COLUMN refuses it by itself, but SQLite before 3.25 has none).
+    for (final FluentArchivedColumn a in snapshot.archived) {
+      final String? from = renames[a.archivedAs];
+      if (from == null || !archivesOnDisk.contains(a.archivedAs) || expired.contains(a)) continue;
+      throw FluentArgumentException(
+        'oldName',
+        'Column "${a.archivedAs}" of "$tableName" cannot be renamed from "$from": an archived column has that name.',
+        hint: 'Give the column another name; names starting with "$_archivePrefix" are the library\'s archives.',
+      );
+    }
+
     bool addNeedsRebuild = false;
     for (final FluentDbColumn c in added) {
       if (c.effectivePrimaryKey || c.effectiveUnique || c.hasExpressionDefault) addNeedsRebuild = true;

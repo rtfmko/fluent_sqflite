@@ -4,8 +4,7 @@
 
 import 'dart:async';
 
-import 'package:path/path.dart' show join;
-import 'package:sqflite/sqflite.dart' show getDatabasesPath, inMemoryDatabasePath;
+import 'package:sqflite/sqflite.dart' show inMemoryDatabasePath;
 
 import '../core/core.dart';
 import '../core/fluent_sqflite_internal.dart';
@@ -41,9 +40,10 @@ class FluentGroup {
   /// Settings of this database: SQLite pragmas and overrides of the global `FluentConfig` (see [FluentDbConfig]).
   final FluentDbConfig config;
 
-  /// Folder of the database file. Defaults to the platform databases folder ([getDatabasesPath]).
+  /// Folder of the database file. Defaults to the platform databases folder (`getDatabasesPath`).
   ///
-  /// Use it to keep a database next to other app files, on external storage, or in a temp folder.
+  /// Use it to keep a database next to other app files, on external storage, or in a temp folder. A relative folder
+  /// lies under the platform databases folder (like a relative path given to sqflite), not under the process folder.
   final String? directory;
 
   /// Opens an existing database read-only (e.g. a prebuilt catalog shipped with the app).
@@ -63,8 +63,11 @@ class FluentGroup {
   /// How many schema history entries are kept per table.
   final int historyLimit;
 
-  /// Delete and recreate the database file when its initialization fails: every database of that `init` is closed,
-  /// the file deleted, and the whole `init` runs once more. A plan refused by [onMigrationPlan] never deletes it.
+  /// Delete and recreate the database file when its content makes the initialization fail: the file is damaged, or its
+  /// schema or rows do not take the models (a SQL error in a migration step, a violated constraint). Every database of that
+  /// `init` is closed, the file deleted, and the whole `init` runs once more. Any other failure keeps the file and is
+  /// thrown: a full disk, an I/O error, a file that is read-only, busy or cannot be opened now (an iPhone before the
+  /// first unlock), an error the app's own `onMigrate` throws (a failed download), a plan refused by [onMigrationPlan].
   ///
   /// Destroys all data of this database — meant for throw-away caches only. Off by default:
   /// a failure is reported as an exception with a hint and the file is left untouched.
@@ -179,7 +182,7 @@ class FluentGroup {
   static const Object _keep = Object();
 
   /// Full path of the database file ([inMemoryDatabasePath] for an [inMemory] database).
-  Future<String> resolvePath() async => inMemory ? inMemoryDatabasePath : join(directory ?? await getDatabasesPath(), '${dbKey.dbName}.db');
+  Future<String> resolvePath() async => inMemory ? inMemoryDatabasePath : FluentLifecycleHooks.databasePath(directory, dbKey.dbName);
 
   /// Throws a [FluentSchemaException] when two providers of the group use the same table name.
   void _validateTableNames() {

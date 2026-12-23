@@ -618,6 +618,54 @@ void main() {
       expect((await FluentDb.runSync(worker, budget: const Duration(seconds: 20))).sent, 1);
     });
 
+    for (final (String label, bool pull) in [('a push', false), ('a pull', true)]) {
+      test('a worker whose state route finds the file held when it stores $label gives way too: appActive, no error, no warning, nothing is lost', () async {
+        final String name = db.name;
+        final List<FluentIssue> issues = [];
+        final StreamSubscription<FluentIssue> listening = FluentDb.onIssue().listen(issues.add);
+        addTearDown(listening.cancel);
+        await start(setupOf([todoRoute()]));
+        if (!pull) await todos.save(Todo(id: 1, title: 'a'));
+        await sync!.stop();
+        await FluentDb.close();
+        final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+        addTearDown(faults.uninstall);
+        bool held = false;
+        FluentSyncSetup worker() => FluentSyncSetup(
+          groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()], config: const FluentDbConfig(busyTimeout: Duration(milliseconds: 50)))],
+          routes: [
+            FluentRoute.state<Todo>(
+              onPush: (b) async {
+                calls.add('push');
+                held = true; // the app takes the file while the call runs
+                return const FluentPushResult.accepted();
+              },
+              onPull: !pull ? null : (q) async {
+                calls.add('pull');
+                held = true;
+                return FluentPullResult(items: [Todo(id: 7, title: 'server')]);
+              },
+            ),
+          ],
+        );
+        faults.failWhere((c) => held && c.method == 'execute' && (c.sql ?? '').startsWith('BEGIN'), kind: FaultKind.busy);
+        final FluentSyncRunReport r = await FluentDb.runSync(worker, budget: const Duration(seconds: 20));
+        expect(faults.injected, isNotEmpty);
+        expect((r.skipped, r.failed, r.retryLater), (FluentSyncSkip.appActive, 0, false), reason: '${r.errors}');
+        expect(r.errors, isEmpty);
+        expect(issues.where((i) => i.kind == FluentIssueKind.syncFailed), isEmpty);
+        faults.heal();
+        held = false;
+        calls.clear();
+        db.clock.advance(const Duration(minutes: 10)); // the claim could not be given back: it runs out
+        final FluentSyncRunReport after = await FluentDb.runSync(worker, budget: const Duration(seconds: 20));
+        expect(after.skipped, isNull);
+        expect(after.errors, isEmpty);
+        expect(calls, [pull ? 'pull' : 'push'], reason: 'the next run does it again');
+        expect(pull ? after.pulled : after.sent, 1);
+      });
+    }
+
     /// A worker whose open of the database fails with [kind] (the first openDatabase call of the file fails), then works.
     Future<({FluentSyncRunReport failed, FluentSyncRunReport after})> workerWithFailedOpen(FaultKind kind) async {
       final String name = db.name;
@@ -628,6 +676,8 @@ void main() {
       final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
       addTearDown(faults.uninstall);
       FluentSyncSetup worker() => FluentSyncSetup(groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()])], routes: [orderRoute()]);
+      FluentLifecycleHooks.platformDeletesDamaged = false; // the fault is for the writable open, not for Android's check before it
+      addTearDown(() => FluentLifecycleHooks.platformDeletesDamaged = null);
       faults.failNth(0, where: (c) => c.method == 'openDatabase', kind: kind);
       final FluentSyncRunReport failed = await FluentDb.runSync(worker, budget: const Duration(seconds: 20));
       expect(faults.injected, hasLength(1), reason: 'the open failed once');

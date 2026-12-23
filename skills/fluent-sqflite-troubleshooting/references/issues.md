@@ -61,6 +61,8 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `secretsLostPurged` | autoFix | — | every time | fluent_sqflite_background secrets: the rows of a lost key were deleted after `FluentSecretsConfig.keepLostFor`. |
 | `sqlInjection` | warning | — | once per run | Raw SQL that looks like an injection (`OR 'a' = 'a'`, a comment swallowing a quote, a second statement in a filter); reported in every build, never blocked. |
 | `configFallback` | warning | — | once per run | A setting that cannot work was replaced by a safe one. |
+| `costlySetting` | warning | — | once per run | A setting is used as given though it likely costs more than it brings: `maxOpen` above 16, `closeIdleAfter` above 10 min, more read connections than help on the platform. |
+| `fileCheckOff` | warning | — | once per run | Android: the full check of a database file before its open is off (`fullFileCheck: false`): a damaged page met later makes Android delete the whole file. |
 | `duplicateGroup` | warning | — | once per run | The same database name was given twice to `init`. |
 | `noGroups` | warning | — | once per run | `init` got no group with providers. |
 | `sharedModelType` | warning | — | once per run | One model type is stored in several tables: calls by type cannot choose. |
@@ -94,6 +96,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `fullTextSkipped` | warning | — | once per run | A column of a full-text index was skipped, or the table cannot have one. |
 | `remoteDeleteKept` | warning | — | once per run | The server deleted rows the model cannot keep in a trash; they are kept. |
 | `serverKeyIgnored` | warning | — | once per run | `FluentTableConfig.serverKey` names unknown columns; the primary key is used. |
+| `singleExtraModels` | warning | — | once per run | Several models saved at once into a `FluentSingle` table; only the last one was written. |
 | `tombstoneWithoutKey` | warning | — | every time | A permanently deleted row has no server key yet, so the server cannot be told about the deletion. |
 | `unsentChangesDiscarded` | warning | — | every time | `clearTable` emptied a synced table that still had local changes the server never received (run `syncWithServer` first). |
 | `accountsOverLimit` | warning | — | once per run | More accounts are open than `FluentAccountsConfig.maxOpen` (or the library's connection budget) allows and none of the others is idle; the next one to become idle is closed. Cancel watches of accounts you no longer show, or raise `maxOpen`. |

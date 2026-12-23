@@ -198,8 +198,10 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
         break;
       }
       try {
-        await txn.execute('CREATE VIRTUAL TABLE temp."__fluent_fts_probe" USING $module(x)');
-        await txn.execute('DROP TABLE temp."__fluent_fts_probe"');
+        // A name per module: SQLite 3.28 (Android 11) keeps the name of a virtual table whose module is missing, so a
+        // second probe under it fails with "already exists" and no module at all would be found.
+        await txn.execute('CREATE VIRTUAL TABLE temp."__fluent_fts_probe_$module" USING $module(x)');
+        await txn.execute('DROP TABLE temp."__fluent_fts_probe_$module"');
         found = module;
         break;
       } catch (_) {

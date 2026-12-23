@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../helpers/faults.dart';
+import '../helpers/old_sqlite.dart';
 import '../helpers/schema_models.dart';
 import '_helpers.dart';
 
@@ -63,7 +64,10 @@ void main() {
     });
 
     bool pragmaOf(String pragma, SqlCall c) => (c.method == 'execute' || c.method == 'query') && (c.sql ?? '').contains('PRAGMA $pragma');
-    bool setsJournal(SqlCall c) => pragmaOf('journal_mode =', c);
+    // Android 9 and newer open every file in WAL, so no journal mode is set there: the last statement before it stands in.
+    String journal = 'journal_mode =';
+    setUpAll(() async => journal = await opensInWal() ? 'foreign_keys =' : 'journal_mode =');
+    bool setsJournal(SqlCall c) => pragmaOf(journal, c);
     bool opens(SqlCall c) => c.method == 'openDatabase';
     Duration total() => sleeps.fold(Duration.zero, (a, b) => a + b);
 
@@ -175,6 +179,7 @@ void main() {
       final String n = name('pool');
       final DynamicProvider p = items('pool');
       await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [p], config: const FluentDbConfig(readConnections: 2))]);
+      await FluentDbInternals.readersSettled();
       expect(faults.injected, hasLength(2));
       expect(FluentEngine().readConnectionCount(n), 2);
       expect(issues.where((i) => i.kind == FluentIssueKind.readPoolFallback), isEmpty);
@@ -215,7 +220,7 @@ void main() {
       FluentDbInternals.reset();
       final int from = faults.calls.length;
       await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [items('wa')])]);
-      expect(faults.calls.skip(from).where(setsJournal), isEmpty);
+      expect(faults.calls.skip(from).where((c) => pragmaOf('journal_mode =', c)), isEmpty);
     });
 
     test('a busy statement after the open (outside a transaction) is tried again within busyTimeout; a busy batch commit too', () async {
@@ -344,8 +349,12 @@ void main() {
       faults.uninstall();
     });
 
+    // Android 9 and newer open every file in WAL, so no journal mode is set there: the last statement before it stands in.
+    String journal = 'journal_mode =';
+    setUpAll(() async => journal = await opensInWal() ? 'foreign_keys =' : 'journal_mode =');
+
     List<FluentGroup> held(String n) {
-      faults.failWhere((c) => (c.method == 'query' || c.method == 'execute') && (c.sql ?? '').contains('PRAGMA journal_mode ='), kind: FaultKind.busy);
+      faults.failWhere((c) => (c.method == 'query' || c.method == 'execute') && (c.sql ?? '').contains('PRAGMA $journal'), kind: FaultKind.busy);
       return [FluentGroup(dbKey: FluentDbKey(n), providerList: [items('w')], config: const FluentDbConfig(busyTimeout: Duration(milliseconds: 50)))];
     }
 

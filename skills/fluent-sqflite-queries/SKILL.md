@@ -1,7 +1,7 @@
 ---
 name: fluent-sqflite-queries
 description: >-
-  Use when the user is reading data with fluent_sqflite: findById, find, findFirst, findAll, count, exists,
+  Use when the user is reading data with fluent_sqflite: findById, find, findFirst, findLast, findAll, count, exists,
   FluentFilter conditions, filters by relations (related / notRelated / relatedCount), full-text search
   (FluentIndex.fullText, search), projections (findMaps columns, pluck), aggregates (sum, avg, min, max,
   countDistinct, aggregate), ordering, paging with findPage / FluentCursor or limit and offset, live queries with
@@ -52,6 +52,7 @@ final List<Post> drafts = await posts.find(
   limit: 20,
 );
 final Post? newest = await posts.findFirst(orderBy: 'created_at DESC');
+final Post? last = await posts.findLast(orderBy: 'created_at'); // without orderBy: highest key, single numeric keys only
 final int count = await posts.count(where: FluentFilter.gte('rating', 4.0));
 final bool known = await posts.exists(42);
 final List<Post> trash = await posts.trash.find();         // soft-delete models only
@@ -64,7 +65,7 @@ Filter builders: `eq`, `notEq`, `gt`, `gte`, `lt`, `lte`, `between`, `inList`, `
 Several keys: `FluentFilter.ids([1, 2, 3])` (composite keys: `FluentKey`s).
 
 Also `eq/notEq(..., ignoreCase: true)` (ASCII only; other letters: `search`), `FluentFilter.not(f)`, `allOf([...])`,
-`anyOf([...])`, `compareColumns('a', '>', 'b')`, `jsonPath('meta', 'address.city')` (in place of a column name).
+`anyOf([...])`, `compareColumns('a', '>', 'b')`, `jsonPath('meta', 'address.city')` (in place of a column name; needs SQLite JSON functions, Android 14+).
 Typed columns (preferred when the model declares them): `static const FluentColumn<bool> done = FluentColumn('done');`
 then `Note.done.eq(false).and(Note.title.contains('x'))`, `orderBy: Note.createdAt.desc.then(Note.title.asc)`.
 `findOne(where)` returns the only match (`null` for none, `FluentQueryException` for several).

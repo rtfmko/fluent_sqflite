@@ -10,6 +10,7 @@ final List<Post> picked = await posts.findByIds([3, 1, 2]);           // in this
 final List<Post> light = await posts.findAll(relations: FluentLoad.none);
 final List<Post> all = await posts.findAll(orderBy: 'created_at DESC');
 final Post? newest = await posts.findFirst(orderBy: 'created_at DESC');
+final Post? same = await posts.findLast(orderBy: 'created_at'); // the last one of an order
 final int open = await posts.count(where: FluentFilter.eq('status', Status.draft));
 final bool known = await posts.exists(42);
 final bool taken = await users.existsWhere(FluentFilter.eq('email', email)); // stops at the first row
@@ -58,6 +59,10 @@ old Android versions); a wrong path matches nothing.
 
 `findOne(where)` reads the one row a filter describes: `null` for none, a `FluentQueryException` when several match
 (`findFirst` takes the first of them).
+
+`findLast` is `findFirst` in the reversed order: each `orderBy` term is turned around and the key, descending, breaks
+ties. Without `orderBy` it takes the highest key, which needs a single numeric key; a text, UUID or composite key fails
+with `FluentArgumentException` (name the order). A [`FluentSingle`](writing.md#one-object-per-table) table needs none.
 
 ## Typed columns
 
@@ -232,8 +237,10 @@ On Android and iOS the app uses the SQLite of the operating system, so some SQL 
 | iOS 11.0 / 12.1 / 13.1.3 | 3.19.3 / 3.24.0 / 3.28.0 |
 | macOS 10.14.2 | 3.24.0 |
 
-* `NULLS FIRST` / `NULLS LAST` in `orderBy` need SQLite 3.30; on an older device the read fails with `sqlError`. Sort the
-  NULLs with a column (`lower(name)` plus a flag column) or in Dart there.
+* `NULLS FIRST` / `NULLS LAST` in `orderBy` work on every version: before SQLite 3.30 (Android 11 and older) the library
+  sorts by `column IS NULL` first instead, which cannot use an index for that order.
+* `jsonPath` / `FluentColumn.json` need SQLite's JSON functions (Android 14, or a bundled SQLite). Without them the read
+  fails with a `FluentQueryException` that says so.
 * `json_extract` and the other JSON functions need the JSON1 module (built in from 3.38; older builds may lack it).
 * `INSERT ... RETURNING` needs 3.35, upserts 3.24.
 * Android 16 (SQLite 3.44.5) has no FTS5: search uses FTS4 without ranking (see Search). Where a feature matters, add

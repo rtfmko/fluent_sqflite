@@ -95,6 +95,12 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
       r.pullWanted = false;
       r.lastPull = FluentClock.millis;
     }
+    if (worker && fluentIsBusy(result.error)) {
+      // The app holds the file past the worker's wait (its budget, `busyTimeout`): not a failure of the route, the app
+      // comes first. What is not stored yet goes with the app or the next run.
+      _gaveWay = true;
+      return (sent: result.pushed, failed: 0, dead: 0, pulled: result.pulled, failure: null, error: null);
+    }
     final _Failure? failure = result.isSuccess ? null : _FluentSyncEngineEvents._classify(result.error);
     if (failure == _Failure.network) {
       net.lost(r);

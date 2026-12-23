@@ -12,6 +12,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/query_counter.dart';
 import '../../helpers/schema_models.dart';
 
@@ -189,13 +190,17 @@ void main() {
       final v1 = DynamicProvider('t', cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('note')]));
       await db.open([v1]);
       await v1.db.insert('t', {'name': 'Ann', 'note': 'n'});
+      // Before SQLite 3.35 a step drops a column by copying the table without it.
+      final List<String> dropNote = await sqliteAtLeast(35)
+          ? ['ALTER TABLE "t" DROP COLUMN "note"']
+          : ['CREATE TABLE "t_copy" AS SELECT "id", "name", "_fs_metadata", "expiry_date" FROM "t"', 'DROP TABLE "t"', 'ALTER TABLE "t_copy" RENAME TO "t"'];
 
       final v2 = DynamicProvider.spec(
         't',
         TableSpec(
           columns: cols(() => [FluentDbColumn.text('name'), FluentDbColumn.text('note')]),
-          migrations: const [
-            FluentDbMigration(id: 'oops', rawSql: ['ALTER TABLE "t" DROP COLUMN "note"']),
+          migrations: [
+            FluentDbMigration(id: 'oops', rawSql: dropNote),
           ],
         ),
       );

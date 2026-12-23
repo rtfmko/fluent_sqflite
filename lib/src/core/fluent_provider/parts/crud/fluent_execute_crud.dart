@@ -27,12 +27,14 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
     // one of its stored rows (a UTC DateTime stays UTC); `DISTINCT` with `_fs_metadata` would repeat rows.
     final bool grouped = (h?.distinct ?? false) && columns != null;
     final List<String>? selected = grouped ? [...columns, 'MIN(${FluentDbColumn.systemMetadata().name.quotedIdentifier}) AS ${FluentDbColumn.systemMetadata().name.quotedIdentifier}'] : columns;
-    final String? orderBy = _checkedOrderBy(h?.orderBy); // checked when the task runs: the caller's Future fails, nothing throws early
+    final String? orderBy = _FluentCrudHelper._portableOrder(_checkedOrderBy(h?.orderBy)); // checked when the task runs: the caller's Future fails, nothing throws early
     final int? rows = limit ?? h?.limit ?? (offset != null ? -1 : null); // SQLite needs a LIMIT for an OFFSET
     return _readRows(
       limit: rows,
       fullRows: columns == null,
-      keyRows: columns == null ? () => executor.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset) : null,
+      projection: h?.columns == null ? null : [...h!.columns!, if (grouped) FluentDbColumn.systemMetadata().name],
+      // Grouped: beside the one MIN() SQLite takes the other columns, so the key too, from the row holding the minimum.
+      keyRows: () => executor.query(tableName.quotedIdentifier, columns: [...keyColumnNames.quotedAll, if (grouped) selected!.last], groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset),
       all: () => executor.query(tableName.quotedIdentifier, distinct: grouped ? null : h?.distinct, columns: selected, groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset),
       paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, distinct: grouped ? null : h?.distinct, columns: selected, groupBy: grouped ? columns.join(', ') : null, where: h?.where, whereArgs: h?.whereArgs, orderBy: orderBy, limit: rows, offset: offset, bufferSize: page),
     );
@@ -165,6 +167,27 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
 
   Future<int> _executeSql(FluentTask task) async {
     final String sql = task.helper!.sql!;
+    // `REPLACE` removes rows without the delete trigger of a full-text index (`recursive_triggers` is off, and turning
+    // it on would change the app's own triggers), so the index keeps their words: rebuilt in the same transaction.
+    final List<FluentProvider> stale = _FluentReadOnlySql.replacesRows(sql)
+        ? [for (final FluentProvider p in FluentDbInternals.providersOf(dbName)) if (p._ftsModule != null && sql.toLowerCase().contains(p.tableName.toLowerCase())) p]
+        : const [];
+    if (stale.isEmpty) return _runSql(task, sql);
+    return _write('Execute', (txn) async {
+      final int changed = await _runSql(task, sql);
+      for (final FluentProvider p in stale) {
+        await _rebuildFullTextOf(p);
+      }
+      return changed;
+    });
+  }
+
+  Future<void> _rebuildFullTextOf(FluentProvider p, [String schema = '']) {
+    final String fts = '__fluent_fts_${p.tableName}'.quotedIdentifier;
+    return executor.execute("INSERT INTO $schema$fts($fts) VALUES ('rebuild')");
+  }
+
+  Future<int> _runSql(FluentTask task, String sql) async {
     // A statement that returns rows fails through rawUpdate on Android ("Queries can be performed using ... rawQuery");
     // it runs as a query there: 0 for a PRAGMA, the number of returned rows for RETURNING (= the changed rows).
     final int result;
@@ -186,8 +209,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _rebuildFullTextAfterVacuum() async {
     for (final FluentProvider p in FluentDbInternals.providersOf(dbName)) {
       if (p._ftsModule == null || p._rowidIsKey) continue;
-      final String fts = '__fluent_fts_${p.tableName}'.quotedIdentifier;
-      await executor.execute("INSERT INTO $fts($fts) VALUES ('rebuild')");
+      await _rebuildFullTextOf(p);
       FluentLog.debug('Full-text index rebuilt after VACUUM (rowids may change)', tag: '${p.tableName}:fullText');
     }
   }

@@ -17,6 +17,7 @@ import '../../exceptions/exceptions.dart';
 import '../../interfaces/interfaces.dart';
 import '../../models/models.dart';
 import '../../relations/relations.dart';
+import '../../single/single.dart';
 import '../../soft_delete/soft_delete.dart';
 import '../../sync/sync.dart';
 import '../../timestamps/timestamps.dart';
@@ -39,6 +40,7 @@ part 'parts/fluent_crud_helper.dart';
 part 'parts/fluent_mapper.dart';
 part 'parts/fluent_name_check.dart';
 part 'parts/fluent_row_mapping.dart';
+part 'parts/fluent_single_rows.dart';
 part 'parts/fluent_schema.dart';
 part 'parts/fluent_value_lists.dart';
 part 'parts/relations/fluent_relation_filter.dart';
@@ -228,6 +230,9 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// delete ([_softDeleteWhere], cascades and sync included) and by raw SQL. Saves on a table with an empty trash
   /// skip one query each.
   bool _mayHaveTrash = true;
+
+  /// Whether the table holds one object ([FluentSingle]).
+  late final bool _single = this is FluentSingle;
 
   /// The soft-delete column, or `null` when the model does not support soft delete.
   late final String? _softDeleteColumn = switch (modelSample) {
@@ -471,6 +476,10 @@ abstract class FluentProvider<T extends FluentStorable> {
 extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T> {
   /// Set when the database of [account] claims its file.
   set ownerAccount(String account) => _ownerAccount = account;
+
+  /// Whether a `VACUUM` of the database leaves this table's full-text index pointing at the wrong rows: it has one and
+  /// its rowid is not the key, so it may change.
+  bool get fullTextNeedsRebuildAfterVacuum => _ftsModule != null && !_rowidIsKey;
 
   /// A stream of this table that belongs to an account: of [account], else of the account this provider's database
   /// belongs to (also after that database closed and opened again, with new provider objects). [open] makes the stream

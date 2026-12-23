@@ -241,6 +241,9 @@ class FluentSyncEngine with WidgetsBindingObserver {
 
   /// An answer of the running run failed in a way a later try may fix (see [FluentSyncRunReport.retryLater]).
   bool _retryLater = false;
+
+  /// This worker's run met a file the app holds, longer than it may wait: it stops (`skipped: appActive`).
+  bool _gaveWay = false;
   bool _stopped = false;
   bool _resetting = false;
 
@@ -747,6 +750,7 @@ class FluentSyncEngine with WidgetsBindingObserver {
   Future<FluentSyncRunReport> _run({required bool force, Set<String>? only, Duration? budget}) async {
     _runId++;
     _retryLater = false;
+    _gaveWay = false;
     final DateTime started = FluentClock.now();
     final int? deadline = budget == null ? null : FluentClock.millis + budget.inMilliseconds;
     int sent = 0, failed = 0, dead = 0, pulled = 0;
@@ -865,6 +869,10 @@ class FluentSyncEngine with WidgetsBindingObserver {
           final ({int sent, int failed, int dead, int pulled, _Failure? failure, String? error}) st = await _runState(r, r.route as FluentStateRoute<FluentStorable>, net, force: force);
           _progressDone(st.sent, st.failed, st.dead);
           apply(r, st);
+          if (_gaveWay) {
+            skipped = FluentSyncSkip.appActive;
+            break;
+          }
           continue;
         }
         // Event routes next to each other run together (one scheduler, parallel calls with `concurrency`); a group

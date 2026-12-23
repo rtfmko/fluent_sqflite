@@ -498,8 +498,10 @@ class _FluentLazyTxn implements Transaction {
   final Transaction _inner;
 
   /// Whether sqflite has marked the transaction closed (SQLite ended it itself). `SqfliteTransaction.closed` is not
-  /// public API; a transaction without it (a test double) reports `false`.
-  // A renamed field would silently give `false`: the guard group in test/engine/sqlite_rollback_test.dart fails then.
+  /// public API; a transaction without it (a test double) reports `false`. The library's own wrappers
+  /// (`_FluentBusyTxn` on every file database, `_CountingTransaction`) pass it on.
+  // A renamed field, or a wrapper that hides it, would silently give `false`: the guard group in
+  // test/engine/sqlite_rollback_test.dart and test/engine/sqlite_rollback_file_test.dart fail then.
   bool get sqliteEnded {
     try {
       // ignore: avoid_dynamic_calls

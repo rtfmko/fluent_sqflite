@@ -12,6 +12,15 @@ extension FluentLifecycleHooks on FluentDb {
   /// to simulate a file that cannot be deleted (a lock): the caller then checks that the file is really gone.
   static Future<void> Function(String path) deleteFile = (String path) => databaseFactory.deleteDatabase(path);
 
+  /// The full path of the file of database [dbName] in [directory] (`FluentGroup.directory`): the default is the
+  /// databases folder, and a relative folder lies under it, where sqflite opens it. Every path of a group's file comes
+  /// from here: `dart:io` would take a relative one from the process folder and miss the file.
+  static Future<String> databasePath(String? directory, String dbName) async {
+    final String file = '$dbName.db';
+    if (directory != null && isAbsolute(directory)) return join(directory, file);
+    return join(await getDatabasesPath(), directory ?? '', file);
+  }
+
   /// Called before the databases close (`close`, `restart`, `deleteDatabases`): the sync engine stops there (a started
   /// call is awaited). A hook that fails is reported, never stops the close.
   static final List<Future<void> Function()> beforeClose = [];
@@ -55,10 +64,13 @@ extension FluentLifecycleHooks on FluentDb {
   /// account registry uses it for `fluent_system.db`; see `_refuseDamagedFile`).
   static Future<void> refuseDamagedFile(String path, String dbName) => _refuseDamagedFile(path, dbName);
 
-  /// Tests only: whether [openConnection] sends Android's `androidWalEnabled` open option. `null` (the default) decides
-  /// by the platform: only on Android with the sqflite plugin as `databaseFactory` (FFI and other factories have no
-  /// such option).
-  static bool? androidWalOption;
+  /// Tests only: whether the platform deletes a file SQLite finds damaged, so [openConnection] checks a file before it
+  /// opens it writable. `null` (the default) decides by the platform: only Android does.
+  static bool? platformDeletesDamaged;
+
+  /// Tests only: whether an insert that stored no row answers -1, as Android's `executeInsert` does; `null` (the
+  /// default) decides by the platform.
+  static bool? skippedInsertIsMinusOne;
 
   /// Opens a connection of the library at [path] (every open the library makes goes through here, also the one of
   /// the background package's secrets store), with the settings every one of them needs:
@@ -70,10 +82,14 @@ extension FluentLifecycleHooks on FluentDb {
   /// - [singleInstance] `false` by default: a connection of its own, which its [Database.close] alone closes (with
   ///   `true` the plugin hands every isolate of the process the same native connection, and a worker closing it closes
   ///   the app's).
-  /// - [wal] (Android with the sqflite plugin only, see [androidWalOption]): `true` opens through Android's own
-  ///   write-ahead logging (`androidWalEnabled`), so a file in WAL mode is not switched to `truncate` before
-  ///   `onConfigure` runs (a plain open does that, deleting the `-wal` file and needing the file for itself while a
-  ///   worker uses it); `false` opens without it; `null` leaves it to the app's manifest. Ignored for [readOnly].
+  /// - Android's own connection pool stays off (`androidWalEnabled: false`, which wins over the app's manifest and over the
+  ///   default options of its factory). With it Android runs a statement outside a transaction on any connection of the
+  ///   pool: `PRAGMA foreign_keys` and temporary tables of the library's connection are missing there (a migration then
+  ///   deleted child rows). Parallel reads go through the library's own read connections.
+  /// - [keepWal] (Android): a file in WAL mode stays in it. Without its pool Android switches every file it opens
+  ///   writable to `truncate`, which deletes the `-wal` file; SQLite refuses that while another connection has the file
+  ///   open, so the connection of the check below stays open until the writable one is ready. `false` for a database
+  ///   that wants another journal mode.
   /// - [busyKey] (the database the connection belongs to): the connection waits for a file another connection holds
   ///   ([FluentBusyWait]): the open is one operation with the total wait [busyTimeout] (`null`: no limit), tried again
   ///   as a whole when the native open itself fails busy (Android gives up inside the open of a rollback-journal file
@@ -81,7 +97,11 @@ extension FluentLifecycleHooks on FluentDb {
   ///   [onConfigure] runs its statements through [FluentBusyWait.retry] within the same deadline. The connection
   ///   returned waits the same way for each of its later calls. Without [busyKey] the connection is the plain one (the
   ///   secrets store keeps its own wait).
-  static Future<Database> openConnection(String path, {bool readOnly = false, bool singleInstance = false, OnDatabaseConfigureFn? onConfigure, bool? wal, String? busyKey, Duration? busyTimeout}) async {
+  ///
+  /// On Android an existing file is checked first through a read-only connection ([_openChecked]), every page of it with
+  /// [fullCheck] (`FluentConfig.fullFileCheck`): a damaged one fails here and stays on disk, as a `databaseCorrupt` [FluentConfigException] (without [busyKey] as SQLite's own
+  /// [DatabaseException]: the secrets store sets the file aside itself).
+  static Future<Database> openConnection(String path, {bool readOnly = false, bool singleInstance = false, OnDatabaseConfigureFn? onConfigure, bool keepWal = true, bool fullCheck = true, String? busyKey, Duration? busyTimeout}) async {
     final bool waits = busyKey != null && path != inMemoryDatabasePath;
     final Duration native = FluentBusyWait.nativeTimeoutFor(busyTimeout);
     final OpenDatabaseOptions options = OpenDatabaseOptions(
@@ -95,41 +115,97 @@ extension FluentLifecycleHooks on FluentDb {
             },
       rollbackActiveTransactionOnOpen: singleInstance && !workerMode ? null : false,
     );
-    final DatabaseFactory factory = databaseFactory;
-    final bool androidWal = wal != null && !readOnly && (androidWalOption ?? (Platform.isAndroid && identical(factory, databaseFactorySqflitePlugin)));
-    // The plugin's default open options add `androidWalEnabled` to the open call and keep every option of [options].
-    final DatabaseFactory opener = androidWal ? factory.withDefaultOpenOptions(DefaultOpenDatabaseOptionsSqflitePlugin(androidWalEnabled: wal)) : factory;
-    if (!waits) return opener.openDatabase(path, options: options);
-    final Database db = await FluentBusyWait.run(busyKey, busyTimeout, (_) => opener.openDatabase(path, options: options), path: path, what: 'open', isOpen: true);
-    return FluentBusyWait.wrap(db, busyKey, busyTimeout);
+    // Sent on Android only, whatever factory of sqflite the app uses (the plugin registers another instance than
+    // `databaseFactorySqflitePlugin`); it wins over the options of the factory it wraps.
+    final DatabaseFactory factory = readOnly ? databaseFactory : databaseFactory.withDefaultOpenOptions(const DefaultOpenDatabaseOptionsSqflitePlugin(androidWalEnabled: false));
+    final bool check = !readOnly && path != inMemoryDatabasePath && (platformDeletesDamaged ?? Platform.isAndroid);
+    bool pages = fullCheck; // read once: an open tried again (a busy file) checks only the schema again
+    Future<Database> open() async {
+      final Database? checked = check ? await _openChecked(factory, path, native, pages: pages) : null;
+      pages = false;
+      try {
+        if (checked != null && !(keepWal && await _isWal(checked))) await checked.close();
+        return await factory.openDatabase(path, options: options);
+      } finally {
+        if (checked != null && checked.isOpen) await checked.close();
+      }
+    }
+
+    if (busyKey == null) return open();
+    if (!waits) {
+      final Database memory = await open();
+      return FluentBusyWait.wrap(memory, busyKey, busyTimeout, silentWindow: await FluentSilentWindow.needed(memory));
+    }
+    final Database db;
+    try {
+      // A read-only open (the read pool warming up behind `init`) that a close finds between two statements is let
+      // finish: stopping it there makes sqflite print the error, and the warm-up closes what it opened anyway.
+      db = await FluentBusyWait.run(busyKey, busyTimeout, (_) => open(), path: path, what: 'open', isOpen: true, cancelsWaitsOnly: readOnly);
+    } on _DamagedPages catch (e, st) {
+      throw _damagedFile(busyKey, 'SQLite finds damaged pages in it.', cause: e, stackTrace: st);
+    } on DatabaseException catch (e, st) {
+      if (!check || !TableHelper.isCorrupt(e)) rethrow;
+      throw _damagedFile(busyKey, FluentLog.redact('$e'), cause: e, stackTrace: st);
+    }
+    return FluentBusyWait.wrap(db, busyKey, busyTimeout, silentWindow: await FluentSilentWindow.needed(db));
   }
 
-  /// Whether the database file at [path] is in WAL mode, read from its header (bytes 18 and 19 are 2 for WAL, 1 for a
-  /// rollback journal) without opening it; `false` for a missing, short or unreadable file. A relative path is read
-  /// under the databases path, as sqflite opens it.
-  static Future<bool> isWalFile(String path) async {
+  /// Opens the file at [path] read-only and fails with a [DatabaseException] SQLite counts as corrupt when it is damaged,
+  /// before the platform opens it writable. Android gives every writable connection an error handler that deletes the file
+  /// as soon as SQLite reports `SQLITE_CORRUPT` (at the open the app then gets a new empty database without any error); a
+  /// read-only connection of sqflite ignores the damage and leaves the file alone.
+  ///
+  /// Opening it and reading the schema finds a damaged first page, a damaged schema and a truncated file. With [pages]
+  /// every page of the tables and indexes is read too (`PRAGMA quick_check`): without it, damage there is found when a
+  /// statement meets it, and on a writable connection Android deletes the file then.
+  ///
+  /// Only damage stops the open. A busy file fails as busy (the caller waits); anything else a read-only connection
+  /// cannot do (a journal left by a crash has to be rolled back first) is left to the writable open: `null`, like for a
+  /// new database. The caller closes the connection returned.
+  static Future<Database?> _openChecked(DatabaseFactory factory, String path, Duration busyTimeout, {required bool pages}) async {
+    final String file = isAbsolute(path) ? path : join(await getDatabasesPath(), path);
+    // The size only: opening the file here would drop SQLite's locks on it when it is closed again.
+    if (FileStat.statSync(file).size <= 0) return null; // a new database
+    Database? db;
     try {
-      final File file = File(isAbsolute(path) ? path : join(await getDatabasesPath(), path));
-      final RandomAccessFile r = await file.open();
-      try {
-        final List<int> head = await r.read(20);
-        return head.length == 20 && head[18] == 2 && head[19] == 2;
-      } finally {
-        await r.close();
+      db = await factory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          readOnly: true,
+          singleInstance: false,
+          rollbackActiveTransactionOnOpen: false,
+          onConfigure: (db) => db.rawQuery('PRAGMA busy_timeout = ${busyTimeout.inMilliseconds}'),
+        ),
+      );
+      await db.rawQuery('SELECT COUNT(*) FROM sqlite_master');
+      for (final Map<String, Object?> row in pages ? await db.rawQuery('PRAGMA quick_check(1)') : const <Map<String, Object?>>[]) {
+        final String text = '${row.values.first}';
+        if (isPageDamage(text)) throw _DamagedPages(text);
       }
-    } on FileSystemException {
-      return false;
+      return db;
+    } on DatabaseException catch (e) {
+      await db?.close();
+      if (TableHelper.isCorrupt(e) || fluentIsBusy(e)) rethrow;
+      FluentLog.debug('A file could not be checked before it was opened: ${FluentLog.redact('$e')}', tag: 'FluentDb:check');
+      return null;
     }
   }
+
+  static Future<bool> _isWal(Database db) async => '${(await db.rawQuery('PRAGMA journal_mode')).first.values.first}'.toLowerCase() == 'wal';
+
+  /// Whether [text], a row of `PRAGMA quick_check`, says that pages are damaged (reading them fails with
+  /// `SQLITE_CORRUPT`). SQLite puts those under a `*** in database` heading. Not damage: `ok`, a row that breaks a
+  /// `CHECK` or `NOT NULL` rule, a full-text index out of step, and a page nothing uses (lost space only).
+  static bool isPageDamage(String text) =>
+      text.startsWith('*** in database') && text.split('\n').skip(1).any((line) => line.trim().isNotEmpty && !line.contains('never used'));
 }
 
 /// The first 16 bytes of every SQLite database file.
 const List<int> _sqliteHeader = [83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0]; // "SQLite format 3\0"
 
 /// Fails with `databaseCorrupt` when the file at [path] has content that does not start with the SQLite header, before
-/// sqflite opens it: on Android, sqflite opens files with the platform's default `DatabaseErrorHandler`, which deletes
-/// a file SQLite finds damaged and starts an empty one, so the app's data would be gone without an error. A missing or
-/// empty file is a new database. A file that cannot be read is left to SQLite (its error says why). A relative path is
+/// sqflite opens it, on every platform. (Android would delete such a file; damage behind the header is found by
+/// [FluentLifecycleHooks.openConnection].) A missing or empty file is a new database. A file that cannot be read is left to SQLite (its error says why). A relative path is
 /// read under the databases path, as sqflite opens it. One open and one read, nothing blocking.
 Future<void> _refuseDamagedFile(String path, String dbName) async {
   List<int> head;
@@ -150,14 +226,34 @@ Future<void> _refuseDamagedFile(String path, String dbName) async {
     same = head[i] == _sqliteHeader[i];
   }
   if (same) return;
-  throw FluentConfigException(
-    'Database "$dbName" is damaged or not a database: the file does not start with the SQLite header.',
-    code: FluentErrorCode.databaseCorrupt,
-    hint:
-        'Restore the file from a backup, or start with an empty database: FluentGroup(resetOnSchemaError: true) recreates it '
-        '(all data in the file is lost then; the library never deletes the file on its own).',
+  throw _damagedFile(
+    dbName,
+    'the file does not start with the SQLite header.',
     cause: FormatException('not a SQLite database file (${head.length} bytes read, header expected)'),
   );
+}
+
+/// The `databaseCorrupt` error of a file refused before it was opened ([why] says what is wrong with it).
+FluentConfigException _damagedFile(String dbName, String why, {required Object cause, StackTrace? stackTrace}) => FluentConfigException(
+  'Database "$dbName" is damaged or not a database: $why',
+  code: FluentErrorCode.databaseCorrupt,
+  hint:
+      'Restore the file from a backup, or start with an empty database: FluentGroup(resetOnSchemaError: true) recreates it '
+      '(all data in the file is lost then; the library never deletes the file on its own).',
+  cause: cause,
+  stackTrace: stackTrace,
+);
+
+/// Damage `PRAGMA quick_check` reported as a result row, as the error SQLite gives when a statement meets it
+/// (`SQLITE_CORRUPT`).
+class _DamagedPages extends DatabaseException {
+  _DamagedPages(String report) : super('database disk image is malformed (code 11 SQLITE_CORRUPT): ${report.replaceAll('\n', ' ')}');
+
+  @override
+  int? getResultCode() => 11;
+
+  @override
+  Object? get result => null;
 }
 
 /// The lifecycle of [FluentDb]: [FluentDb.planMigrations], [FluentDb.init], [FluentDb.restart], [FluentDb.close] and
@@ -244,7 +340,7 @@ extension _FluentDbLifecycle on FluentDb {
       try {
         final Database db = isNew
             ? await FluentLifecycleHooks.openConnection(inMemoryDatabasePath)
-            : await _openOwnConnection(path, busyKey: name, ownTimeout: false, busyTimeout: group.config.busyTimeout);
+            : await _openOwnConnection(path, busyKey: name, ownTimeout: false, busyTimeout: group.config.busyTimeout, fullCheck: group.config.fullFileCheck ?? config.fullFileCheck);
         try {
           await db.execute('PRAGMA foreign_keys = ${group.config.enableForeignKeys ? 'ON' : 'OFF'}');
           plans.add(await _planSchema(db, group, _getSortedProviders(group.providerList), runCode: runCode, isNewDatabase: isNew));
@@ -253,7 +349,16 @@ extension _FluentDbLifecycle on FluentDb {
         }
       } on DatabaseException catch (e, st) {
         // A file another connection held past busyTimeout: busy, not a problem of the models.
-        if (!fluentIsBusy(e)) rethrow;
+        if (!fluentIsBusy(e)) {
+          throw TableHelper.isCorrupt(e)
+              ? _damagedFile(name, FluentLog.redact('$e'), cause: e, stackTrace: st)
+              : FluentConfigException(
+                  'planMigrations: database "$name" could not be read: ${FluentLog.redact('$e')}',
+                  hint: 'Usually a file that cannot be opened or a full disk. The file was left untouched.',
+                  cause: e,
+                  stackTrace: st,
+                );
+        }
         throw FluentLog.raise(FluentBusyWait.busyError(name, e, st, what: 'planMigrations'), tag: 'FluentDb:planMigrations');
       }
     }
@@ -328,6 +433,7 @@ extension _FluentDbLifecycle on FluentDb {
     }
     _groupedRegistry.clear();
     _closingDbs.clear();
+    _noReaders.clear(); // the next open looks again: its settings or the file may differ
     _FluentDbAccountStatus._forgetClosedCounts(); // the counts of closed files are forgotten with the databases
     _setAccountGroups(const []);
     _forgetAccountDbs();

@@ -5,7 +5,7 @@
 // ignore_for_file: avoid_redundant_argument_values
 
 import 'dart:async';
-import 'dart:io' show Directory, File, FileSystemException, Platform, RandomAccessFile;
+import 'dart:io' show Directory, File, FileStat, FileSystemException, Platform, RandomAccessFile;
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
@@ -623,6 +623,18 @@ class FluentDb {
     String? account,
   }) => _call(dbKey, account, (FluentProvider<T> p) => p.findFirst(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
+  /// See [FluentRead.findLast].
+  static Future<T?> findLast<T extends FluentStorable>({
+    FluentFilter? where,
+    String? orderBy,
+    bool includeExpired = false,
+    FluentLoad relations = FluentLoad.eager,
+    int maxDepth = 1,
+    ExecutionPolicy policy = const ExecutionPolicy(),
+    FluentDbKey? dbKey,
+    String? account,
+  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findLast(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+
   /// See [FluentRead.findOne]: the only model matching [where].
   static Future<T?> findOne<T extends FluentStorable>(
     FluentFilter where, {
@@ -1096,8 +1108,9 @@ class FluentDb {
   /// When a database fails to start, every database this call opened is closed again and the error is thrown
   /// (typed, e.g. [FluentSchemaException], or [FluentConfigException] with [FluentErrorCode.invalidDatabaseName] /
   /// [FluentErrorCode.databaseNotFound] for a missing read-only file); the file is left untouched. With
-  /// `FluentGroup.resetOnSchemaError` the failing file is deleted and the whole init runs once more (not for a plan
-  /// refused by `onMigrationPlan`).
+  /// `FluentGroup.resetOnSchemaError` a file that is damaged, or whose schema cannot be applied, is deleted and the
+  /// whole init runs once more (never for a full disk, an I/O error, a file that is read-only, busy or cannot be opened
+  /// now, or a plan refused by `onMigrationPlan`).
   ///
   /// ```dart
   /// await FluentDb.init([
@@ -1771,10 +1784,10 @@ class FluentDb {
   static FluentConfig _checkedConfig(FluentConfig config) => config.withSafeIntervals(
     onReaders: (int bad, int used) => FluentLog.issue(
       FluentIssueKind.configFallback,
-      'FluentConfig.readConnections is $bad; the pool has 0 to 4 connections, so $used is used.',
+      'FluentConfig.readConnections is $bad; a pool cannot be smaller than 0, so $used is used.',
       subject: 'readConnections',
       tag: 'FluentDb:config',
-      hint: 'Set FluentConfig(readConnections: n) with n from 0 to 4, or null to let the library choose.',
+      hint: 'Set FluentConfig(readConnections: n) with n from 0, or null to let the library choose.',
     ),
     (String name, Duration bad, Duration fallback) {
     if (bad > Duration.zero) {
@@ -1813,21 +1826,21 @@ class FluentDb {
   /// ```
   static Future<bool> checkpoint({FluentDbKey? dbKey}) => _FluentDbBackup._checkpoint(dbKey);
 
-  /// Copies the database file of [dbKey] (the only open database without it) to the file [to]: pauses the queue
-  /// ([pauseQueue]), checkpoints the log ([checkpoint]), copies the file and resumes the queue, also when something
-  /// fails. The copy is written under another name first, so a failed backup never leaves a half-written [to].
+  /// Writes a copy of the database of [dbKey] (the only open database without it) to the file [to]: pauses the queue
+  /// ([pauseQueue]), checkpoints the log ([checkpoint]), lets SQLite write the copy (`VACUUM INTO`: compact, with every
+  /// committed row, and it opens read-only on every platform) and resumes the queue, also when something fails. The
+  /// copy is written under another name first, so a failed backup never leaves a half-written [to].
   /// Throws a [FluentArgumentException] for an in-memory database, for [to] equal to the database file and when called
-  /// inside [transaction] or a running task.
+  /// inside [transaction] or a running task, and a [FileSystemException] when the copy cannot be written.
   ///
   /// **Restore:** close the database ([close]), delete it with [deleteDatabases] (this also removes the `-wal` and
   /// `-shm` files; a stale `-wal` next to a restored `.db` file corrupts it), write the backup file to the database
   /// path and [init] again. Never copy a backup over a file that is open.
   ///
-  /// **Known limits:** backs up one database file; assumes no other writer (another isolate, background worker or
-  /// process) during the copy; not a full backup of all account data; restore is a manual recipe.
-  ///
-  /// The result of the checkpoint is not checked: [checkpoint] returns `false` when a reader of another connection held
-  /// the log back, and the copy then misses the newest rows without an error.
+  /// **Known limits:** backs up one database file, not all account data; restore is a manual recipe. SQLite before
+  /// 3.27 (Android 10 and older) has no `VACUUM INTO`: the file itself is copied there, which assumes no other writer
+  /// (another isolate, background worker or process) during the copy, misses the newest rows when the checkpoint was
+  /// held back by a reader, and drops SQLite's file locks until the next statement.
   ///
   /// ```dart
   /// await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main);

@@ -142,6 +142,9 @@ Every read takes `relations:` — `FluentLoad.eager` (default: the relations wit
 (only the rows, fastest) or `FluentLoad.all` (lazy ones too) — and `maxDepth` (default 1: the relations of the related
 models are not loaded). Relations load batched: one query per relation and level, never per row.
 
+`maxDepth` may be any number. Past 8 levels a row that is its own ancestor (a cycle in the data, such as two people who
+are each other's manager) is loaded without its relations (`unloadedRelations`), so a cyclic graph ends.
+
 Load the relations later, when they are needed. Models are immutable, so `loadRelations` returns a loaded copy:
 
 ```dart

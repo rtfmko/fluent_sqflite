@@ -102,7 +102,7 @@ void _recordLegacyNames(List<FluentProvider> all, Map<FluentProvider, _FluentGra
 /// [fluentAdoptLegacyTypeValues]. Each rename is reported (`legacyNameAdopted`) and recorded in [changes].
 ///
 /// Returns the tables renamed by this call (1.x name → current name), for [fluentAdoptLegacyTypeValues].
-Future<Map<String, String>> fluentAdoptLegacyNames(Transaction txn, Iterable<FluentProvider> providers, Set<String> existing, List<FluentSchemaChange> changes) async {
+Future<Map<String, String>> fluentAdoptLegacyNames(Transaction txn, Iterable<FluentProvider> providers, Set<String> existing, List<FluentSchemaChange> changes, {required bool renameColumn}) async {
   final List<FluentProvider> all = providers.toList(growable: false);
   final Set<String> claimed = {for (final FluentProvider p in all) p.tableName};
   // Old → new: rewrites the relation storage kept in the snapshots, so a renamed relation is not taken as changed.
@@ -183,7 +183,11 @@ Future<Map<String, String>> fluentAdoptLegacyNames(Transaction txn, Iterable<Flu
       final Set<String> columns = await _columnsOnDisk(txn, link.key);
       for (final MapEntry<String, String> c in link.value.entries) {
         if (!columns.contains(c.value) || columns.contains(c.key)) continue;
-        await txn.execute('ALTER TABLE ${link.key.quotedIdentifier} RENAME COLUMN ${c.value.quotedIdentifier} TO ${c.key.quotedIdentifier}');
+        if (renameColumn) {
+          await txn.execute('ALTER TABLE ${link.key.quotedIdentifier} RENAME COLUMN ${c.value.quotedIdentifier} TO ${c.key.quotedIdentifier}');
+        } else {
+          await _renameColumnByCopy(txn, link.key, c.value, c.key);
+        }
         renamed[c.value] = c.key;
         changes.add(FluentSchemaChange(kind: FluentSchemaChangeKind.renameColumn, table: link.key, subject: c.key, description: 'renamed link column "${c.value}" (1.x name) to "${c.key}"'));
       }
@@ -192,6 +196,7 @@ Future<Map<String, String>> fluentAdoptLegacyNames(Transaction txn, Iterable<Flu
       renamed[c.value] = c.key; // renamed by the schema sync (oldName)
     }
   }
+  if (renamedTables.isNotEmpty) await _repointLinkTables(txn, all, existing, renamedTables);
   if (renamed.isEmpty || !await tableExists(fluentSchemaTable)) return renamedTables;
   // The relation storage of the snapshots names tables and columns: written with the new names.
   for (final Map<String, Object?> row in await txn.rawQuery('SELECT "table_name", "snapshot" FROM ${fluentSchemaTable.quotedIdentifier}')) {
@@ -204,6 +209,53 @@ Future<Map<String, String>> fluentAdoptLegacyNames(Transaction txn, Iterable<Flu
     await txn.rawUpdate('UPDATE ${fluentSchemaTable.quotedIdentifier} SET "snapshot" = ? WHERE "table_name" = ?', [jsonEncode(json), row['table_name']]);
   }
   return renamedTables;
+}
+
+/// Makes the link tables reference the new names of [renamedTables]. `RENAME TO` leaves `REFERENCES` of other tables
+/// as they are on Android (`legacy_alter_table`) and, with foreign keys off, on SQLite before 3.26, so every later
+/// write of a link failed with "no such table". Only link tables need it: the schema sync rebuilds the provider tables.
+Future<void> _repointLinkTables(Transaction txn, List<FluentProvider> providers, Set<String> existing, Map<String, String> renamedTables) async {
+  final Set<String> links = {
+    for (final FluentProvider p in providers)
+      for (final FluentRelationLink link in p._links)
+        if (link.isManyToMany && !link.isThrough && existing.contains(link.linkTable)) link.linkTable!,
+  };
+  for (final String table in links) {
+    final Set<Object?> targets = {for (final Map<String, Object?> r in await txn.rawQuery('PRAGMA foreign_key_list(${table.quotedIdentifier})')) r['table']};
+    final List<String> stale = [for (final String old in renamedTables.keys) if (targets.contains(old)) old];
+    if (stale.isEmpty) continue;
+    await _rebuildByCopy(txn, table, (sql) {
+      for (final String old in stale) {
+        final RegExp reference = RegExp('REFERENCES\\s+(?:"${RegExp.escape(old)}"|${RegExp.escape(old)}(?![\\w"]))', caseSensitive: false);
+        sql = sql.replaceAll(reference, 'REFERENCES ${renamedTables[old]!.quotedIdentifier}');
+      }
+      return sql;
+    });
+  }
+}
+
+/// Renames a link-table column where SQLite has no `RENAME COLUMN` (before 3.25, Android 10 and older): the table is
+/// rebuilt from its own SQL with the new name.
+Future<void> _renameColumnByCopy(Transaction txn, String table, String from, String to) {
+  final RegExp name = RegExp('"${RegExp.escape(from)}"|(?<![\\w"])${RegExp.escape(from)}(?![\\w"])');
+  return _rebuildByCopy(txn, table, (sql) => sql.replaceAll(name, to.quotedIdentifier));
+}
+
+/// Rebuilds [table] from its own SQL passed through [rewrite], with its rows, indexes and the app's own triggers. For
+/// link tables only (no `AUTOINCREMENT` sequence to keep), with foreign keys off.
+Future<void> _rebuildByCopy(Transaction txn, String table, String Function(String sql) rewrite) async {
+  final List<Map<String, Object?>> parts = await txn.rawQuery('SELECT type, sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL', [table]);
+  final String temp = '__fluent_tmp_$table';
+  final String create = parts.firstWhere((p) => p['type'] == 'table')['sql']! as String;
+  await txn.execute('DROP TABLE IF EXISTS ${temp.quotedIdentifier}');
+  await txn.execute('CREATE TABLE ${temp.quotedIdentifier} ${rewrite(create.substring(create.indexOf('(')))}');
+  await txn.execute('INSERT INTO ${temp.quotedIdentifier} SELECT * FROM ${table.quotedIdentifier}');
+  await txn.execute('DROP TABLE ${table.quotedIdentifier}');
+  await txn.execute('ALTER TABLE ${temp.quotedIdentifier} RENAME TO ${table.quotedIdentifier}');
+  // The indexes and the app's own triggers went with the old table.
+  for (final Map<String, Object?> p in parts) {
+    if (p['type'] != 'table') await txn.execute(rewrite(p['sql']! as String));
+  }
 }
 
 /// The column indexes 1.x created on table [old] (`CREATE INDEX idx_<old>_<column> ON <old> (<column>)`), after the

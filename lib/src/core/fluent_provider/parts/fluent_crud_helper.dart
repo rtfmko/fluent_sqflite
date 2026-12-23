@@ -7,6 +7,9 @@ part of '../fluent_provider.dart';
 /// Parameters per statement chunk: below SQLite's default limit of 999 bound variables.
 const int _maxParamsPerChunk = 900;
 
+/// The most arguments one statement may bind on the oldest SQLite in use (before 3.32: Android 11 and older).
+const int _maxStatementParams = 999;
+
 /// The name of the type metadata column (`FluentDbColumn.systemMetadata()`), without building the column each time.
 const String _metadataColumn = '_fs_metadata';
 
@@ -49,7 +52,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
             helper: helper,
             policy: policy,
             tag: tag,
-            maxDepth: relations == FluentLoad.none ? 0 : maxDepth.clamp(1, _FluentRelationReader.maxDepthLimit),
+            maxDepth: relations == FluentLoad.none ? 0 : math.max(1, maxDepth),
             ignoreLazy: relations == FluentLoad.all,
             committedOnly: committedOnly,
           ),
@@ -91,15 +94,52 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     return ('UPDATE ${tableName.quotedIdentifier} SET ${parts.join(', ')}$condition', [...set.values, ...?_sqlArgs(where.whereArgs)]);
   }
 
+  /// Whether a local write of this table is captured for the sync outbox now (event routes).
+  bool get _capturesWrites => _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0;
+
   /// Updates [set] (and the [computed] SQL assignments) on the rows matching [where], keeping the sync versions (see
   /// [_versionSet]).
-  Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const []}) {
-    if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed));
+  Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const []}) async {
+    if (!synced && _capturesWrites) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed));
     if (FluentProviderInternals.pagedReadsOn) _learnRowSizes([set], whole: false);
     final List<String> extra = [...computed, ..._versionSet(synced: synced)];
-    if (extra.isEmpty) return ex.update(tableName.quotedIdentifier, set.quotedKeys, where: _clause(where), whereArgs: _args(where));
+    Future<int> update(FluentFilter rows) {
+      if (extra.isEmpty) return ex.update(tableName.quotedIdentifier, set.quotedKeys, where: _clause(rows), whereArgs: _args(rows));
+      final (String sql, List<Object?> args) = _updateSql(set, rows, extra);
+      return ex.rawUpdate(sql, args);
+    }
+
+    // Many columns plus a long list in the filter pass the argument limit of old SQLite together: the keys are read
+    // first and the rows updated in chunks (the same rows: this runs in the write's transaction).
+    if (_setsInOneStatement(set, where, computed, synced: synced)) return update(where);
+    final List<Object> keys = await _keysWhere(ex, where);
+    final int step = keysPerChunk(math.min(_maxParamsPerChunk, _maxStatementParams - _assigned(set, extra)));
+    int total = 0;
+    for (int i = 0; i < keys.length; i += step) {
+      total += await update(_keysFilterOf(keys.sublist(i, math.min(i + step, keys.length)), stored: true));
+    }
+    return total;
+  }
+
+  /// Arguments the assignments of an update bind.
+  static int _assigned(Map<String, Object?> set, List<String> extra) => set.length + extra.fold(0, (n, part) => n + '?'.allMatches(part).length);
+
+  /// Whether [_setRows] writes with one `UPDATE` (its arguments fit the limit of old SQLite, or no chunking helps).
+  bool _setsInOneStatement(Map<String, Object?> set, FluentFilter where, List<String> computed, {bool synced = false}) {
+    final int assigned = _assigned(set, [...computed, ..._versionSet(synced: synced)]);
+    return assigned + where.whereArgs.length <= _maxStatementParams || assigned >= _maxStatementParams;
+  }
+
+  /// The one `UPDATE` of [_setRows] added to [batch]; its result is the number of rows changed.
+  void _addSet(Batch batch, Map<String, Object?> set, FluentFilter where, List<String> computed) {
+    if (FluentProviderInternals.pagedReadsOn) _learnRowSizes([set], whole: false);
+    final List<String> extra = [...computed, ..._versionSet(synced: false)];
+    if (extra.isEmpty) {
+      batch.update(tableName.quotedIdentifier, set.quotedKeys, where: _clause(where), whereArgs: _args(where));
+      return;
+    }
     final (String sql, List<Object?> args) = _updateSql(set, where, extra);
-    return ex.rawUpdate(sql, args);
+    batch.rawUpdate(sql, args);
   }
 
   /// The current time as stored in timestamp columns (epoch milliseconds).
@@ -147,6 +187,25 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       ),
       tag: '$tableName:orderBy',
     );
+  }
+
+  static final RegExp _nullsOrder = RegExp(r'\s+NULLS\s+(FIRST|LAST)\s*$', caseSensitive: false);
+
+  /// [orderBy] as the SQLite of this device takes it: before 3.30 (Android 11 and older) there is no
+  /// `NULLS FIRST` / `LAST`. SQLite sorts `NULL` first, so the default place only loses the words and the other one
+  /// orders by `x IS [NOT] NULL` first.
+  static String? _portableOrder(String? orderBy) {
+    if (orderBy == null || !orderBy.toUpperCase().contains('NULLS') || fluentSqliteAtLeast(30)) return orderBy;
+    return _splitOrderTerms(orderBy).map((term) {
+      final RegExpMatch? nulls = _nullsOrder.firstMatch(term);
+      if (nulls == null) return term.trim();
+      final String plain = term.substring(0, nulls.start).trim();
+      final bool descending = RegExp(r'\s+DESC$', caseSensitive: false).hasMatch(plain);
+      final bool first = nulls.group(1)!.toUpperCase() == 'FIRST';
+      if (first != descending) return plain;
+      final String value = plain.replaceFirst(RegExp(r'(\s+COLLATE\s+\w+)?(\s+(ASC|DESC))?$', caseSensitive: false), '');
+      return '$value IS ${first ? 'NOT ' : ''}NULL, $plain';
+    }).join(', ');
   }
 
   /// A hint line when a term of [orderBy] looks like a column name with a space or dash that is not quoted.
@@ -383,29 +442,47 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       // an updated column (a text pre-filter on the JSON keys, checked exactly below).
       final Set<String> updated = {...set.keys, ...fields.keys};
       FluentFilter tagged = where.and(FluentFilter.isNotNull(meta.quotedIdentifier));
-      if (tags.isEmpty) {
+      // Only a pre-filter, left out where its parameters would pass the limit of old SQLite next to a long list.
+      if (tags.isEmpty && where.whereArgs.length + updated.length <= _maxStatementParams) {
         tagged = tagged.and(updated.map((k) => FluentFilter('${meta.quotedIdentifier} LIKE ?', ['%${jsonEncode(k)}:%'])).reduce((a, b) => a.or(b)));
       }
-      final List<Map<String, Object?>> rows = await ex.query(tableName.quotedIdentifier, columns: [...keyColumnNames, meta].quotedAll, where: tagged.whereClause, whereArgs: _sqlArgs(tagged.whereArgs));
-      final Batch batch = ex.batch();
-      bool changed = false;
-      for (final Map<String, Object?> r in rows) {
-        final Map<String, Object?> current = _decodeMeta(r[meta]);
-        final Map<String, Object?> merged = {...current}
-          ..removeWhere((k, _) => updated.contains(k))
-          ..addAll(tags);
-        if (mapEquals(merged, current)) continue;
-        final FluentFilter byKey = _keyFilterOf(idFromRow(r), stored: true);
-        batch.update(tableName.quotedIdentifier, {meta: merged.isEmpty ? null : jsonEncode(merged)}.quotedKeys, where: byKey.whereClause, whereArgs: _sqlArgs(byKey.whereArgs));
-        changed = true;
+      final List<String> columns = [...keyColumnNames, meta].quotedAll;
+      // A plain update (no new tags, no event capture, one statement) goes to SQLite together with this read: one
+      // round trip instead of two. The read is first in the batch, so it sees the rows before the update.
+      if (tags.isEmpty && !_capturesWrites && _setsInOneStatement(set, where, computed)) {
+        final Batch first = ex.batch()..query(tableName.quotedIdentifier, columns: columns, where: tagged.whereClause, whereArgs: _sqlArgs(tagged.whereArgs));
+        _addSet(first, set, where, computed);
+        final List<Object?> results = await first.commit();
+        await _retag(ex, (results.first! as List).cast<Map<String, Object?>>(), updated, tags);
+        return results.last! as int;
       }
-      if (changed) await batch.commit(noResult: true);
+      final List<Map<String, Object?>> rows = await ex.query(tableName.quotedIdentifier, columns: columns, where: tagged.whereClause, whereArgs: _sqlArgs(tagged.whereArgs));
+      await _retag(ex, rows, updated, tags);
       if (tags.isNotEmpty) {
         final FluentFilter untagged = where.and(FluentFilter.isNull(meta.quotedIdentifier));
         await ex.update(tableName.quotedIdentifier, {meta: jsonEncode(tags)}.quotedKeys, where: untagged.whereClause, whereArgs: _sqlArgs(untagged.whereArgs));
       }
     }
     return _setRows(ex, set, where, computed: computed);
+  }
+
+  /// Writes the type tags of [rows] (key and metadata, as read before the update) with the tags of the [updated]
+  /// columns replaced by [tags]; only rows whose stored tags change are written, in one batch.
+  Future<void> _retag(DatabaseExecutor ex, List<Map<String, Object?>> rows, Set<String> updated, Map<String, String> tags) async {
+    const String meta = _metadataColumn;
+    final Batch batch = ex.batch();
+    bool changed = false;
+    for (final Map<String, Object?> r in rows) {
+      final Map<String, Object?> current = _decodeMeta(r[meta]);
+      final Map<String, Object?> merged = {...current}
+        ..removeWhere((k, _) => updated.contains(k))
+        ..addAll(tags);
+      if (mapEquals(merged, current)) continue;
+      final FluentFilter byKey = _keyFilterOf(idFromRow(r), stored: true);
+      batch.update(tableName.quotedIdentifier, {meta: merged.isEmpty ? null : jsonEncode(merged)}.quotedKeys, where: byKey.whereClause, whereArgs: _sqlArgs(byKey.whereArgs));
+      changed = true;
+    }
+    if (changed) await batch.commit(noResult: true);
   }
 
   /// Converts soft-delete stamps stored as ISO text (`iso8601` tables before 2.0.0-dev.2, 1.x, or a cascade from

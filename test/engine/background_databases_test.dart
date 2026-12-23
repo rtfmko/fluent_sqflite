@@ -59,7 +59,8 @@ void main() {
     return (release, done);
   }
 
-  /// Whether [f] completed after the event queue ran.
+  /// Whether [f] completed after the event queue ran. Only for calls expected to be held: a call that should run is
+  /// awaited itself, the database may answer later than the event queue runs (a phone).
   Future<bool> completes(Future<Object?> f) async {
     bool done = false;
     unawaited(f.then((_) => done = true, onError: (Object _) => done = true));
@@ -71,7 +72,7 @@ void main() {
     expect(FluentEngine().isBackground(bgA.dbName), isFalse);
     await hold();
     await hold(keyA);
-    expect(await completes(bgB.count()), isTrue, reason: 'two busy databases never hold a third one');
+    expect(await bgB.count().timeout(const Duration(seconds: 5)), 0, reason: 'two busy databases never hold a third one');
   });
 
   test('a background database waits while the foreground is busy and another background task runs', () async {
@@ -115,7 +116,7 @@ void main() {
     FluentEngine().setBackground(bgA.dbName, background: true);
     FluentEngine().setBackground(bgB.dbName, background: true);
     await hold(keyA);
-    expect(await completes(bgB.count()), isTrue);
+    expect(await bgB.count().timeout(const Duration(seconds: 5)), 0);
   });
 
   test('a held database starts once the foreground ends', () async {

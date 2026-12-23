@@ -27,7 +27,7 @@ part of '../fluent_sqflite_internal.dart';
 /// its database closes fails the same way instead of starting to wait.
 @internal
 final class FluentBusyWait {
-  FluentBusyWait._(this.key, this.limit, this.path, this._isOpen) : _startedAt = FluentClock.millis;
+  FluentBusyWait._(this.key, this.limit, this.path, this._isOpen, this._cancelsWaitsOnly) : _startedAt = FluentClock.millis;
 
   /// The native `PRAGMA busy_timeout` of every connection of the library (see the class comment for why it is short).
   static const Duration nativeTimeout = Duration(milliseconds: 100);
@@ -80,6 +80,10 @@ final class FluentBusyWait {
 
   /// The open of a connection: its statements share the deadline ([retry]).
   final bool _isOpen;
+
+  /// A cancel stops a wait of this operation, never a step that meets a free file (a read-only open: see
+  /// `openConnection`). Such a connection is closed by whoever asked for it once it sees its database closing.
+  final bool _cancelsWaitsOnly;
   Duration _slept = Duration.zero;
   Duration _nextWarning = firstWarning;
   bool _done = false;
@@ -96,8 +100,8 @@ final class FluentBusyWait {
   /// busy before it [started] anything (a transaction calls `started` when its body runs: nothing that started is
   /// ever repeated). [what] names the call in the warning. With [isOpen] (the open of a connection) the statements
   /// of the open run through [retry] within the same deadline.
-  static Future<R> run<R>(String key, Duration? limit, Future<R> Function(void Function() started) attempt, {String? path, String what = 'call', bool isOpen = false}) {
-    final FluentBusyWait op = FluentBusyWait._(key, limit, path == inMemoryDatabasePath ? null : path, isOpen);
+  static Future<R> run<R>(String key, Duration? limit, Future<R> Function(void Function() started) attempt, {String? path, String what = 'call', bool isOpen = false, bool cancelsWaitsOnly = false}) {
+    final FluentBusyWait op = FluentBusyWait._(key, limit, path == inMemoryDatabasePath ? null : path, isOpen, cancelsWaitsOnly);
     (_live[key] ??= {}).add(op);
     return runZoned(() => op._loop(attempt, what), zoneValues: {_zoneKey: op}).whenComplete(op._end);
   }
@@ -129,8 +133,10 @@ final class FluentBusyWait {
   }
 
   /// Wraps [db], a connection of database [key] the library just opened: every call it makes outside a transaction,
-  /// and the start of every transaction and batch, waits through [run] with the total wait [limit].
-  static Database wrap(Database db, String key, Duration? limit) => db.path == inMemoryDatabasePath ? db : _FluentBusyDatabase(db, key, limit);
+  /// and the start of every transaction and batch, waits through [run] with the total wait [limit]. [silentWindow]: its
+  /// reads are checked for rows the platform lost ([FluentSilentWindow]), also in memory, where nothing is ever busy.
+  static Database wrap(Database db, String key, Duration? limit, {bool silentWindow = false}) =>
+      db.path == inMemoryDatabasePath && !silentWindow ? db : _FluentBusyDatabase(db, key, limit, silentWindow: silentWindow);
 
   /// The sqflite connection under [db] (tests that talk to the native connection directly).
   @visibleForTesting
@@ -182,7 +188,7 @@ final class FluentBusyWait {
   Future<R> _loop<R>(Future<R> Function(void Function() started) attempt, String what) async {
     bool began = false;
     for (int i = 0;; i++) {
-      _throwIfCancelled(null);
+      if (!_cancelsWaitsOnly) _throwIfCancelled(null);
       try {
         return await attempt(() => began = true);
       } on DatabaseException catch (e) {
@@ -300,6 +306,9 @@ mixin _FluentBusyExecutor implements DatabaseExecutor {
   /// Runs one call: through the busy wait on the connection, as it is in a transaction.
   Future<T> _call<T>(String what, Future<T> Function() call);
 
+  /// Whether the results of reads are checked for rows the platform lost ([FluentSilentWindow]).
+  bool get silentWindow;
+
   @override
   Future<void> execute(String sql, [List<Object?>? arguments]) => _call('statement', () => _inner.execute(sql, arguments));
 
@@ -311,22 +320,28 @@ mixin _FluentBusyExecutor implements DatabaseExecutor {
       _call('write', () => _inner.insert(table, values, nullColumnHack: nullColumnHack, conflictAlgorithm: conflictAlgorithm));
 
   @override
-  Future<List<Map<String, Object?>>> query(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset}) => _call(
-    'read',
-    () => _inner.query(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset),
-  );
+  Future<List<Map<String, Object?>>> query(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset}) => _call('read', () async {
+    final List<Map<String, Object?>> rows = await _inner.query(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset);
+    return silentWindow ? FluentSilentWindow.check(_inner, rows, FluentSilentWindow.sqlOf(table, distinct: distinct, columns: columns, where: where, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset), whereArgs) : rows;
+  });
 
   @override
-  Future<List<Map<String, Object?>>> rawQuery(String sql, [List<Object?>? arguments]) => _call('read', () => _inner.rawQuery(sql, arguments));
+  Future<List<Map<String, Object?>>> rawQuery(String sql, [List<Object?>? arguments]) => _call('read', () async {
+    final List<Map<String, Object?>> rows = await _inner.rawQuery(sql, arguments);
+    return silentWindow ? FluentSilentWindow.check(_inner, rows, sql, arguments) : rows;
+  });
 
   @override
-  Future<QueryCursor> rawQueryCursor(String sql, List<Object?>? arguments, {int? bufferSize}) => _call('read', () => _inner.rawQueryCursor(sql, arguments, bufferSize: bufferSize));
+  Future<QueryCursor> rawQueryCursor(String sql, List<Object?>? arguments, {int? bufferSize}) => _call('read', () async {
+    final QueryCursor cursor = await _inner.rawQueryCursor(sql, arguments, bufferSize: bufferSize);
+    return silentWindow ? _FluentCheckedCursor(cursor, _inner, sql, arguments) : cursor;
+  });
 
   @override
-  Future<QueryCursor> queryCursor(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset, int? bufferSize}) => _call(
-    'read',
-    () => _inner.queryCursor(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset, bufferSize: bufferSize),
-  );
+  Future<QueryCursor> queryCursor(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset, int? bufferSize}) => _call('read', () async {
+    final QueryCursor cursor = await _inner.queryCursor(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset, bufferSize: bufferSize);
+    return silentWindow ? _FluentCheckedCursor(cursor, _inner, FluentSilentWindow.sqlOf(table, distinct: distinct, columns: columns, where: where, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset), whereArgs) : cursor;
+  });
 
   @override
   Future<int> rawUpdate(String sql, [List<Object?>? arguments]) => _call('write', () => _inner.rawUpdate(sql, arguments));
@@ -347,7 +362,10 @@ mixin _FluentBusyExecutor implements DatabaseExecutor {
 /// started (`BEGIN IMMEDIATE` was refused), never after; a batch's commit is tried again as a whole (sqflite rolls the
 /// batch back when any part of it fails).
 final class _FluentBusyDatabase with _FluentBusyExecutor implements Database {
-  _FluentBusyDatabase(this._db, this._key, this._limit);
+  _FluentBusyDatabase(this._db, this._key, this._limit, {this.silentWindow = false});
+
+  @override
+  final bool silentWindow;
 
   final Database _db;
   final String _key;
@@ -419,32 +437,54 @@ final class _FluentBusyTxn with _FluentBusyExecutor implements Transaction {
   DatabaseExecutor get _inner => _txn;
 
   @override
+  bool get silentWindow => _database.silentWindow;
+
+  @override
   Future<T> _call<T>(String what, Future<T> Function() call) => call();
 
   @override
   Database get database => _database;
 
+  /// sqflite's own mark of a transaction SQLite ended itself, passed on for the rollback guard
+  /// (`FluentTransactionScope.sqliteEnded` reads it dynamically: every wrapper of a transaction must have it).
+  // ignore: avoid_dynamic_calls
+  Object? get closed => (_txn as dynamic).closed;
+
   @override
-  Batch batch() => _txn.batch();
+  Batch batch() => silentWindow ? _FluentBusyBatch(_txn.batch(), this) : _txn.batch();
 }
 
 /// A batch of a [_FluentBusyDatabase]: [commit] runs in a transaction of its own, so it is tried again as a whole
-/// while the file is busy; [apply] runs in the open transaction as it is.
+/// while the file is busy; [apply] runs in the open transaction as it is. Where the platform loses big rows
+/// ([FluentSilentWindow]) a batch of a transaction is wrapped too, and the results of the queries are checked.
 final class _FluentBusyBatch implements Batch {
-  _FluentBusyBatch(this._batch, this._db);
+  _FluentBusyBatch(this._batch, this._ex);
 
   final Batch _batch;
-  final _FluentBusyDatabase _db;
+  final _FluentBusyExecutor _ex;
+
+  /// The queries to check, by their place in the batch.
+  final Map<int, ({String sql, List<Object?>? arguments})> _reads = {};
+
+  Future<List<Object?>> _checked(List<Object?> results) async {
+    for (final MapEntry<int, ({String sql, List<Object?>? arguments})> read in _reads.entries) {
+      // no results asked for (`noResult`), or an error kept by `continueOnError`
+      if (read.key >= results.length) break;
+      final Object? rows = results[read.key];
+      if (rows is List<Map<String, Object?>>) await FluentSilentWindow.check(_ex._inner, rows, read.value.sql, read.value.arguments);
+    }
+    return results;
+  }
 
   @override
   int get length => _batch.length;
 
   @override
   Future<List<Object?>> commit({bool? exclusive, bool? noResult, bool? continueOnError}) =>
-      _db._call('batch', () => _batch.commit(exclusive: exclusive, noResult: noResult, continueOnError: continueOnError));
+      _ex._call('batch', () => _batch.commit(exclusive: exclusive, noResult: noResult, continueOnError: continueOnError)).then(_checked);
 
   @override
-  Future<List<Object?>> apply({bool? noResult, bool? continueOnError}) => _batch.apply(noResult: noResult, continueOnError: continueOnError);
+  Future<List<Object?>> apply({bool? noResult, bool? continueOnError}) => _batch.apply(noResult: noResult, continueOnError: continueOnError).then(_checked);
 
   @override
   void rawInsert(String sql, [List<Object?>? arguments]) => _batch.rawInsert(sql, arguments);
@@ -470,9 +510,14 @@ final class _FluentBusyBatch implements Batch {
   void execute(String sql, [List<Object?>? arguments]) => _batch.execute(sql, arguments);
 
   @override
-  void query(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset}) =>
-      _batch.query(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset);
+  void query(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset}) {
+    if (_ex.silentWindow) _reads[_batch.length] = (sql: FluentSilentWindow.sqlOf(table, distinct: distinct, columns: columns, where: where, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset), arguments: whereArgs);
+    _batch.query(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset);
+  }
 
   @override
-  void rawQuery(String sql, [List<Object?>? arguments]) => _batch.rawQuery(sql, arguments);
+  void rawQuery(String sql, [List<Object?>? arguments]) {
+    if (_ex.silentWindow) _reads[_batch.length] = (sql: sql, arguments: arguments);
+    _batch.rawQuery(sql, arguments);
+  }
 }

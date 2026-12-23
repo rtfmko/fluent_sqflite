@@ -13,6 +13,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/faults.dart';
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/query_counter.dart';
 
 
@@ -100,12 +101,23 @@ class Wire {
   final List<String> order = [];
   final List<String> violations = [];
   Object? failOn;
+
+  /// No call is answered until this many are in flight at once: the test waits for the calls themselves, not for a
+  /// send that is long enough for all of them to start (15 ms is not on a phone). 0: nothing waits.
+  int holdUntil = 0;
+  final Completer<void> _all = Completer<void>();
+
   Future<FluentSendResult> send(String route, Object row, String what) async {
     final String lane = '$route:$row';
     if ((perRow[lane] ?? 0) > 0) violations.add('$lane twice in flight');
     perRow[lane] = (perRow[lane] ?? 0) + 1;
     inFlight++;
     maxInFlight = inFlight > maxInFlight ? inFlight : maxInFlight;
+    if (holdUntil > 0) {
+      if (inFlight >= holdUntil && !_all.isCompleted) _all.complete();
+      // Fewer calls at once than expected: they go on after the limit and the test fails on maxInFlight.
+      await _all.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+    }
     await Future<void>.delayed(const Duration(milliseconds: 15));
     inFlight--;
     perRow[lane] = perRow[lane]! - 1;
@@ -637,7 +649,7 @@ void main() {
     const FluentWindow hold = FluentWindow(quiet: Duration(hours: 1), maxWait: Duration(hours: 1), maxItems: 100000);
 
     test('12 entries of two tables go at once (concurrency), each stored as it arrives', () async {
-      final Wire w = Wire();
+      final Wire w = Wire()..holdUntil = 12;
       sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], maxConcurrency: 12, routes: [
         FluentRoute.event<Order>('orders', when: (o, n) => n != null, send: FluentSend.one((e) => w.send('orders', e.rowKey, e.model!.status)), window: hold, concurrency: 10),
         FluentRoute.event<Todo>('todos', when: (o, n) => n != null, send: FluentSend.one((e) => w.send('todos', e.rowKey, e.model!.title)), window: hold, concurrency: 2),
@@ -666,7 +678,7 @@ void main() {
     });
 
     test('maxConcurrency caps the calls of all routes together', () async {
-      final Wire w = Wire();
+      final Wire w = Wire()..holdUntil = 3;
       sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], maxConcurrency: 3, routes: [
         FluentRoute.event<Order>('orders', when: (o, n) => n != null, send: FluentSend.one((e) => w.send('orders', e.rowKey, e.model!.status)), window: hold, concurrency: 10),
         FluentRoute.event<Todo>('todos', when: (o, n) => n != null, send: FluentSend.one((e) => w.send('todos', e.rowKey, e.model!.title)), window: hold, concurrency: 10),
@@ -1138,6 +1150,7 @@ void main() {
     });
 
     test('the waiting rows of a mirrored table are found through their own index, not by passing every row', () async {
+      if (!await sqliteAtLeast(18)) return markTestSkipped('the planner of SQLite before 3.18 (Android 7) does not use this partial index');
       await todos.saveAll([for (int i = 1; i <= 300; i++) Todo(id: i, title: 't')]);
       Future<String> plan(String sql) async => (await todos.db.rawQuery('EXPLAIN QUERY PLAN $sql')).map((r) => r['detail']).join(' | ');
       for (final String sql in const [

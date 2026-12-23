@@ -2,8 +2,8 @@
 // `rollbackActiveTransactionOnOpen: false` (sqflite's debug default rolled back another isolate's transaction), except
 // the app's own single-instance main connection outside a worker, which keeps sqflite's default (it recovers a hot
 // restart in the middle of a transaction); a
-// background worker opens its own connection (`singleInstance: false`), so its close never closes the app's; Android
-// opens WAL groups with `androidWalEnabled` (no switch to truncate before onConfigure); the file's version is stamped
+// background worker opens its own connection (`singleInstance: false`), so its close never closes the app's; Android's
+// own connection pool stays off and a WAL file stays in WAL; the file's version is stamped
 // only when it is 0; planMigrations waits for a busy file like the other connections; a worker that cannot open the
 // file at all (iOS before the first unlock) asks to be tried again.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
@@ -19,6 +19,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' show join;
+import 'package:sqflite/sqflite.dart' show DefaultOpenDatabaseOptionsSqflitePlugin;
 import 'package:sqflite_common/src/database.dart' show SqfliteDatabase, SqfliteDatabaseOpenHelper;
 import 'package:sqflite_common/src/exception.dart' show SqfliteDatabaseException;
 import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
@@ -40,13 +41,25 @@ class _RecordingFactory implements SqfliteDatabaseFactory {
   final SqfliteDatabaseFactory inner;
   final List<_Open> opens = [];
 
+  /// The read-only connections opened so far.
+  final List<Database> readers = [];
+
+  /// Of every writable open: whether a read-only connection of the same file was open when it ended.
+  final List<bool> held = [];
+
+  /// Fails every writable open.
+  bool failWritable = false;
+
   /// The opens of the file named [file] (`<name>.db`).
   List<_Open> of(String file) => [for (final _Open o in opens) if (o.path.endsWith('${Platform.pathSeparator}$file') || o.path == file) o];
 
   @override
-  Future<Database> openDatabase(String path, {OpenDatabaseOptions? options}) {
+  Future<Database> openDatabase(String path, {OpenDatabaseOptions? options}) async {
     opens.add((path: path, options: options! as SqfliteOpenDatabaseOptions));
-    return inner.openDatabase(path, options: options);
+    if (failWritable && !options.readOnly) throw StateError('no open');
+    final Database db = await inner.openDatabase(path, options: options);
+    options.readOnly ? readers.add(db) : held.add(readers.any((r) => r.isOpen && r.path == path));
+    return db;
   }
 
   @override
@@ -118,6 +131,7 @@ void main() {
     previous = databaseFactory;
     rec = _RecordingFactory(previous);
     databaseFactoryOrNull = rec;
+    FluentLifecycleHooks.platformDeletesDamaged = false; // on a phone the check of the file is one more (read-only) open
     issues.clear();
     listening = FluentDb.onIssue().listen(issues.add);
   });
@@ -125,7 +139,7 @@ void main() {
   tearDown(() async {
     await listening?.cancel();
     FluentLifecycleHooks.workerMode = false;
-    FluentLifecycleHooks.androidWalOption = null;
+    FluentLifecycleHooks.platformDeletesDamaged = null;
     debugDefaultTargetPlatformOverride = null;
     await FluentDb.close();
     await FluentAccountRegistry.instance.closeFile();
@@ -154,6 +168,7 @@ void main() {
     test('the app: main connection single instance with sqflite\'s default rollback (hot restart), the read pool own connections without it', () async {
       final String db = name('app');
       await FluentDb.init([grp(db, config: const FluentDbConfig(readConnections: 2))]);
+      await FluentDbInternals.readersSettled();
       final List<_Open> opens = rec.of('$db.db');
       expect(opens, hasLength(3), reason: 'main + 2 readers');
       expect(opens.first.options.rollbackActiveTransactionOnOpen, isTrue, reason: 'sqflite\'s default in debug builds (tests): recovers a hot restart mid-transaction');
@@ -240,70 +255,84 @@ void main() {
     });
   });
 
-  group('Android: androidWalEnabled', () {
+  // Android's own connection pool (`androidWalEnabled: true`) runs statements outside a transaction on any of its
+  // connections, so the library keeps it off, whatever the app's manifest or factory says (dev.8.2 audit H2).
+  group('Android: the platform connection pool stays off', () {
     Map<String, Object?>? extra(_Open o) => o.options.extraOpenArguments;
+    const FluentDbConfig rollback = FluentDbConfig(journalMode: FluentJournalMode.delete);
 
-    test('a WAL group opens with androidWalEnabled: true, a non-WAL one with false, read connections without it', () async {
-      FluentLifecycleHooks.androidWalOption = true;
+    test('every writable open says androidWalEnabled: false, read connections nothing', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final String wal = name('wal');
       final String del = name('delete');
       final GadgetProvider walGadgets = GadgetProvider();
-      await FluentDb.init([
-        grp(wal, config: const FluentDbConfig(readConnections: 1), provider: walGadgets),
-        grp(del, config: const FluentDbConfig(journalMode: FluentJournalMode.delete)),
-      ]);
+      await FluentDb.init([grp(wal, config: const FluentDbConfig(readConnections: 1), provider: walGadgets), grp(del, config: rollback)]);
       final List<_Open> walOpens = rec.of('$wal.db');
-      expect(extra(walOpens.first), {'androidWalEnabled': true}, reason: 'before: a plain open, which Android switches to truncate');
-      expect(walOpens.first.options.rollbackActiveTransactionOnOpen, isTrue, reason: 'the plugin options keep every option of the open (the app\'s main connection: sqflite\'s default)');
+      expect(extra(walOpens.first), {'androidWalEnabled': false});
+      expect(walOpens.first.options.rollbackActiveTransactionOnOpen, isTrue, reason: 'every option of the open is kept (the app\'s main connection: sqflite\'s default)');
       expect(walOpens.first.options.singleInstance, isTrue);
       expect(walOpens.skip(1).map(extra), everyElement(isNull), reason: 'read-only connections: Android ignores it');
       expect(extra(rec.of('$del.db').single), {'androidWalEnabled': false});
-      // The settings of the group still win: onConfigure ran after the open.
       final Map<String, Object?> pragmas = (await walGadgets.rawQuery('PRAGMA journal_mode')).first;
-      expect('${pragmas.values.first}'.toLowerCase(), 'wal');
+      expect('${pragmas.values.first}'.toLowerCase(), 'wal', reason: 'set by the library itself');
     });
 
-    test('off the plugin (FFI, desktop) and on iOS nothing is added', () async {
-      final String db = name('desktop');
-      await FluentDb.init([grp(db)]);
-      expect(extra(rec.of('$db.db').first), isNull);
-      await FluentDb.close();
-      FluentDbInternals.reset();
-      rec.opens.clear();
-      // The option asked for, but the platform is iOS: sqflite sends nothing there.
-      FluentLifecycleHooks.androidWalOption = true;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      await FluentDb.init([grp(db)]);
-      expect(extra(rec.of('$db.db').first), isNull);
-    });
-
-    test('own connections and planMigrations follow the journal mode of the file itself', () async {
-      final String wal = name('own_wal');
-      final String del = name('own_delete');
-      await FluentDb.init([grp(wal), grp(del, config: const FluentDbConfig(journalMode: FluentJournalMode.delete))]);
-      await FluentDb.close();
-      FluentDbInternals.reset();
-      expect(await FluentLifecycleHooks.isWalFile(await pathOf(wal)), isTrue);
-      expect(await FluentLifecycleHooks.isWalFile(await pathOf(del)), isFalse);
-      FluentLifecycleHooks.androidWalOption = true;
+    test('it wins over a factory of the app that turns the pool on', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      databaseFactoryOrNull = rec.withDefaultOpenOptions(const DefaultOpenDatabaseOptionsSqflitePlugin(androidWalEnabled: true));
+      final String db = name('app_pool');
+      await FluentDb.init([grp(db)]);
+      expect(extra(rec.of('$db.db').first), {'androidWalEnabled': false});
+      await FluentDb.close();
+      FluentDbInternals.reset();
       rec.opens.clear();
-      await FluentDb.planMigrations([grp(wal), grp(del, config: const FluentDbConfig(journalMode: FluentJournalMode.delete))]);
-      expect(extra(rec.of('$wal.db').single), {'androidWalEnabled': true}, reason: 'a plan keeps a WAL file in WAL');
-      expect(extra(rec.of('$del.db').single), isNull, reason: 'a non-WAL file is left to the platform, as before');
+      await FluentDb.planMigrations([grp(db)]);
+      expect(extra(rec.of('$db.db').single), {'androidWalEnabled': false});
     });
 
-    test('isWalFile: missing, empty, short and non-database files are not WAL', () async {
-      final String dir = await getDatabasesPath();
-      expect(await FluentLifecycleHooks.isWalFile(join(dir, 'nope_${counter++}.db')), isFalse);
-      final File empty = File(join(dir, 'empty_${counter++}.db'))..writeAsBytesSync(const []);
-      final File short = File(join(dir, 'short_${counter++}.db'))..writeAsBytesSync(List<int>.filled(19, 2));
-      final File text = File(join(dir, 'text_${counter++}.db'))..writeAsStringSync('not a database at all, long enough');
-      for (final File f in [empty, short, text]) {
-        expect(await FluentLifecycleHooks.isWalFile(f.path), isFalse, reason: f.path);
-        f.deleteSync();
+    test('on iOS nothing is added', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final String db = name('ios');
+      await FluentDb.init([grp(db)]);
+      expect(extra(rec.of('$db.db').first), isNull);
+    });
+
+    test('a WAL file has a second connection while it opens (Android cannot switch it to truncate then); others do not', () async {
+      FluentLifecycleHooks.platformDeletesDamaged = true;
+      final String wal = name('held_wal');
+      const FluentDbConfig alone = FluentDbConfig(readConnections: 0);
+      Future<List<bool>> held(Future<void> Function() action) async {
+        await FluentDb.close();
+        FluentDbInternals.reset();
+        rec.held.clear();
+        rec.readers.clear();
+        await action();
+        expect(rec.readers.map((r) => r.isOpen), everyElement(isFalse), reason: 'the check connection is closed again');
+        return rec.held;
       }
+
+      expect(await held(() => FluentDb.init([grp(wal, config: alone)])), [false], reason: 'a new file');
+      expect(await held(() => FluentDb.init([grp(wal, config: alone)])), [true]);
+      expect(await held(() => FluentDb.planMigrations([grp(wal, config: rollback)])), [true], reason: 'a plan keeps the mode of the file');
+      // A group that wants another mode than its file has: the switch must be possible.
+      final GadgetProvider p = GadgetProvider();
+      expect(await held(() => FluentDb.init([grp(wal, config: rollback, provider: p)])), [false]);
+      expect('${(await p.rawQuery('PRAGMA journal_mode')).first.values.first}'.toLowerCase(), 'delete');
+      expect(await held(() => FluentDb.init([grp(wal, config: rollback)])), [false], reason: 'nothing to keep');
+    });
+
+    test('an open that fails closes the check connection', () async {
+      FluentLifecycleHooks.platformDeletesDamaged = true;
+      final String db = name('held_fail');
+      await FluentDb.init([grp(db)]);
+      await FluentDb.close();
+      FluentDbInternals.reset();
+      rec.readers.clear();
+      rec.failWritable = true;
+      await expectLater(FluentDb.init([grp(db)]), throwsA(isA<FluentException>()));
+      rec.failWritable = false;
+      expect(rec.readers, isNotEmpty);
+      expect(rec.readers.map((r) => r.isOpen), everyElement(isFalse));
     });
   });
 

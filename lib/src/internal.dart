@@ -13,6 +13,7 @@ export 'exceptions/exceptions.dart';
 export 'interfaces/interfaces.dart';
 export 'models/models.dart';
 export 'relations/relations.dart';
+export 'single/single.dart';
 export 'soft_delete/soft_delete.dart';
 export 'sync/sync.dart';
 export 'timestamps/timestamps.dart';

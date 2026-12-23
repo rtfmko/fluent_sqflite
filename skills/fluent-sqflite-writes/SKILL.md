@@ -71,6 +71,14 @@ A saved model with `id: null` gets its generated id: `model.primaryKeyValue`. `r
 Saving a model saves its relations too (see the relations skill). A list replaces the stored children;
 `save(article, relationSync: FluentRelationSyncMode.preserveLocal)` keeps children missing from the list.
 
+## One object per table
+
+`class ProfileProvider extends FluentProvider<Profile> with FluentSingle<Profile>`: `save` replaces the stored object
+(also under another key, updating the row in place), `saveAll` of several keeps the last, `findFirst()` reads it. A
+database index refuses a second row. Replacing the key fails with `foreignKeyViolation` while rows reference it;
+turning the mixin on for a table with several rows fails with `migrationRefused` (delete the extra rows in a step).
+Use it instead of a fixed id or `clearTable` + `save`.
+
 ## Update and delete
 
 ```dart

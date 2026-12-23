@@ -2,11 +2,15 @@
 @Timeout(Duration(seconds: 20))
 library;
 
+import 'dart:io';
+
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+
 import 'package:sqflite/sqflite.dart';
 
+import '../helpers/platform.dart';
 import '../helpers/schema_models.dart';
 
 void main() {
@@ -176,5 +180,5 @@ void main() {
     again.execute('SELECT 1');
     again.execute('DELETE FROM notes');
     expect((sql.reads, sql.writes), (1, 1), reason: 'a batch execute is classified the same way');
-  });
+  }, skip: onPlatform && Platform.isAndroid ? 'Android refuses a SELECT through execute' : null);
 }

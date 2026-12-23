@@ -16,21 +16,22 @@ final class FluentAccountsConfig {
     this.closeIdleAfter = const Duration(minutes: 5),
   });
 
-  /// The highest [maxOpen] (more open databases cost memory and file handles, see the accounts guide).
+  /// A [maxOpen] above this is used, with a `costlySetting` warning (more open databases cost memory and file handles,
+  /// see the accounts guide).
   static const int maxOpenLimit = 16;
 
-  /// The longest [closeIdleAfter].
+  /// A [closeIdleAfter] longer than this is used, with a `costlySetting` warning.
   static const Duration closeIdleLimit = Duration(minutes: 10);
 
-  /// How many accounts may be open at once, the active one included (clamped to 1..[maxOpenLimit], with a
-  /// `configFallback` warning). Opening one more closes the account used longest ago that is idle; when every open
-  /// account is busy, it opens anyway (an `accountsOverLimit` warning) and the next one to become idle closes.
+  /// How many accounts may be open at once, the active one included (at least 1). Opening one more closes the account
+  /// used longest ago that is idle; when every open account is busy, it opens anyway (an `accountsOverLimit` warning)
+  /// and the next one to become idle closes. Above [maxOpenLimit] the connection budget of 32 grows with it.
   final int maxOpen;
 
   /// How long an open account that is not active stays open while idle: nothing queued or running, no unsent changes,
-  /// no watch on it. `null` or zero closes it as soon as it is idle; at most [closeIdleLimit] (a longer one is clamped,
-  /// with a `configFallback` warning). The active account and the shared databases never close on their own; a closed
-  /// account opens again on its next call (fast: its schema check is skipped when nothing changed).
+  /// no watch on it. `null` or zero closes it as soon as it is idle. The active account and the shared databases never
+  /// close on their own; a closed account opens again on its next call (fast: its schema check is skipped when nothing
+  /// changed).
   final Duration? closeIdleAfter;
 
   /// Which account is active after `init`: the one active when the app last ran (default), none, or a fixed id.

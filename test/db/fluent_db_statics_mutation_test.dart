@@ -167,14 +167,13 @@ void main() {
       expect(FluentEngine().config.optimizeInterval, const FluentConfig().optimizeInterval);
     });
 
-    test('a number of read connections outside 0 to 4 is clamped and says so', () async {
-      FluentDb.configure(const FluentConfig(readConnections: 9));
+    test('a negative number of read connections is replaced and says so; a large one is kept', () async {
+      FluentDb.configure(const FluentConfig(readConnections: -3));
       final FluentIssue issue = (await fallbacks()).single;
-      expect('${issue.title} ${issue.details}', contains('readConnections is 9'));
-      expect('${issue.title} ${issue.details}', contains('0 to 4'));
-      expect(FluentEngine().config.readConnections, 4);
-      FluentDb.configure(const FluentConfig(readConnections: 2));
-      expect(FluentEngine().config.readConnections, 2);
+      expect('${issue.title} ${issue.details}', contains('readConnections is -3'));
+      expect(FluentEngine().config.readConnections, 0);
+      FluentDb.configure(const FluentConfig(readConnections: 9));
+      expect(FluentEngine().config.readConnections, 9);
       expect((await fallbacks()).length, 1, reason: 'a valid value reports nothing');
     });
   });

@@ -30,8 +30,10 @@ and no transaction: every table keeps a fingerprint of its model, steps, relatio
   time), a column back in the model whose earlier values are archived (`columnRestorable`: the library never
   restores them by itself, the name may mean something else now).
 * A failing change rolls back the whole start; the error (`FluentSchemaException`, code `migrationFailed`) says which
-  step failed and how to fix it. `FluentGroup(resetOnSchemaError: true)` recreates the file instead — for
-  throw-away caches only.
+  step failed and how to fix it. `FluentGroup(resetOnSchemaError: true)` recreates the file instead (also a
+  damaged one), for throw-away caches only. A full disk, an I/O error, a busy or read-only file never delete it, and
+  neither does an error your `onMigrate` throws (a failed download, a bug in it): `init` throws. A SQL error or a
+  constraint violation inside the step still counts as a schema that does not fit.
 
 Rules written in `customSql` of an added column (`NOT NULL`, `UNIQUE`, `PRIMARY KEY`, `DEFAULT`) are handled like the
 flags. A model index never replaces an index of the app with the same name: it is skipped with an `indexSkipped`
@@ -75,7 +77,7 @@ Do not edit a step after it ran (the library warns): add a new one.
   not be synchronized yet, so prefer SQL on `txn` there.
 
 Step labels (`id`, else `v<version>`) must be unique per table: a duplicate fails the start (`schemaConflict`) before
-anything runs. Columns in a step's `dropColumns` can still be read by the same step's `rawSql` / `onMigrate`; they are
+anything runs. One string of `rawSql` holds one statement. Columns in a step's `dropColumns` can still be read by the same step's `rawSql` / `onMigrate`; they are
 dropped right after it, in the same transaction.
 
 ## Before applying: the plan

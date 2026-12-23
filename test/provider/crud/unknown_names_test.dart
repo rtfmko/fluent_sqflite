@@ -7,6 +7,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/query_counter.dart';
 import '../../helpers/schema_models.dart';
 
@@ -121,7 +122,7 @@ void main() {
 
   test('a column the schema drops is refused again after the provider learns the new schema', () async {
     expect(await items.count(where: FluentFilter.isNull('qty')), 0);
-    await items.db.execute('ALTER TABLE "un_items" DROP COLUMN "qty"');
+    await dropColumn(items.db, 'un_items', 'qty');
     items.refreshSchema();
     await expectLater(
       items.count(where: FluentFilter.isNull('qty')),

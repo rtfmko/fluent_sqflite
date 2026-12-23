@@ -7,6 +7,14 @@ paths:
 
 # Schema sync
 
+- Files: every path of a group's file comes from `FluentLifecycleHooks.databasePath` (a relative `directory` lies under the
+  databases folder; `dart:io` would take it from the process folder). Every open goes through
+  `FluentLifecycleHooks.openConnection`: on Android it checks the file read-only first (`fullFileCheck`), since a
+  writable connection deletes a damaged file, and keeps that connection open meanwhile, so Android cannot switch a WAL file
+  to `truncate`. Android's own connection pool (`androidWalEnabled`) stays off: connection state (`foreign_keys`, TEMP
+  tables) set outside a transaction would be missing on its other connections. `_recreateFixes` lists the causes `resetOnSchemaError` may delete a file for; an unknown cause
+  keeps it.
+
 - Schema: `parts/schema/fluent_schema_sync.dart` (`syncTable`; apply / rebuild / model in `fluent_schema_{apply,rebuild,model}.dart`) compares the model with the snapshot in
   `__fluent_schema` and applies only the difference; history goes to `__fluent_schema_history`. FluentDb runs it
   per group in one transaction with foreign keys off (`_runSchemaTransaction`). Never drop user data implicitly:

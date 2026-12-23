@@ -3,6 +3,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/query_counter.dart';
 import '../../helpers/relation_models.dart';
 
@@ -48,6 +49,9 @@ void main() {
 
   test('loading relations of 5 or 40 articles takes the same number of queries', () async {
     await seed(5);
+    // SQLite before 3.25 (Android 10 and older) has no window functions: the first read finds that out with a statement
+    // of its own, so it is made before the reads are compared.
+    if (!await sqliteAtLeast(25)) await readsOf(() => articles.findAll(relations: FluentLoad.all));
     final int few = await readsOf(() => articles.findAll(relations: FluentLoad.all));
     await seed(35, from: 5);
     final int many = await readsOf(() => articles.findAll(relations: FluentLoad.all));

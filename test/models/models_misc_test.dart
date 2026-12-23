@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 
 import '../helpers/schema_models.dart';
 
@@ -90,7 +92,9 @@ void main() {
     test('resolvePath: in memory, custom directory, default databases path', () async {
       expect(await FluentGroup(dbKey: FluentDbKey('db'), providerList: [notes], inMemory: true).resolvePath(), ':memory:');
       final custom = await FluentGroup(dbKey: FluentDbKey('db'), providerList: [notes], directory: 'some/dir').resolvePath();
-      expect(custom.replaceAll(r'\', '/'), 'some/dir/db.db');
+      expect(custom.replaceAll(r'\', '/'), '${(await getDatabasesPath()).replaceAll(r'\', '/')}/some/dir/db.db', reason: 'a relative folder lies under the databases folder, where sqflite opens it');
+      final String absolute = '${Directory.systemTemp.absolute.path}/some/dir';
+      expect((await FluentGroup(dbKey: FluentDbKey('db'), providerList: [notes], directory: absolute).resolvePath()).replaceAll(r'\', '/'), '${absolute.replaceAll(r'\', '/')}/db.db');
       final byDefault = await FluentGroup(dbKey: FluentDbKey('mine'), providerList: [notes]).resolvePath();
       expect(byDefault.replaceAll(r'\', '/'), endsWith('/mine.db'));
     });

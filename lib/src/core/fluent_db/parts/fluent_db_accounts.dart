@@ -170,13 +170,10 @@ extension _FluentDbAccounts on FluentDb {
   }
 
   /// The database files of [accountId] (one per account group kept in a file).
-  Future<List<String>> _accountFiles(String accountId) async {
-    final String base = await getDatabasesPath();
-    return [
-      for (final FluentAccountGroup g in _accountGroups.values)
-        if (!g.inMemory) join(g.directory ?? base, '${g.dbNameOf(accountId)}.db'),
-    ];
-  }
+  Future<List<String>> _accountFiles(String accountId) async => [
+    for (final FluentAccountGroup g in _accountGroups.values)
+      if (!g.inMemory) await FluentLifecycleHooks.databasePath(g.directory, g.dbNameOf(accountId)),
+  ];
 
   /// [FluentDb.switchTo].
   Future<void> _switchTo(String accountId) => _accountOp(() async {
@@ -291,34 +288,67 @@ extension _FluentDbAccounts on FluentDb {
   /// The side files SQLite keeps next to a database file.
   static const List<String> _sideFiles = ['-wal', '-shm', '-journal'];
 
-  /// Renames the database file [from] to [to] with its side files: the side files first, the main file last, so a main
-  /// file at [to] means the database has moved (what [_finishSplits] relies on). A missing file is skipped.
+  /// Renames the closed database file [from] to [to] with its side files. The main file goes first, so a crash in the
+  /// middle leaves nothing at [from] that could be opened without its `-wal` (a background worker opens every account
+  /// file it finds); [_finishRename] moves the rest at the next start. A missing file is skipped.
   ///
-  /// The database is closed when this runs (closing the last connection merges the `-wal` into the main file), so a
-  /// `-wal` is only left after a crash, and then it must stay with its main file. Two rules keep it so: a side file
-  /// already at [to] that has no counterpart at [from] is deleted (a stale `-wal` next to the moved main file would be
-  /// replayed into it), and when a rename fails the side files already moved go back, so no `-wal` is left detached.
+  /// No file may be at the names of [to] ([_splitRetired] picks a key whose names are free): a `-wal` found there
+  /// later is known to be part of this database, never a stale one. When a rename fails, the files already moved go
+  /// back, side files first.
   static void _renameDb(String from, String to) {
     final List<String> moved = [];
     try {
-      for (final String side in [..._sideFiles, '']) {
-        final File f = File('$from$side');
-        if (f.existsSync()) {
-          f.renameSync('$to$side');
-          moved.add(side);
-        } else if (side.isNotEmpty && File('$to$side').existsSync() && File(from).existsSync()) {
-          File('$to$side').deleteSync();
-        }
+      for (final String part in ['', ..._sideFiles]) {
+        final File f = File('$from$part');
+        if (!f.existsSync()) continue;
+        f.renameSync('$to$part');
+        moved.add(part);
       }
     } catch (_) {
-      for (final String side in moved.reversed) {
+      for (final String part in moved.reversed) {
         try {
-          File('$to$side').renameSync('$from$side');
+          File('$to$part').renameSync('$from$part');
         } on FileSystemException {
-          // Left where it is: the next start finishes the move (a main file at [to] means it is done).
+          // Left where it is: the caller's own way back, or the next start ([_finishRename]), moves it.
         }
       }
       rethrow;
+    }
+  }
+
+  /// Brings the files of a rename a crash interrupted ([_renameDb] from [from] to [to]) together again, before
+  /// anything opens them: SQLite would open the main file without its `-wal` and the commits in it would be lost.
+  ///
+  /// * The main file is at [to] only: its remaining side files follow it.
+  /// * The main file is still at [from] only (versions before 2.0.0-dev.8.2 moved the side files first): the side
+  ///   files at [to] go back to it, and the rename starts again.
+  /// * A main file at both names: the one at [from] is a new account's, with its own side files; nothing moves.
+  ///
+  /// A side file with content at both names (something opened the main file on its own meanwhile): the one next to the
+  /// main file is the one in use and stays, the other cannot be applied any more and is removed, reported as an error.
+  static void _finishRename(String from, String to) {
+    final bool atFrom = File(from).existsSync();
+    if (atFrom == File(to).existsSync()) return;
+    final String home = atFrom ? from : to;
+    final String away = atFrom ? to : from;
+    for (final String side in _sideFiles) {
+      final File left = File('$away$side');
+      if (!left.existsSync()) continue;
+      final File used = File('$home$side');
+      if (used.existsSync() && used.lengthSync() > 0) {
+        if (side != '-shm' && left.lengthSync() > 0) {
+          FluentLog.report(
+            FluentEngineException(
+              'An account file was opened between a crash and this start, so the changes in its set-aside "$side" file could not be kept.',
+              hint: 'The database itself is intact; only the last changes before the crash may be missing.',
+            ),
+            tag: _tag,
+          );
+        }
+        left.deleteSync();
+      } else {
+        left.renameSync('$home$side');
+      }
     }
   }
 

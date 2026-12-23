@@ -1,3 +1,8 @@
+## 2.0.0-dev.8.2
+
+* Version aligned with `fluent_sqflite` 2.0.0-dev.8.2.
+* `FluentTestDb.open` / `restart` return once the read pool is open (the library opens it behind `init` now).
+
 ## 2.0.0-dev.5.2
 
 * `FluentTestDb.issues` collects only the issues of its own database (and global ones), not those of other

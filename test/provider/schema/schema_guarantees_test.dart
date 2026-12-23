@@ -337,6 +337,24 @@ void main() {
       await raw.close();
     });
 
+    test('G4: the same when the table has to be rebuilt (SQLite before 3.25, Android 10 and older)', () async {
+      final String? version = fluentSqliteVersions[databaseFactory];
+      fluentSqliteVersions[databaseFactory] = '3.22.0';
+      addTearDown(() => fluentSqliteVersions[databaseFactory] = version);
+      final DynamicProvider v1 = DynamicProvider('t', cols(() => [FluentDbColumn.text('note'), FluentDbColumn.text('other')]));
+      await db.open([v1]);
+      await v1.db.insert('t', {'note': 'N', 'other': 'O'});
+      await db.restart([DynamicProvider('t', cols(() => [FluentDbColumn.text('other')]))]);
+      final Database probe = await openRaw(db.name);
+      final String archiveName = (await archivedColumns(probe, 't')).single;
+      await probe.close();
+      final DynamicProvider v3 = DynamicProvider('t', cols(() => [FluentDbColumn(name: archiveName, type: FluentDbDataType.text, oldName: 'other')]));
+      await expectLater(db.restart([v3]), throwsA(isA<FluentException>()));
+      final Database raw = await openRaw(db.name);
+      expect(valuesOf((await raw.query('t')).single), containsAll(['N', 'O']));
+      await raw.close();
+    });
+
     test('G4: a column renamed onto the name of an archived column keeps both the archive and the renamed values', () async {
       final DynamicProvider v1 = DynamicProvider('t', cols(() => [FluentDbColumn.text('note'), FluentDbColumn.text('other')]));
       await db.open([v1]);
@@ -576,6 +594,10 @@ void main() {
     test('G1: a failure at every statement of the start fails typed (or the start completes), the file is then unchanged, and the next start without the fault works',
         // Its own limit: the device suite ignores the file's @Timeout (30 s there), and a phone needs over 30 s for this.
         timeout: const Timeout(Duration(minutes: 3)), () async {
+      // Android's read-only check of the file before the open is not part of the start under test: a fault in it is
+      // left to the writable open (`_openChecked`), so it would count as a swallowed first statement.
+      FluentLifecycleHooks.platformDeletesDamaged = false;
+      addTearDown(() => FluentLifecycleHooks.platformDeletesDamaged = null);
       final DateTime fixed = DateTime.utc(2026, 5, 5, 12);
       Future<void> prepare() async {
         await db.close(); // deletes the file

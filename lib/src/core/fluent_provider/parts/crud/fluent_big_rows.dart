@@ -36,11 +36,17 @@ class _SimulatedWindowError extends DatabaseException {
 /// for those of the same connection, which `data_version` does not show); a row that changed under the reader (gone
 /// between the measuring and the reading, a value of another type) is read again too, never left out. After
 /// [_chunkAttempts] readings the read fails with a typed `rowTooBig` error. Reads that cannot be repeated by key (a raw
-/// query, a search, a projection) keep the typed `rowTooBig` error with its hint.
+/// query, a search, an aggregate) keep the typed `rowTooBig` error with its hint.
+///
+/// A projection (`findMaps(columns:)`, `pluck`) is repeated by key the same way, measuring and reading only its columns.
+///
+/// Android before 9 gives no error for such a row but `NULL`s in every column; the connection turns that into the same
+/// error ([FluentSilentWindow]).
 ///
 /// A table that is known to hold big values can skip the failing first attempt: with `bigValueBytes` set
 /// (`FluentTableConfig` ?? `FluentDbConfig` ?? `FluentConfig`) a read of whole rows goes by key at once and only the
 /// text / blob values over that size (or too big together) are cut into chunks. Default `null`: the whole row first.
+/// A projection is always tried first: most leave the big column out.
 extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
   /// Whether [e] is the error of a row that does not fit into the window.
   static bool isRowTooBig(Object e) {
@@ -73,15 +79,17 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
   static int get _smallBytes => 2 * FluentProviderInternals.chunkBytes;
 
   /// The rows of a read ([_readPagedRows]); a read of whole rows that is too big for the window is repeated by key when
-  /// [keyRows] (the same query selecting the key columns, and the extra columns of [all] if any) is given.
+  /// [keyRows] (the same query selecting the key columns, and the extra columns of [all] if any) is given. [projection]:
+  /// the table's columns the read selects (`null`: all of them).
   Future<List<Map<String, dynamic>>> _readRows({
     required Future<List<Map<String, dynamic>>> Function() all,
     required Future<QueryCursor> Function(int pageRows) paged,
     int? limit,
     bool fullRows = true,
     Future<List<Map<String, dynamic>>> Function()? keyRows,
+    List<String>? projection,
   }) async {
-    final int? bigFrom = keyRows != null ? _bigValueBytes : null;
+    final int? bigFrom = keyRows != null && projection == null ? _bigValueBytes : null;
     if (bigFrom != null) return _readByKeys(keyRows!, null, bigFrom); // known big values: no failing first attempt
     try {
       final List<Map<String, dynamic>> rows = await _readPagedRows(all: all, paged: paged, limit: limit, fullRows: fullRows);
@@ -89,7 +97,7 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
       return rows;
     } on DatabaseException catch (e) {
       if (!isRowTooBig(e) || keyRows == null) rethrow;
-      return _readByKeys(keyRows, e, null);
+      return _readByKeys(keyRows, e, null, projection);
     }
   }
 
@@ -115,8 +123,8 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
   /// The rows of [keyRows] (the keys, in the order of the original read) read by key; [original] is the window error
   /// that made the read go this way (`null` when `bigValueBytes` chose it), [bigFrom] the threshold of big values
   /// (default [FluentProviderInternals.chunkBytes]). Columns of a key row that are no key columns are added to its row.
-  /// A key that appears more than once is read once.
-  Future<List<Map<String, dynamic>>> _readByKeys(Future<List<Map<String, dynamic>>> Function() keyRows, DatabaseException? original, int? bigFrom) async {
+  /// A key that appears more than once is read once. The rows of a [projection] have its columns only, in its order.
+  Future<List<Map<String, dynamic>>> _readByKeys(Future<List<Map<String, dynamic>>> Function() keyRows, DatabaseException? original, int? bigFrom, [List<String>? projection]) async {
     final List<Map<String, dynamic>> keyed = await keyRows();
     final List<String> keyColumns = keyColumnNames.toList();
     final Map<String, FluentKey> keys = {}; // distinct keys by their match text, in order
@@ -131,18 +139,23 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
       keys.putIfAbsent(match, () => key);
       order.add(match);
     }
+    final List<String> columns = projection == null ? tableColumns.toList() : {...keyColumns, ...projection}.toList();
     final Map<String, Map<String, dynamic>> found = {};
     final List<String> distinct = keys.keys.toList();
     final int step = keysPerChunk(_maxParamsPerChunk);
     for (int i = 0; i < distinct.length; i += step) {
       final List<FluentKey> part = [for (final String m in distinct.sublist(i, math.min(i + step, distinct.length))) keys[m]!];
-      found.addAll(await _readKeyChunk(part, keyColumns, bigFrom));
+      found.addAll(await _readKeyChunk(part, keyColumns, columns, bigFrom));
     }
     final List<Map<String, dynamic>> rows = [];
     final Set<String> used = {};
     for (int r = 0; r < keyed.length; r++) {
       final Map<String, dynamic>? row = found[order[r]];
       if (row == null) continue; // deleted since the keys were read: it is not there any more
+      if (projection != null) {
+        rows.add({for (final String c in projection) c: row[c]});
+        continue;
+      }
       final Map<String, dynamic> extras = {for (final MapEntry<String, dynamic> e in keyed[r].entries) if (!keyColumnNames.contains(e.key)) e.key: e.value};
       // the same row twice (a linked row of two owners) gets its own map each time
       rows.add(extras.isEmpty && used.add(order[r]) ? row : {...row, ...extras});
@@ -155,12 +168,12 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
   String _rowMatch(Map<String, dynamic> row, List<String> keyColumns) => _valuesKey(keyColumns, [for (final String c in keyColumns) row[c]]);
 
   /// The rows of [keys] by match text, read again (up to [_chunkAttempts] times) while the database changes under them.
-  Future<Map<String, Map<String, dynamic>>> _readKeyChunk(List<FluentKey> keys, List<String> keyColumns, int? bigFrom) async {
+  Future<Map<String, Map<String, dynamic>>> _readKeyChunk(List<FluentKey> keys, List<String> keyColumns, List<String> columns, int? bigFrom) async {
     final DatabaseExecutor ex = executor;
     final FluentFilter where = _keysFilterOf(keys, stored: true);
     for (int attempt = 0; attempt < _chunkAttempts; attempt++) {
       final String? before = await _changeMark(ex);
-      final Map<String, Map<String, dynamic>>? rows = await _readKeyChunkOnce(ex, where, keyColumns, bigFrom);
+      final Map<String, Map<String, dynamic>>? rows = await _readKeyChunkOnce(ex, where, keyColumns, columns, bigFrom);
       if (rows != null && before == await _changeMark(ex)) return rows;
     }
     throw FluentQueryException(
@@ -181,11 +194,10 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
     return '$version:$own';
   }
 
-  /// One reading of the rows matching [where] (a chunk of keys): sizes first, then the rows without big values in one
+  /// One reading of [columns] (the key among them) of the rows matching [where] (a chunk of keys): sizes first, then the rows without big values in one
   /// query, the others by set of big columns, then the chunks of each big value. `null`: a row changed under the reader
   /// (the caller reads the chunk again).
-  Future<Map<String, Map<String, dynamic>>?> _readKeyChunkOnce(DatabaseExecutor ex, FluentFilter where, List<String> keyColumns, int? bigFrom) async {
-    final List<String> columns = tableColumns.toList();
+  Future<Map<String, Map<String, dynamic>>?> _readKeyChunkOnce(DatabaseExecutor ex, FluentFilter where, List<String> keyColumns, List<String> columns, int? bigFrom) async {
     final int chunk = FluentProviderInternals.chunkBytes;
     final String probe = [
       for (final String k in keyColumns) k.quotedIdentifier,

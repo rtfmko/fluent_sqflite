@@ -50,8 +50,14 @@ bool _maybeShared(List<Object?> list) {
 /// Loading related models: one batched query per relation and level for all rows at once (no N+1), split into chunks
 /// below the SQL argument limit.
 extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
-  /// The deepest relation level a read follows (`maxDepth` is clamped to it).
-  static const int maxDepthLimit = 8;
+  /// Levels past this one stop at rows that are their own ancestors: cycles in the data (a manager of a manager that
+  /// loops back) would otherwise repeat up to any `maxDepth`. Levels up to it load everything, cycles included.
+  static const int cycleCheckLevel = 8;
+
+  /// The ancestors of a row (keys of [_rowKey], itself included) while a read deeper than [cycleCheckLevel] runs, by
+  /// the instance of the loaded row map. A row's set holds the ancestors over every parent that reaches it, so it contains the row
+  /// itself only when the data has a cycle.
+  static final Expando<Set<String>> _paths = Expando<Set<String>>('relation path');
 
   /// Builds models from raw [rows], loading their relations.
   Future<List<T>> _assembleRows(List<Map<String, dynamic>> rows, FluentTask task) async {
@@ -93,21 +99,38 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
   ///   skipped relations are recorded as unloaded on the model.
   /// * Depth: level 1 are the direct relations; depth 0 (`FluentLoad.none`) loads none.
   /// * A failing relation is logged with a hint and left unloaded; the rows are still returned.
-  Future<List<Map<String, dynamic>>> _processRowsBatch(List<Map<String, dynamic>> rows, FluentTask task, {int currentDepth = 0, Set<String> force = const {}}) async {
+  Future<List<Map<String, dynamic>>> _processRowsBatch(List<Map<String, dynamic>> rows, FluentTask task, {int currentDepth = 0, Set<String> force = const {}, List<Set<String>?>? above}) async {
     final List<Map<String, dynamic>> result = [for (final Map<String, dynamic> row in rows) Map<String, dynamic>.from(row)];
     if (result.isEmpty || _links.isEmpty) return result;
 
     final int maxDepth = task.maxDepth;
     final int level = currentDepth + 1;
+    List<Map<String, dynamic>> open = result;
+    if (maxDepth > cycleCheckLevel) {
+      open = [];
+      for (int i = 0; i < result.length; i++) {
+        final Set<String> ancestors = above?[i] ?? const {};
+        final String key = _rowKey(this, result[i]);
+        _paths[result[i]] = {...ancestors, key};
+        if (currentDepth >= cycleCheckLevel && ancestors.contains(key)) {
+          for (final FluentRelationLink link in _links) {
+            _markUnloaded([result[i]], link.name);
+          }
+        } else {
+          open.add(result[i]);
+        }
+      }
+      if (open.isEmpty) return result;
+    }
 
     for (final FluentRelationLink link in _links) {
       final bool wanted = force.contains(link.name) || task.ignoreLazy || !link.relation.lazy;
       if (!wanted || level > maxDepth) {
-        _markUnloaded(result, link.name);
+        _markUnloaded(open, link.name);
         continue;
       }
       try {
-        await _loadLink(link, result, task, level);
+        await _loadLink(link, open, task, level);
       } catch (e, st) {
         FluentLog.issue(
           FluentIssueKind.relationLoadFailed,
@@ -119,10 +142,31 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
           hint: 'Check that table "${link.target.tableName}" has the reference column (restart applies pending schema changes) '
               'and that orderBy / where of "${link.name}" are valid SQL.',
         );
-        _markUnloaded(result, link.name);
+        _markUnloaded(open, link.name);
       }
     }
     return result;
+  }
+
+  /// A row's identity across tables, for cycle detection.
+  String _rowKey(FluentProvider provider, Map<String, dynamic> row) => '${provider.tableName}\u0001${_tupleKey(provider.idFromRow(row))}';
+
+  /// The ancestors of each of the [count] rows loaded for the [parents]: [childOf] names the key of a child, [refOf]
+  /// the key of the child a parent points to. `null` unless the read is deep enough to check cycles.
+  List<Set<String>?>? _inherit(
+    List<Map<String, dynamic>> parents,
+    int count,
+    FluentTask task, {
+    required String? Function(Map<String, dynamic> parent) refOf,
+    required String? Function(int index) childOf,
+  }) {
+    if (task.maxDepth <= cycleCheckLevel) return null;
+    final Map<String, Set<String>> byRef = {};
+    for (final Map<String, dynamic> parent in parents) {
+      final String? ref = refOf(parent);
+      if (ref != null) (byRef[ref] ??= {}).addAll(_paths[parent] ?? const {});
+    }
+    return [for (int i = 0; i < count; i++) byRef[childOf(i)]];
   }
 
   void _markUnloaded(List<Map<String, dynamic>> rows, String name) {
@@ -156,7 +200,11 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
           target.keysPerChunk(_maxParamsPerChunk),
           (refs) => target._fetchRelated(link, target._keysFilterOf(refs, stored: true), task, applyListOptions: false),
         );
-        final List<FluentStorable> models = await target._assembleRelated(childRows, task, level);
+        final List<Set<String>?>? above = _inherit(rows, childRows.length, task, refOf: (r) {
+          final Object? ref = _rowTuple(r, link.foreignKeys, link.referencedColumns);
+          return ref == null ? null : _tupleKey(ref);
+        }, childOf: (i) => _tupleKey(target.idFromRow(childRows[i])));
+        final List<FluentStorable> models = await target._assembleRelated(childRows, task, level, above);
         final Map<String, FluentStorable> byId = {for (int i = 0; i < childRows.length; i++) _tupleKey(target.idFromRow(childRows[i])): models[i]};
         for (final Map<String, dynamic> r in rows) {
           final Object? ref = _rowTuple(r, link.foreignKeys, link.referencedColumns);
@@ -189,7 +237,8 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
             }
             return target._fetchRelated(link, filter, task, includeDeleted: stamps.isNotEmpty, perOwner: link.foreignKeys);
           });
-          final List<FluentStorable> models = await target._assembleRelated(childRows, task, level);
+          final List<Set<String>?>? above = _inherit(rows, childRows.length, task, refOf: (r) => _tupleKey(idFromRow(r)), childOf: (i) => _tupleKey(_rowTuple(childRows[i], link.foreignKeys, link.referencedColumns)));
+          final List<FluentStorable> models = await target._assembleRelated(childRows, task, level, above);
           for (int i = 0; i < childRows.length; i++) {
             final String owner = _tupleKey(_rowTuple(childRows[i], link.foreignKeys, link.referencedColumns));
             final Object? stamp = childDeleted == null || link.relation.includeDeleted ? null : childRows[i][childDeleted]; // includeDeleted keeps trashed children
@@ -208,7 +257,8 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
             for (final Map<String, dynamic> r in joined)
               [for (int k = 0; k < link.linkOwnerColumns.length; k++) '${r.remove('$_linkOwnerAlias$k')}'].join('\u0001'),
           ];
-          final List<FluentStorable> models = await target._assembleRelated(joined, task, level);
+          final List<Set<String>?>? above = _inherit(rows, joined.length, task, refOf: (r) => _tupleKey(idFromRow(r)), childOf: (i) => owners[i]);
+          final List<FluentStorable> models = await target._assembleRelated(joined, task, level, above);
           for (int i = 0; i < joined.length; i++) {
             grouped.putIfAbsent(owners[i], () => []).add(models[i]);
           }
@@ -238,7 +288,11 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
             p.keysPerChunk(_maxParamsPerChunk),
             (refs) => p._fetchRelated(link, p._keysFilterOf(refs, stored: true), task, applyListOptions: false),
           );
-          final List<FluentStorable> models = await p._assembleRelated(found, task, level);
+          final List<Set<String>?>? above = _inherit(rows, found.length, task, refOf: (r) {
+            final Object? id = r[typeColumn] == w.key ? refOf(r) : null;
+            return id == null ? null : _tupleKey(id);
+          }, childOf: (i) => _tupleKey(p.idFromRow(found[i])));
+          final List<FluentStorable> models = await p._assembleRelated(found, task, level, above);
           for (int i = 0; i < found.length; i++) {
             byRef['${w.key}\u0001${_tupleKey(p.idFromRow(found[i]))}'] = models[i];
           }
@@ -308,7 +362,7 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
     if (applyListOptions && link.relation.where != null) where = where.and(_resolveRelated(link.relation.where!));
     await _flushValueLists();
     where = where.and(includeDeleted ? _visibility(deletedOnly: false, includeDeleted: true) : _relationVisibility(link));
-    final String? orderBy = applyListOptions ? link.relation.orderBy : null;
+    final String? orderBy = applyListOptions ? _FluentCrudHelper._portableOrder(link.relation.orderBy) : null;
     final int? limit = link.relation.limit;
     // Children of owners in the trash are filtered after the read (by stamp): there every child must be read.
     if (applyListOptions && perOwner != null && limit != null && limit >= 0 && !includeDeleted && _windowFunctions[dbName] != false) {
@@ -355,7 +409,7 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
   /// Whether [e] says that this SQLite cannot run `ROW_NUMBER() OVER (...)` (before 3.25).
   static bool _lacksWindowFunctions(DatabaseException e) {
     final String text = e.toString().toLowerCase();
-    return text.contains('no such function') || text.contains('near "over"') || (text.contains('syntax error') && text.contains('over'));
+    return (text.contains('no such function') && !text.contains('json')) || text.contains('near "over"') || (text.contains('syntax error') && text.contains('over'));
   }
 
   static const String _linkOwnerAlias = '__fluent_link_owner';
@@ -400,7 +454,7 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
       conditions.add('(${visible.whereClause})');
       args.addAll(_sqlArgs(visible.whereArgs) ?? const []);
     }
-    final String orderBy = link.relation.orderBy == null ? '' : ' ORDER BY ${link.relation.orderBy}';
+    final String orderBy = link.relation.orderBy == null ? '' : ' ORDER BY ${_FluentCrudHelper._portableOrder(link.relation.orderBy)}';
     final String owners = [for (int k = 0; k < link.linkOwnerColumns.length; k++) 'l.${link.linkOwnerColumns[k].quotedIdentifier} AS $_linkOwnerAlias$k'].join(', ');
     final String from =
         'FROM $me '
@@ -421,9 +475,9 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Loads the next relation level of [rows] and builds models, aligned with [rows].
-  Future<List<FluentStorable>> _assembleRelated(List<Map<String, dynamic>> rows, FluentTask task, int level) async {
+  Future<List<FluentStorable>> _assembleRelated(List<Map<String, dynamic>> rows, FluentTask task, int level, [List<Set<String>?>? above]) async {
     if (rows.isEmpty) return const [];
-    final List<Map<String, dynamic>> hydrated = await _processRowsBatch(rows, task, currentDepth: level);
+    final List<Map<String, dynamic>> hydrated = await _processRowsBatch(rows, task, currentDepth: level, above: above);
     return _rememberLoads(hydrated, await _mapRows(hydrated));
   }
 

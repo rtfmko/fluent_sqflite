@@ -10,7 +10,19 @@ None.
 
 ## Known limits (decided, not bugs)
 
-- The read pool has a fixed size (default 2, `readConnections` 0–4, set at start); it does not grow or shrink at run time
+- Android before 14: `FluentFilter.jsonPath` needs SQLite's JSON functions, which the platform's SQLite may not have
+  (the read fails with a `FluentQueryException` that says so).
+- Android: an insert that stored no row and a stored row with the rowid -1 both answer -1. Such a row (only in a table
+  without `AUTOINCREMENT` whose rows all have negative ids) is written, but counts as skipped and the model gets no key.
+- Upgrade from the 1.x names on Android and SQLite before 3.26: a trigger or view of the app that names a renamed table
+  or link column (other than a trigger's own link table) keeps the old name. A database that an earlier 2.0.0 dev build
+  already upgraded there keeps the link table's reference to the old table name.
+- Android with `fullFileCheck: false`: damage inside the data pages of a file is not found at the start. The first
+  statement on the main connection that meets it fails with `databaseCorrupt`, and Android's default
+  `DatabaseErrorHandler` deletes the file (sqflite gives no way to set another one for a writable connection). The same
+  holds for damage that happens while the database is open. The header, the size and the schema are always checked, and
+  the read connections never delete. Test: `db/android_corrupt_file_test.dart`.
+- The read pool has a fixed size (default 2, `readConnections`, set at start); it does not grow or shrink at run time
   (decided 2026-12-17, D2). Measured: 2 → 4 readers adds 1–3% in read-heavy loads, so the races of a resize are not worth
   a few MB. `doc/read_pool_sizing.md`.
 - iOS keeps the `-wal` and `-shm` files after `FluentDb.close()`; the desktop and Android remove them. The library
@@ -24,11 +36,17 @@ None.
 - iOS (sqflite_darwin): a string with an embedded NUL is cut at the NUL when it is written (`'a\u0000b'` is stored
   as `'a'`); FFI and Android keep it. Since dev.8 the save reports it
   (`precisionLost`, subject `<column>:nul`, `nul_warning_test.dart`), so the loss is no longer silent.
-- Android: a row over ~2 MB can fail with `rowTooBig` on a platform that has the `CursorWindow` limit. Whole-row reads
-  (`find*`, `findById`, `findMaps` without `columns`) re-read such a row in chunks; a raw query, search, aggregate or
-  projection that returns the big column cannot, and keeps the typed error. Measured: the window is 2 MB on the Android 16 / 17
-  emulators and 3–4 MB on a Samsung S22 Ultra (Android 16); the chunk path is also tested with a simulated window.
+- Android: a row over ~2 MB can fail with `rowTooBig` on a platform that has the `CursorWindow` limit. `find*`, `findById`,
+  `findMaps`, `pluck` and relation reads re-read such a row in chunks; a raw query, a ranked search or an aggregate that
+  returns the big column cannot, and keeps the typed error. So do two internal reads of whole rows, planned for dev.8.3: the
+  push of a syncable table and the before / after rows of an event route (a row over the window cannot be pushed from
+  Android). Measured: the window is 2 MB on the Android 7.0 to 17 emulators and 3–4 MB on a Samsung S22 Ultra (Android 16);
+  the chunk path is also tested with a simulated window. Android 7.0 to 8.1 returns `null`s instead of an error; the library
+  finds them (`FluentSilentWindow`), but a query on the app's own sqflite connection is not checked.
   The save reports `largeValue` from 1 MB (a value, or a row of several values).
+- Android with a small heap (48 MB on the plain Android 7.0 emulator): saving or reading some 10 MB at once ends the app with an
+  `OutOfMemoryError` of the platform channel (`provider/crud/big_reads_test.dart` there; it passes with
+  `android:largeHeap="true"`).
 - Only triggers recreated by a rebuild are checked (`brokenTrigger`); a SQLite build that compiles triggers only when
   they fire reports nothing.
 - A row whose `_fs_metadata` is unreadable and no intact row of the table showed its tags reads a `DateTime` as

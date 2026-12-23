@@ -60,6 +60,14 @@ Full rerun on 2.0.0-dev.5.1 (2026-12-08, same phone, after the stress run; provi
 
 Rerun on dev.8 (2026-12-17, same phone): all areas pass except 4 tests of provider/sync that fail like in the runs above (two SQLite libraries in one process: the lock test and the worker start race; crash loops over the 30 s limit: 2). Found by this run and fixed: a flat composite-key clause ("parser stack overflow", 5), the statement-counter test (2), the app left paused between files (6).
 
+Rerun of four areas on dev.8.2 (2026-12-23, same phone): engine 393, accounts 222 and background 435 pass; db 512 pass, 1 fails
+(the open audit finding M2, `execute_multi_statement_test`). The isolate fuzz passes 100 of 100 repetitions (dev.8.1: 4 of 50
+failed). The read pool tests (`read_pool_platform_test`) pass 10 of 10 repetitions here and on the iPhone 17e simulator. Keep the
+screen on for runs over about 3 minutes: with it off a run stopped without a crash.
+Android 11 emulator (SQLite 3.28): db 510 pass, 3 fail: M2 and two tests of `INSERT ... RETURNING`, which SQLite has since 3.35.
+Android 9 emulator (SQLite 3.22, only the ten files of the open path): 7 fail, all because Android 9 opens new files in WAL by
+itself, so the statement the tests make fail is never sent. The foreign key and temp table tests pass on both.
+
 Stress tests on the phone and the performance against the desktop: `doc/device_performance_android.md`.
 
 ### Real findings
@@ -71,8 +79,8 @@ Stress tests on the phone and the performance against the desktop: `doc/device_p
    on a typo matches every row, so `deleteWhere` would empty the table. Indexes on missing columns are made on a
    constant. `KNOWN_BUGS.md`.
 3. **Fixed: Android deleted a damaged database file** (sqflite opens with the default `DatabaseErrorHandler`): no
-   `databaseCorrupt`, the file was gone. `init` / `planMigrations` now check the SQLite header first;
-   `FIXED_ISSUES.md` "Device run" 3.
+   `databaseCorrupt`, the file was gone. `init` / `planMigrations` check the SQLite header first;
+   `FIXED_ISSUES.md` "Device run" 3. Since dev.8.2 every page too ("dev.8.2 audit" M4).
 4. **Fixed: rows over ~2 MB are saved but cannot be read** (`CursorWindow`): the read error is now `rowTooBig` with a
    right hint, and a save over 1 MB reports `largeValue`; `FIXED_ISSUES.md` "Device run" 4.
 5. Fixed in the test tools: the factory wrappers (`query_counter`, `faults`, the benchmark's `FluentStatementCounter`)

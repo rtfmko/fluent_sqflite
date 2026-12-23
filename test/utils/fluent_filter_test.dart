@@ -276,7 +276,7 @@ void main() {
 
     test('description shows the conditions instead of the markers', () {
       final f = FluentFilter.related<_Post>('comments', FluentFilter.eq('ok', true)).and(FluentFilter.notRelated<_Post>('tags')).and(FluentFilter.search('x'));
-      expect(f.description, '((related<_Post>(comments: "ok" = ?)) AND (notRelated<_Post>(tags))) AND (search(?))');
+      expect(f.description, '(related<_Post>(comments: "ok" = ?)) AND (notRelated<_Post>(tags)) AND (search(?))');
       expect(FluentFilter.eq('a', 1).description, '"a" = ?');
     });
 

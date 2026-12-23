@@ -41,11 +41,21 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
   /// writes its updates before its inserts; across calls that order must not change (G7): an insert of an earlier call
   /// that clashes with a UNIQUE value a later call's update frees fails when the calls run one by one. The calls are
   /// then written in groups ([_orderedCallGroups]) that keep the order of every insert and update across calls.
-  Future<List<_WrittenRow>> _writeRows(DatabaseExecutor ex, List<Map<String, dynamic>> rows, FluentSaveStrategy strategy, {List<String>? conflictOn, bool synced = false, List<int>? calls}) async {
+  Future<List<_WrittenRow>> _writeRows(DatabaseExecutor ex, List<Map<String, dynamic>> rows, FluentSaveStrategy strategy, {List<String>? conflictOn, bool synced = false, List<int>? calls, bool single = false}) async {
     final Set<String> keys = keyColumnNames;
     final List<String> match = conflictOn ?? keys.toList();
     // Event routes (sync engine 2): the changes of this write become outbox entries in its transaction.
     if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturingRows(ex, rows, match, () => _writeRows(ex, rows, strategy, conflictOn: conflictOn, calls: calls));
+    // FluentSingle: one row per call, the calls of a merged batch one after another ([single]: already prepared).
+    if (_single && !single) {
+      final List<_WrittenRow> written = [];
+      int start = 0;
+      for (final int size in calls ?? [rows.length]) {
+        if (size > 0) written.addAll(await _writeSingle(ex, rows.sublist(start, start + size), strategy, conflictOn: conflictOn, synced: synced));
+        start += size;
+      }
+      return written;
+    }
     if (calls != null && calls.length > 1) {
       final List<int> groups = await _orderedCallGroups(ex, rows, calls, strategy, match);
       if (groups.length > 1) {
@@ -157,7 +167,8 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
       final List<Map<String, dynamic>> candidates = [for (int i = 0; i < n; i++) if (writes(i) && matchKeys[i] != null && outcomes[i] == null && !fromTrash.contains(i)) rows[i]];
       final Map<String, Object?> existing = await _existingByMatch(ex, match, candidates, scope: alive);
       final FluentFilter expired = FluentFilter('$expiry IS NOT NULL AND $expiry <= ${_FluentCrudHelper._sqlNow}');
-      final Map<String, Object?> stale = existing.isEmpty || synced
+      // No lookup of expired rows while no row of the table can expire (like reads, which do not filter them then).
+      final Map<String, Object?> stale = existing.isEmpty || synced || !_mayExpire
           ? const {}
           : await _existingByMatch(ex, match, [for (final Map<String, dynamic> r in candidates) if (existing.containsKey(_valuesKey(match, [for (final String c in match) r[c]]))) r], scope: alive == null ? expired : alive.and(expired));
       for (int i = 0; i < n; i++) {
@@ -281,7 +292,15 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
       for (int k = 0; k < toInsert.length; k++) {
         final int i = toInsert[k];
         outcomes[i] = FluentRowOutcome.inserted;
-        if (needIds && ids[i] == null && results[k] is int) ids[i] = results[k];
+        if (!needIds || ids[i] != null) continue;
+        // An insert a trigger skipped (`RAISE(IGNORE)`) answers nothing, 0 or, on Android, -1: no row, no key. Elsewhere
+        // -1 is the rowid of a stored row (the one after -2).
+        final Object? rowId = results[k];
+        if (rowId is int && rowId != 0 && (rowId != -1 || !(FluentLifecycleHooks.skippedInsertIsMinusOne ?? Platform.isAndroid))) {
+          ids[i] = rowId;
+        } else {
+          outcomes[i] = FluentRowOutcome.skipped;
+        }
       }
     }
 

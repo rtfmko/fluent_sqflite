@@ -99,9 +99,10 @@ extension _FluentValueListsSql<T extends FluentStorable> on FluentProvider<T> {
   /// The key condition of [FluentFilter.ids]: bound arguments up to [FluentFilterInternals.maxListArguments], else a
   /// temporary table of the task (outside a task, where no table can be filled: the arguments, as newer SQLite
   /// versions take up to 32766).
-  FluentFilter _idsSql(FluentKeyCondition keys) {
+  FluentFilter _idsSql(FluentKeyCondition keys, {bool table = false}) {
     final _FluentValueLists? lists = _FluentValueLists.current;
-    if (keys.ids.length * primaryKeyColumns.length <= FluentFilterInternals.maxListArguments || lists == null) return _keysFilterOf(keys.ids);
+    if (lists == null || (!table && keys.ids.length * primaryKeyColumns.length <= FluentFilterInternals.maxListArguments)) return _keysFilterOf(keys.ids);
+    if (keys.ids.isEmpty) return _keysFilterOf(keys.ids);
     final List<FluentDbColumn> columns = primaryKeyColumns;
     final List<Object?> values = [];
     for (final Object? id in keys.ids) {
@@ -111,11 +112,11 @@ extension _FluentValueListsSql<T extends FluentStorable> on FluentProvider<T> {
         values.add(_filterValue(key[c.name], c.name));
       }
     }
-    final String table = 'temp.${lists.add(columns.length, values).quotedIdentifier}';
-    if (!hasCompositeKey) return FluentFilter('${columns.first.name.quotedIdentifier} IN (SELECT ${_FluentValueLists._valueColumn(0)} FROM $table)');
+    final String temp = 'temp.${lists.add(columns.length, values).quotedIdentifier}';
+    if (!hasCompositeKey) return FluentFilter('${columns.first.name.quotedIdentifier} IN (SELECT ${_FluentValueLists._valueColumn(0)} FROM $temp)');
     // `IS` also matches a NULL part of a composite key, like the `IS NULL` of a short list.
     final String match = [for (int i = 0; i < columns.length; i++) '${columns[i].name.quotedIdentifier} IS ${_FluentValueLists._valueColumn(i)}'].join(' AND ');
-    return FluentFilter('EXISTS (SELECT 1 FROM $table WHERE $match)');
+    return FluentFilter('EXISTS (SELECT 1 FROM $temp WHERE $match)');
   }
 
   /// A long [FluentFilter.inList] / [FluentFilter.notInList] as a comparison with a temporary table of the task

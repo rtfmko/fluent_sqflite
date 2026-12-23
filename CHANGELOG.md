@@ -1,3 +1,40 @@
+## 2.0.0-dev.8.2 (in work)
+
+* Fixed: Android (every version): after the upgrade from the 1.x names a many-to-many link table still referenced the old table name, so every later save of a link failed with "no such table". The link table is rebuilt with the new name.
+* Fixed: Android 10 and older: a database written with the 1.x names, with a many-to-many relation whose link columns were renamed, failed to open (`RENAME COLUMN` needs SQLite 3.25). The link table is copied there; its indexes and your own triggers on it are kept.
+* Fixed: Android 10 and older: a column renamed onto the name of an archived column lost the renamed values; it is refused, as on newer versions.
+* Fixed: Android 7.0 to 8.1: a row over 2 MB was read as `null` in every column, without an error, so saving the model again could write `null` over the data. `find*`, `findMaps`, `pluck` and relation reads return the real value now; raw queries, ranked searches and aggregates fail with `rowTooBig`. The check runs on these versions only.
+* Fixed: Android: `loadRelations` of a model whose own row is over 2 MB failed with `rowTooBig`; the row is read in chunks now, as related rows already were.
+* Changed: Android: `findMaps(columns:)` and `pluck` read values over 2 MB in chunks, as `find` does; before they failed with `rowTooBig`.
+* Changed: no upper limits on `FluentAccountsConfig.maxOpen`, `closeIdleAfter`, `readConnections` and `maxDepth`. Past the old limits (16 accounts, 10 min, 4 readers, 2 on Android) the value is used with the new `costlySetting` warning; a `maxOpen` above 16 raises the budget of 32 connections with it. Past 8 relation levels, rows of a cycle in the data stop loading relations.
+* Fixed: `orderBy` with `NULLS FIRST` / `LAST` failed on SQLite before 3.30 (Android 11 and older); it is rewritten there.
+* Fixed: several value lists in nested groups or in `not`, and two long `FluentFilter.ids`, could pass 999 arguments on Android 11 and older.
+* Changed: `FluentFilter.jsonPath` on a SQLite without JSON functions fails with a `FluentQueryException` that says so.
+* Changed: the `FluentSingle` error about referencing rows names accounts and re-linking in its hint.
+* Changed: the read connections open behind `init`, `restart` and account opens instead of delaying them; reads made before they are ready use the main connection, and a `readPoolFallback` warning can arrive after `init` returned.
+* Changed: fewer database calls: `updateById` / `updateWhere` need one round trip less, `insertOnly` does not look for expired rows and a watch does not ask for the next expiry while no row of the table can expire, the SQLite version is asked once per database factory, and adding a known account reads it once.
+* Changed (`fluent_sqflite_test`): `FluentTestDb.open` / `restart` return once the read pool is open.
+* Added: `findLast` (provider, `FluentDb`, account view, `withTrash`): the first row of the reversed `orderBy`; without `orderBy` the highest key, for single numeric keys only.
+* Added: `FluentSingle`, a provider mixin for a table that holds one object: `save` replaces it in place (also under another key), a unique index refuses a second row. New issue kind `singleExtraModels`.
+* Fixed (sync): an event route took a row a save skipped (`insertOnly` of an existing row) for deleted and queued a deletion for the server.
+* Fixed: `FluentDb.transaction` on a database file: the `transactionRolledBack` error of dev.8.1 (SQLite ended the transaction itself and the body caught the error) only worked in memory; on a file the call still returned normally with its writes lost.
+* Fixed: `FluentGroup.resetOnSchemaError` deleted the file after any failed start. Only a damaged file, or one whose schema or rows do not take the models (a SQL error in a migration step, a violated constraint), is recreated now. A full disk, an I/O error, a file that is read-only or cannot be opened now (an iPhone before the first unlock), any error the app's `onMigrate` throws itself (a network error, a timeout, a bug), and models refused before the file was opened keep the file and throw.
+* Fixed: Android: a file with a damaged schema was silently replaced by a new empty database, and one with a damaged data page was deleted. A damaged file now fails `init` with `databaseCorrupt` and stays on disk. The library checks every page through a read-only connection before it opens the file: 1 ms per MB at each open for a file in the system's cache (Galaxy S22 Ultra: 0.1 s for 100 MB, 0.55 s for 600 MB), up to 5 to 10 ms per MB in other runs.
+* Added: `FluentConfig.fullFileCheck` (default `true`) / `FluentDbConfig.fullFileCheck`: `false` checks only the header, the size and the schema (about 10 ms for any size); Android can then still delete a file with a damaged data page, which the new `fileCheckOff` warning says (`FluentDb.setupLogging(mute: {'fileCheckOff:*'})` mutes it). No effect on other platforms.
+* Fixed: Android: dev.8.1 opened WAL databases with `androidWalEnabled`, which keeps a pool of native connections behind one database: a table rebuild could delete child rows (foreign keys were switched off on another connection; seen on Android 11), and long value lists failed with `no such table`. The library keeps that pool off now, whatever the manifest or the app's factory says.
+* Fixed: Android: a WAL file stays in WAL through every open. In an app every open switched it to `truncate` and back (the dev.8.1 fix worked only in tests, where `databaseFactory` is `databaseFactorySqflitePlugin`).
+* Changed: a schema change is refused with `migrationRefused` when foreign keys stay on inside its transaction (a database factory that runs statements on several connections), instead of deleting child rows.
+* Fixed (sync): a background worker whose state route found the file held by the app past its wait reported a `databaseBusy` error; it gives way now (`skipped: appActive`, no error, no warning).
+* Fixed: `FluentGroup.account(directory:)` with a relative folder: `signIn(fresh: true)` opened the old data, `accountStatus` counted nothing for closed accounts and side files of deleted accounts stayed. `FluentGroup.resolvePath()` returns the full path for a relative `directory` (under the databases folder) now.
+* Fixed: `signIn(fresh: true)`: a crash while the files of the last sign-out were renamed could lose the commits that were only in the `-wal`. Every interrupted state is finished at the next start.
+* Fixed: `planMigrations` of a damaged or unreadable file threw sqflite's `DatabaseException` on iOS and the desktop; now `FluentConfigException` (`databaseCorrupt` for a damaged file).
+* Fixed: `execute` with several statements ran only the first one on Android and iOS, without an error. It throws `FluentArgumentException` now, and so does a pending migration step with several statements in one `rawSql` string (on a new install, where steps do not run, it does not).
+* Fixed: `FluentDb.backup` dropped SQLite's file locks by opening the live file, and on iOS its copy did not open read-only. SQLite writes the copy now (`VACUUM INTO`; SQLite before 3.27 still copies the file).
+* Fixed: after `execute` with `REPLACE`, full-text search still found the words of the replaced rows.
+* Fixed: long filters on old SQLite: about 90 `and` / `or` conditions or updated columns overflowed the parser (Android 14 and older), and two long value lists, or a long list with many updated columns, passed the 999 argument limit (Android 11 and older). A chain of one operator is written flat now (`(a) AND (b) AND (c)`).
+* Fixed: a save that a trigger skipped with `RAISE(IGNORE)` gave the model the key `-1` on Android; it gets no key and counts as skipped.
+* Fixed: Android with SQLite without FTS5 (seen on Android 11) never got a full-text index, searches used `LIKE`: the probe for FTS5 left its name taken, so the FTS4 probe failed too.
+
 ## 2.0.0-dev.8.1 (in work)
 
 * Changed: requires `sqflite ^2.4.8` (`sqflite_common` 2.5.19, `sqflite_android` 2.4.8) and `sqflite_common_ffi ^2.4.8`; `fluent_sqflite_background` no longer pins `sqflite` 2.4.6 exactly.

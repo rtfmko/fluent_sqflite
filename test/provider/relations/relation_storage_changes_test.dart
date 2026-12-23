@@ -8,6 +8,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common/sqlite_api.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '_helpers.dart';
 
 /// A model with a composite key (region, code).
@@ -45,7 +46,7 @@ Future<void> _dropColumn(DatabaseExecutor db, String table, String column) async
   for (final Map<String, Object?> r in await db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql LIKE ?", [table, '%"$column"%'])) {
     await db.execute('DROP INDEX "${r['name']}"');
   }
-  await db.execute('ALTER TABLE "$table" DROP COLUMN "$column"');
+  await dropColumn(db, table, column);
 }
 
 List<FluentIssue> _changed(FluentTestDb db, String text) => [for (final FluentIssue i in db.issues) if (i.kind == FluentIssueKind.relationChanged && i.title.contains(text)) i];
@@ -256,7 +257,7 @@ void main() {
       await k.save(GK(region: 'eu', code: 1)..bs = [GB(name: 'a')]);
       final List<(String, String)> columns = await linkColumns(k.db, 'x_links');
       expect(columns, hasLength(3));
-      await k.db.execute(r"UPDATE __fluent_schema SET snapshot = json_set(snapshot, '$.relations.x', ?) WHERE table_name = 'g_k'", ['link|x_links|${columns[0].$1}|${columns[2].$1}']);
+      await editSchemaSnapshot(k.db, table: 'g_k', (s) => (s['relations'] as Map<String, dynamic>)['x'] = 'link|x_links|${columns[0].$1}|${columns[2].$1}');
       GK.declared = () => [FluentRelation.many<GK, GB>('x', (GK k) => k.bs)];
       k = GKProvider();
       final GBProvider b = GBProvider();

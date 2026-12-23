@@ -3,6 +3,8 @@
 @Timeout(Duration(seconds: 20))
 library;
 
+import 'dart:io' show Platform;
+
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,11 +36,16 @@ void main() {
       }
     });
 
-    test('more than 4 read connections fall back to 4 and say so', () async {
+    test('more than 4 read connections are opened, with a costlySetting warning', () async {
       await db.open([DynamicProvider('t', _one)], config: const FluentDbConfig(readConnections: 5));
-      expect(FluentEngine().readConnectionCount(db.name), 4);
-      expect(FluentEngine().dbConfig(db.name)?.readConnections, 4);
-      expect(fallbacks().single.fix, isNotEmpty);
+      expect(FluentEngine().readConnectionCount(db.name), 5);
+      expect(fallbacks(), isEmpty);
+      expect(db.issues.where((i) => i.kind == FluentIssueKind.costlySetting && i.subject == 'readConnections').single.fix, isNotEmpty);
+    });
+
+    test('as many read connections as help on the platform warn nothing', () async {
+      await db.open([DynamicProvider('t', _one)], config: FluentDbConfig(readConnections: Platform.isAndroid ? 2 : 4));
+      expect(db.issues.where((i) => i.kind == FluentIssueKind.costlySetting), isEmpty);
     });
 
     test('a negative number of read connections falls back to none and says so', () async {

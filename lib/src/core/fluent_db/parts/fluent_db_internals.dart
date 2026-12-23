@@ -245,7 +245,7 @@ extension FluentDbInternals on FluentDb {
     final List<String> names = [];
     for (final MapEntry<String, FluentAccountGroup> e in List.of(db._accountGroups.entries)) {
       if (e.value.inMemory) continue;
-      final String path = join(e.value.directory ?? await getDatabasesPath(), '${e.value.dbNameOf(accountId)}.db');
+      final String path = await FluentLifecycleHooks.databasePath(e.value.directory, e.value.dbNameOf(accountId));
       if (!File(path).existsSync()) continue;
       names.add(await openAccount(accountId, group: e.key));
     }

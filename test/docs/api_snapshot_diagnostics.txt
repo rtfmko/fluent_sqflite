@@ -80,6 +80,7 @@ enum FluentIssueKind
   FluentIssueKind get columnTypeChanged
   FluentIssueKind get configFallback
   FluentIssueKind get conflictOn
+  FluentIssueKind get costlySetting
   FluentIssueKind get crossDatabase
   FluentIssueKind get danglingReferences
   FluentIssueKind get databaseLocked
@@ -89,6 +90,7 @@ enum FluentIssueKind
   FluentIssueKind get duplicateGroup
   FluentIssueKind get engineFailure
   FluentIssueKind get enumValues
+  FluentIssueKind get fileCheckOff
   FluentIssueKind get fileDeleteFailed
   FluentIssueKind get flood
   FluentIssueKind get foreignKeysOff
@@ -139,6 +141,7 @@ enum FluentIssueKind
   FluentIssueKind get serverKeyIgnored
   FluentIssueKind get sharedModelType
   FluentIssueKind get shutdownTimeout
+  FluentIssueKind get singleExtraModels
   FluentIssueKind get slowRead
   FluentIssueKind get slowWrite
   FluentIssueKind get sqlInjection

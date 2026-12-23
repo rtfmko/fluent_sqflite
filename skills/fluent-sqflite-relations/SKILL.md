@@ -49,7 +49,7 @@ metadata:
   view rules of the read. Default unloaded lists to `?? []` (own instance) rather than `const []`.
 - `findParents` of a `oneOf` relation covers every listed type, also without `via`.
 - `cleanOrphans` keeps references into rows quarantined in `__fluent_rejected_*` and reports them (`danglingReferences`).
-- Reads load the eager relations one level deep (`relations: FluentLoad.eager`, `maxDepth: 1`). For lists use
+- Reads load the eager relations one level deep (`relations: FluentLoad.eager`, `maxDepth: 1`; any depth: past 8 levels, rows of a data cycle stop loading relations). For lists use
   `relations: FluentLoad.none` and load later with `model.loadRelations()`; mark big relations `lazy: true`.
   Loading is batched (one query per relation and level): never load relations in a loop per model.
 - Models are immutable: `loadRelations` returns a loaded copy, it does not fill the instance.

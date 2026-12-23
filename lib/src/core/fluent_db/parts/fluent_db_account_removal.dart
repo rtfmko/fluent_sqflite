@@ -95,15 +95,14 @@ extension _FluentDbAccountRemoval on FluentDb {
   /// counts of the account status) and for `planMigrations`. It waits for a file a background worker holds like the
   /// app's connections ([FluentBusyWait]): the open and each later call within [busyTimeout] when [ownTimeout] is
   /// `false` (`null`: no limit), else like the app's account connections ([_ownBusyTimeout]); stopped when database [busyKey]
-  /// (default: the file name) closes. [wal] is passed on to [FluentLifecycleHooks.openConnection]; when `null`, a
-  /// file whose header says WAL opens as one (on Android a plain open would switch it to `truncate`).
-  Future<Database> _openOwnConnection(String path, {bool readOnly = false, String? busyKey, bool ownTimeout = true, Duration? busyTimeout, bool? wal}) async {
-    final bool? walMode = wal ?? (!readOnly && await FluentLifecycleHooks.isWalFile(path) ? true : null);
+  /// (default: the file name) closes. The file keeps its journal mode. [fullCheck] is `fullFileCheck` (default: of the
+  /// first account group that sets it, else the global one).
+  Future<Database> _openOwnConnection(String path, {bool readOnly = false, String? busyKey, bool ownTimeout = true, Duration? busyTimeout, bool? fullCheck}) {
     final String file = path.split(RegExp(r'[\\/]')).last;
     return FluentLifecycleHooks.openConnection(
       path,
       readOnly: readOnly,
-      wal: walMode,
+      fullCheck: fullCheck ?? _accountGroups.values.map((g) => g.config.fullFileCheck).nonNulls.firstOrNull ?? FluentEngine().config.fullFileCheck,
       busyKey: busyKey ?? (file.endsWith('.db') ? file.substring(0, file.length - 3) : file),
       busyTimeout: ownTimeout ? _ownBusyTimeout : busyTimeout,
     );
@@ -126,6 +125,7 @@ extension _FluentDbAccountRemoval on FluentDb {
       final List<Map<String, Object?>> r = await raw.rawQuery('SELECT kind, alive_until FROM __fluent_sync_owner WHERE id = 1');
       return r.isNotEmpty && r.first['kind'] == 'worker' && ((r.first['alive_until'] as int?) ?? 0) > FluentClock.millis;
     } catch (e) {
+      if (TableHelper.isCorrupt(e)) return false; // no worker syncs a damaged file; "held" would keep it forever
       FluentLog.debug('A file marked for deletion could not be checked: $e', tag: _FluentDbAccounts._tag);
       return true;
     } finally {
@@ -278,8 +278,13 @@ extension _FluentDbAccountRemoval on FluentDb {
         tag: _FluentDbAccounts._tag,
       );
     }
-    final int generation = 1 + (await _registry.drainKeysOf(accountId)).map(FluentAccountIds.generationOf).fold(0, (a, b) => a > b ? a : b);
-    final String key = FluentAccountIds.drainKey(accountId, generation);
+    int generation = 1 + (await _registry.drainKeysOf(accountId)).map(FluentAccountIds.generationOf).fold(0, (a, b) => a > b ? a : b);
+    // Files without a record at a key's names (left by a failed deletion) would mix with the ones moved there: the
+    // next free key is taken.
+    String key = FluentAccountIds.drainKey(accountId, generation);
+    while (await _anyFileOf(key)) {
+      key = FluentAccountIds.drainKey(accountId, ++generation);
+    }
     final int retiredAt = _retiredAccounts[accountId] ?? FluentClock.millis;
     if (!await _registry.beginSplit(accountId, key)) return; // not retired any more: an ordinary sign-in
     await FluentDbInternals.closeAccount(accountId); // the sync engine leaves its databases first
@@ -330,6 +335,11 @@ extension _FluentDbAccountRemoval on FluentDb {
     FluentLog.info('${FluentAccountIds.label(accountId)} starts clean; the unsent changes of its last sign-out are still sent from ${FluentAccountIds.label(key)}.', tag: _FluentDbAccounts._tag);
   }
 
+  /// Whether a database file of [accountId], or a side file of one, exists.
+  Future<bool> _anyFileOf(String accountId) async => (await _accountFiles(accountId)).any(
+    (path) => ['', ..._FluentDbAccounts._sideFiles].any((part) => File('$path$part').existsSync()),
+  );
+
   /// The database files of [accountId] paired with those of [key], per account group kept in a file.
   Future<List<({String from, String to})>> _splitFiles(String accountId, String key) async {
     final List<String> from = await _accountFiles(accountId);
@@ -350,7 +360,8 @@ extension _FluentDbAccountRemoval on FluentDb {
     }
   }
 
-  /// At start: finishes the splits a crash interrupted ([_splitRetired]): files not moved yet move (unless a background
+  /// At start: finishes the splits a crash interrupted ([_splitRetired]): half-moved files are brought together
+  /// ([_FluentDbAccounts._finishRename]), files not moved yet move (unless a background
   /// worker syncs them now: later), every moved file is claimed for its key, then the key drains on as a retired
   /// account and the user's id is a new account. A main file already at the key's name wins: a file at the user's name
   /// next to it is the new account's.
@@ -360,6 +371,9 @@ extension _FluentDbAccountRemoval on FluentDb {
       try {
         final List<({String from, String to})> files = await _splitFiles(accountId, key);
         _FluentDbAccountStatus._forgetClosedCounts([for (final f in files) ...[f.from, f.to]]);
+        for (final ({String from, String to}) f in files) {
+          _FluentDbAccounts._finishRename(f.from, f.to); // before the worker check opens a file
+        }
         bool held = false;
         for (final ({String from, String to}) f in files) {
           if (!File(f.to).existsSync() && await _fileHeldByWorker(f.from)) held = true;

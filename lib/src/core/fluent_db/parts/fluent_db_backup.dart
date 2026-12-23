@@ -4,8 +4,8 @@
 
 part of '../fluent_db.dart';
 
-/// [FluentDb.checkpoint] and [FluentDb.backup]: merging the write-ahead log into the database file, and copying that
-/// file while the queue is paused.
+/// [FluentDb.checkpoint] and [FluentDb.backup]: merging the write-ahead log into the database file, and copying the
+/// database while the queue is paused.
 extension _FluentDbBackup on FluentDb {
   /// `PRAGMA wal_checkpoint(TRUNCATE)` on the main connection of [dbName]: merges the log into the file and empties
   /// it. `true` when the whole log was merged (also without a log: not WAL, in memory), `false` when a reader of
@@ -39,6 +39,37 @@ extension _FluentDbBackup on FluentDb {
     return complete! as bool;
   });
 
+  /// Writes a copy of the open database of [database] to [partial]. SQLite writes it (`VACUUM INTO`): opening the
+  /// live file for a plain copy and closing it again drops the locks SQLite holds on it in the whole process, and a
+  /// copy of a WAL file cannot be opened read-only on iOS. SQLite before 3.27 (Android 10 and older) has no
+  /// `VACUUM INTO`: the file is copied there and switched to a rollback journal.
+  static Future<void> _copyDatabase(Database database, String dbName, String partial) async {
+    bool vacuumed = true;
+    try {
+      await database.execute('VACUUM INTO ?', [partial]);
+    } on DatabaseException catch (e) {
+      if (!'$e'.contains('syntax error')) throw FileSystemException('The backup of "$dbName" could not be written: ${FluentLog.redact('$e')}', partial);
+      vacuumed = false;
+      await File(database.path).copy(partial);
+    }
+    // `VACUUM` may renumber the rowids of tables without an INTEGER PRIMARY KEY: their indexes are rebuilt in the copy.
+    final List<String> rebuild = [
+      if (vacuumed)
+        for (final FluentProvider p in FluentDbInternals.providersOf(dbName))
+          if (p.fullTextNeedsRebuildAfterVacuum) '__fluent_fts_${p.tableName}'.quotedIdentifier,
+    ];
+    if (vacuumed && rebuild.isEmpty) return;
+    await database.execute('ATTACH DATABASE ? AS __fluent_backup', [partial]);
+    try {
+      if (!vacuumed) await database.rawQuery('PRAGMA __fluent_backup.journal_mode = DELETE');
+      for (final String fts in rebuild) {
+        await database.execute("INSERT INTO __fluent_backup.$fts($fts) VALUES ('rebuild')");
+      }
+    } finally {
+      await database.execute('DETACH DATABASE __fluent_backup');
+    }
+  }
+
   /// [FluentDb.backup].
   static Future<void> _backup(String to, FluentDbKey? dbKey) => Future.sync(() async {
     final String dbName = FluentDb._transactionDbName(dbKey);
@@ -58,14 +89,17 @@ extension _FluentDbBackup on FluentDb {
     if (File(to).absolute.path == File(database.path).absolute.path) {
       throw FluentLog.raise(FluentArgumentException('to', 'the backup path is the database file itself.', hint: 'Pass another path, e.g. join(await getTemporaryDirectory(), "backup.db").'), tag: 'FluentDb:backup');
     }
-    final String partial = '$to.partial';
+    final String partial = File('$to.partial').absolute.path;
+    if (!File(partial).parent.existsSync()) throw FileSystemException('The folder of the backup does not exist', to);
     // A pause the caller already holds stays theirs: backup neither pauses again nor resumes it at the end.
     final bool callerPaused = FluentEngine().isQueuePaused(dbName);
     if (!callerPaused) await FluentDb.pauseQueue(dbKey: FluentDbKey(dbName)); // drains the running calls, holds the later ones
     try {
-      // Without the checkpoint the newest rows are only in the -wal file, and a copy of the .db file lacks them.
+      final File stale = File(partial); // left by a crash: VACUUM INTO refuses an existing file
+      if (stale.existsSync()) stale.deleteSync();
+      // Keeps the log small, and the plain copy of old SQLite needs every row in the file.
       await _checkpointNow(database, dbName);
-      await File(database.path).copy(partial);
+      await _copyDatabase(database, dbName, partial);
       await File(partial).rename(to); // a half-written backup never has the final name
     } finally {
       if (!callerPaused) FluentDb.resumeQueue(dbKey: FluentDbKey(dbName));

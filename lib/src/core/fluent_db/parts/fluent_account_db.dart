@@ -75,6 +75,16 @@ final class FluentAccountDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
   }) => FluentDb.findFirst<T>(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, account: accountId);
 
+  /// [FluentDb.findLast] in [accountId].
+  Future<T?> findLast<T extends FluentStorable>({
+    FluentFilter? where,
+    String? orderBy,
+    bool includeExpired = false,
+    FluentLoad relations = FluentLoad.eager,
+    int maxDepth = 1,
+    ExecutionPolicy policy = const ExecutionPolicy(),
+  }) => FluentDb.findLast<T>(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, account: accountId);
+
   /// [FluentDb.findAll] in [accountId].
   Future<List<T>> findAll<T extends FluentStorable>({
     String? orderBy,

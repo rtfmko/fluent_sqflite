@@ -5,6 +5,7 @@
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -523,7 +524,10 @@ class OpenTracker {
     final DatabaseFactory tracking = buildDatabaseFactory(
       tag: 'tracking',
       invokeMethod: (String method, [Object? arguments]) async {
-        final Object? result = await (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+        // Through the inner factory's error wrapping, as in `test/helpers/faults.dart`: the plugin throws a
+        // PlatformException, which only that wrapping turns into a DatabaseException.
+        Future<Object?> call() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+        final Object? result = await (inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call) : call());
         if (method == 'openDatabase') tracker.open.add(result is Map ? result['id'] : result);
         if (method == 'closeDatabase' && arguments is Map) tracker.open.remove(arguments['id']);
         return result;

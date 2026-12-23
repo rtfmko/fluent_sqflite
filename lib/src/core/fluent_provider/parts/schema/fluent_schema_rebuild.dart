@@ -422,6 +422,15 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
         continue;
       }
 
+      // Android and iOS would run only the first statement and mark the step applied. Not a FluentSchemaException:
+      // resetOnSchemaError must not delete the file over a mistake in the app's code.
+      if (step.rawSql.any(_FluentReadOnlySql.isSeveralStatements)) {
+        throw FluentArgumentException(
+          'rawSql',
+          'Migration step "$label" of "$tableName" has several statements in one string: Android and iOS would run only the first.',
+          hint: "Give each statement its own entry: rawSql: ['UPDATE ...', 'DELETE ...'].",
+        );
+      }
       try {
         for (final String sql in step.rawSql) {
           FluentLog.sql(sql, tag: '$tableName:migration');

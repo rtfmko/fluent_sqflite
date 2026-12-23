@@ -331,7 +331,7 @@ void main() {
         't',
         TableSpec(
           columns: cols,
-          migrations: [FluentDbMigration(version: 1, onMigrate: (txn) async => throw StateError('the busy list is empty'))],
+          migrations: const [FluentDbMigration(version: 1, rawSql: ['UPDATE busy_list SET a = 1'])],
         ),
       );
       await db.restart([failing], resetOnSchemaError: true);

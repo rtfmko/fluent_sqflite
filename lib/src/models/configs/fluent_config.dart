@@ -85,7 +85,7 @@ class FluentConfig {
   /// fallback). A database or a table may override it.
   final FluentFullText fullText;
 
-  /// Extra read-only connections per database (0–4) that run reads at the same time; `null` (default): 2, or sized by
+  /// Extra read-only connections per database (0 or more; more than 4 rarely helps) that run reads at the same time; `null` (default): 2, or sized by
   /// the device's cores with `FluentTuning.readConnections`. A database may
   /// override it (`FluentDbConfig.readConnections`).
   ///
@@ -110,6 +110,16 @@ class FluentConfig {
   /// ignored with a `configFallback` warning.
   final int? bigValueBytes;
 
+  /// Android: whether every page of a database file is checked (`PRAGMA quick_check`, read-only) before the file is
+  /// opened (default `true`). Android deletes the whole file as soon as a call meets a damaged page; with the check such
+  /// a file fails `init` with `databaseCorrupt` and stays on disk, so its data can still be recovered.
+  ///
+  /// It costs 1 to 10 ms per MB at every open (Galaxy S22 Ultra: 0.1 to 0.5 s for 100 MB). With `false` only the header,
+  /// the size and the schema are checked (about 10 ms for any size), damage elsewhere can cost the whole file, and a
+  /// `fileCheckOff` warning says so (mute it with `FluentDb.setupLogging(mute: {'fileCheckOff:*'})`). A database may
+  /// override it. No effect on other platforms, which keep a damaged file.
+  final bool fullFileCheck;
+
   /// Creates the library settings; every value has a default tuned for apps.
   const FluentConfig({
     this.transactionWatchdog = const Duration(seconds: 2),
@@ -128,6 +138,7 @@ class FluentConfig {
     this.readConnections,
     this.batchKeys = FluentBatchKeys.fromRows,
     this.bigValueBytes,
+    this.fullFileCheck = true,
   });
 
   /// The shortest [trashPurgeInterval] / [optimizeInterval] (1 s): a shorter one would run its job again as soon as
@@ -137,7 +148,7 @@ class FluentConfig {
   /// This config with every interval that cannot work (zero or negative: a timer that never waits, a watchdog that
   /// fires at once) replaced by its default, and maintenance intervals below [minMaintenanceInterval] raised to it;
   /// [onFixed] hears each replacement of an interval (`name`, the bad value, the value used), [onReaders] a
-  /// `readConnections` outside 0 to 4 (the bad value, the value used).
+  /// a negative `readConnections` (the bad value, the value used).
   @internal
   FluentConfig withSafeIntervals(void Function(String name, Duration bad, Duration fallback) onFixed, {void Function(int bad, int used)? onReaders}) {
     const FluentConfig defaults = FluentConfig();
@@ -160,7 +171,7 @@ class FluentConfig {
     final Duration? purge = check('trashPurgeInterval', trashPurgeInterval, defaults.trashPurgeInterval, min: minMaintenanceInterval);
     final Duration? optimize = check('optimizeInterval', optimizeInterval, defaults.optimizeInterval, min: minMaintenanceInterval);
     final int? readers = readConnections;
-    final int? safeReaders = readers?.clamp(0, 4);
+    final int? safeReaders = readers == null || readers >= 0 ? readers : 0;
     if (readers != null && safeReaders != readers) {
       onReaders?.call(readers, safeReaders!);
     }
@@ -182,6 +193,7 @@ class FluentConfig {
       readConnections: safeReaders,
       batchKeys: batchKeys,
       bigValueBytes: bigValueBytes,
+      fullFileCheck: fullFileCheck,
     );
   }
 }

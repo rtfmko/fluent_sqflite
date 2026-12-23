@@ -4,7 +4,13 @@
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart' show databaseFactory;
 import 'package:sqflite_common/sqlite_api.dart';
+import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
+import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryOrNull;
+
+import '../../helpers/old_sqlite.dart';
 
 class HTTPAuthor extends FluentStorable {
   HTTPAuthor({this.id, required this.name});
@@ -189,6 +195,58 @@ void main() {
       return db;
     }
 
+    test('on SQLite before 3.25 (Android 10 and older) the link columns are renamed by copying the link table', () async {
+      final FluentTestDb db = await legacyDatabase('r3_names_old_sqlite');
+      final String? version = fluentSqliteVersions[databaseFactory];
+      fluentSqliteVersions[databaseFactory] = '3.22.0'; // no ALTER TABLE ... RENAME COLUMN
+      addTearDown(() => fluentSqliteVersions[databaseFactory] = version);
+      final List<FluentProvider> list = providers();
+      await db.restart(list);
+      final Note2Provider notes = list[3] as Note2Provider;
+      expect(await _columns(notes.db, 'label_note2'), {'note2_id', 'label_id'});
+      final Note2 note = (await notes.findAll()).single;
+      expect([for (final Label l in (await notes.loadRelations(note, names: ['labels'])).labels!) l.text], ['l1', 'l2']);
+      expect(await notes.db.rawQuery('PRAGMA foreign_key_list(label_note2)'), hasLength(2));
+      expect(await notes.db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'label_note2' AND sql IS NOT NULL"), isNotEmpty);
+      await db.close();
+    });
+
+    test('on SQLite before 3.25 the app trigger on a copied link table stays and follows the new column names', () async {
+      final FluentTestDb db = await legacyDatabase('r3_names_old_trigger');
+      final Database legacy = FluentDb.providerOf<Label>().db;
+      await legacy.execute('CREATE TABLE link_log (note INTEGER)');
+      await legacy.execute('CREATE TRIGGER link_logged AFTER INSERT ON label_note_2 BEGIN INSERT INTO link_log VALUES (NEW.note_2_id); END');
+      final String? version = fluentSqliteVersions[databaseFactory];
+      fluentSqliteVersions[databaseFactory] = '3.22.0';
+      addTearDown(() => fluentSqliteVersions[databaseFactory] = version);
+      final List<FluentProvider> list = providers();
+      await db.restart(list);
+      final Note2Provider notes = list[3] as Note2Provider;
+      expect(await notes.db.rawQuery('SELECT * FROM link_log'), isEmpty, reason: 'the copy of the rows does not fire it');
+      await notes.save(Note2(title: 'Second', labels: [Label(text: 'l3')]));
+      expect(await notes.db.rawQuery('SELECT * FROM link_log'), hasLength(1));
+      await db.close();
+    });
+
+    test('where RENAME TO leaves references alone (Android), links are still written after the upgrade', () async {
+      final FluentTestDb db = await legacyDatabase('r3_names_legacy_alter');
+      final DatabaseFactory plain = databaseFactory;
+      final DatabaseFactory legacy = _legacyAlterTable(plain);
+      await legacy.setDatabasesPath(await plain.getDatabasesPath());
+      databaseFactoryOrNull = legacy;
+      addTearDown(() => databaseFactoryOrNull = plain);
+      final List<FluentProvider> list = providers();
+      await db.restart(list);
+      final Note2Provider notes = list[3] as Note2Provider;
+      // Before 3.26 there is no such pragma: that is how SQLite behaves there by itself.
+      final List<Map<String, Object?>> pragma = await notes.db.rawQuery('PRAGMA legacy_alter_table');
+      if (await sqliteAtLeast(26)) expect(pragma.single.values.single, 1, reason: 'the platform behaviour is in force');
+      expect({for (final Map<String, Object?> r in await notes.db.rawQuery('PRAGMA foreign_key_list(label_note2)')) r['table']}, {'note2', 'label'});
+      await notes.save(Note2(title: 'Second', labels: [Label(text: 'l3')]));
+      expect([for (final Note2 n in await notes.findAll(orderBy: 'id')) n.labels!.length], [2, 1]);
+      await db.close();
+    });
+
     test('the start renames tables, columns, link tables and type values; data and relations stay', () async {
       final FluentTestDb db = await legacyDatabase('r3_names_adopt');
       final List<FluentProvider> list = providers();
@@ -251,3 +309,18 @@ void main() {
 Future<Set<String>> _columns(DatabaseExecutor db, String table) async => {
   for (final Map<String, Object?> r in await db.rawQuery('PRAGMA table_info("$table")')) r['name']! as String,
 };
+
+/// [inner] with `legacy_alter_table` on for every database, as Android builds its SQLite.
+DatabaseFactory _legacyAlterTable(DatabaseFactory inner) => buildDatabaseFactory(
+  tag: 'legacyAlter',
+  invokeMethod: (String method, [Object? arguments]) async {
+    Future<Object?> invoke(String method, Object? arguments) {
+      Future<Object?> call() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
+      return inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call) : call();
+    }
+
+    final Object? result = await invoke(method, arguments);
+    if (method == 'openDatabase') await invoke('execute', {'id': result is Map ? result['id'] : result, 'sql': 'PRAGMA legacy_alter_table = 1'});
+    return result;
+  },
+);

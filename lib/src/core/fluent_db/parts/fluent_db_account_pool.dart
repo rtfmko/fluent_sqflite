@@ -20,7 +20,9 @@ part of '../fluent_db.dart';
 extension _FluentDbAccountPool on FluentDb {
   static const String _tag = 'FluentAccounts:pool';
 
-  /// The most connections the library keeps open at once, its reserve (the account registry) included.
+  /// The most connections the library keeps open at once, its reserve (the account registry) included, with the usual
+  /// `maxOpen`. A `maxOpen` above [FluentAccountsConfig.maxOpenLimit] raises it by as much ([_connectionLimit]), so the
+  /// asked accounts can really stay open.
   static const int connectionBudget = 32;
 
   /// The page cache of an inactive account's database (KiB).
@@ -29,23 +31,34 @@ extension _FluentDbAccountPool on FluentDb {
   /// How long an account with unsent changes stays open before it is looked at again.
   static const Duration unsentRecheck = Duration(minutes: 1);
 
-  /// Takes the pool settings of `init` (clamped, with a warning) and starts following the app's lifecycle.
+  /// Takes the pool settings of `init` and starts following the app's lifecycle. Large values are used as given, with a
+  /// `costlySetting` warning; only values that cannot work (`maxOpen` below 1) are replaced.
   void _configurePool(FluentAccountsConfig config) {
-    _maxOpen = config.maxOpen.clamp(1, FluentAccountsConfig.maxOpenLimit);
+    _maxOpen = math.max(1, config.maxOpen);
     if (_maxOpen != config.maxOpen) {
       FluentLog.issue(
         FluentIssueKind.configFallback,
         'FluentAccountsConfig(maxOpen: ${config.maxOpen}) is out of range; $_maxOpen is used.',
         tag: _tag,
-        hint: 'Use 1..${FluentAccountsConfig.maxOpenLimit}: every open account costs a connection, its page cache and file handles.',
+        hint: 'Use 1 or more: the active account is always open.',
+      );
+    }
+    if (_maxOpen > FluentAccountsConfig.maxOpenLimit) {
+      FluentLog.issue(
+        FluentIssueKind.costlySetting,
+        'FluentAccountsConfig(maxOpen: $_maxOpen) keeps more than ${FluentAccountsConfig.maxOpenLimit} accounts open.',
+        subject: 'maxOpen',
+        tag: _tag,
+        hint: 'Every open account costs a connection, its page cache and file handles. A closed one opens again fast on its next call.',
       );
     }
     final Duration? idle = config.closeIdleAfter;
-    _closeIdleAfter = idle == null || idle <= Duration.zero ? Duration.zero : (idle > FluentAccountsConfig.closeIdleLimit ? FluentAccountsConfig.closeIdleLimit : idle);
-    if (idle != null && idle > FluentAccountsConfig.closeIdleLimit) {
+    _closeIdleAfter = idle == null || idle <= Duration.zero ? Duration.zero : idle;
+    if (_closeIdleAfter > FluentAccountsConfig.closeIdleLimit) {
       FluentLog.issue(
-        FluentIssueKind.configFallback,
-        'FluentAccountsConfig(closeIdleAfter: $idle) is longer than ${FluentAccountsConfig.closeIdleLimit.inMinutes} min; ${FluentAccountsConfig.closeIdleLimit.inMinutes} min is used.',
+        FluentIssueKind.costlySetting,
+        'FluentAccountsConfig(closeIdleAfter: $idle) is longer than ${FluentAccountsConfig.closeIdleLimit.inMinutes} min.',
+        subject: 'closeIdleAfter',
         tag: _tag,
         hint: 'An idle account opens again fast on its next call; keeping it open longer only holds memory.',
       );
@@ -69,8 +82,11 @@ extension _FluentDbAccountPool on FluentDb {
     return n;
   }
 
-  /// Whether more accounts are open than [FluentDb._maxOpen], or more connections than [connectionBudget].
-  bool _overLimit() => _openAccounts().length > _maxOpen || _connectionCount() > connectionBudget;
+  /// [connectionBudget], raised for a `maxOpen` above the usual range.
+  int get _connectionLimit => connectionBudget + math.max(0, _maxOpen - FluentAccountsConfig.maxOpenLimit);
+
+  /// Whether more accounts are open than [FluentDb._maxOpen], or more connections than [_connectionLimit].
+  bool _overLimit() => _openAccounts().length > _maxOpen || _connectionCount() > _connectionLimit;
 
   /// Whether the pool manages accounts in this run (account groups, not a background worker, initialized).
   bool get _poolActive => _accountGroups.isNotEmpty && !FluentLifecycleHooks.workerMode && _isInitialized;
@@ -182,7 +198,7 @@ extension _FluentDbAccountPool on FluentDb {
   /// The `accountsOverLimit` warning (once per run).
   void _reportOverLimit() => FluentLog.issue(
     FluentIssueKind.accountsOverLimit,
-    '${_openAccounts().length} accounts are open (maxOpen: $_maxOpen, ${_connectionCount()} of $connectionBudget connections) and none of the others can close now.',
+    '${_openAccounts().length} accounts are open (maxOpen: $_maxOpen, ${_connectionCount()} of $_connectionLimit connections) and none of the others can close now.',
     tag: _tag,
     hint: 'Each closes when it becomes idle (no calls, unsent changes or watches). Cancel watches of accounts no longer shown, or raise FluentAccountsConfig(maxOpen: ...).',
   );
@@ -234,8 +250,8 @@ extension _FluentDbAccountPool on FluentDb {
     try {
       final FluentGroup? group = FluentDb._lastConfig?.where((g) => g.dbKey.dbName == name).firstOrNull;
       final Database? main = _groupedRegistry[name]?.all.map((p) => p.dbOrNull).whereType<Database>().firstOrNull;
-      if (group == null || main == null || !main.isOpen) return;
-      final List<Database> readers = await _openReadConnections(group, main, FluentDb._lastFluentConfig);
+      if (group == null || main == null || !main.isOpen || _closingDbs.contains(name)) return;
+      final List<Database> readers = await _openReadConnections(group, FluentDb._lastFluentConfig);
       if (readers.isEmpty) {
         _noReaders.add(name); // none configured, in memory, no WAL or failed (reported once): not tried again
         return;
@@ -248,6 +264,8 @@ extension _FluentDbAccountPool on FluentDb {
         return;
       }
       FluentEngine().attachReaders(name, readers);
+    } on FluentCancelledException {
+      // closing: nothing to keep, nothing to remember
     } catch (e, st) {
       FluentLog.report(e, stackTrace: st, tag: _tag);
     }

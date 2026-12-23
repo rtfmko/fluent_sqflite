@@ -71,7 +71,7 @@ extension _FluentDbAccountStatus on FluentDb {
           FluentDbInternals.countedThroughFile++;
           // As an account operation: a deletion must not run into this open file.
           await _accountOp(() async {
-            final String path = join(g.directory ?? await getDatabasesPath(), '$db.db');
+            final String path = await FluentLifecycleHooks.databasePath(g.directory, db);
             final ({int pending, List<Map<String, Object?>> outbox}) closed = await _countFile(path, db, g);
             pending += closed.pending;
             addOutbox(closed.outbox);

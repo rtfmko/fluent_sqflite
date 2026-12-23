@@ -29,7 +29,7 @@ extension _FluentRelationFilter<T extends FluentStorable> on FluentProvider<T> {
   /// [filter] with its related conditions written out as SQL; [outer] is how the statement names this table.
   /// The arguments keep their columns: pass them through [_sqlArgs] before they reach SQLite.
   FluentFilter _resolveRelated(FluentFilter filter, [String? outer, _AliasCounter? aliases]) => filter.deferred.isEmpty
-      ? filter
+      ? filter.sealed
       : _resolveClause(filter.whereClause, filter.whereArgs, filter.deferred, outer ?? tableName.quotedIdentifier, aliases ?? _AliasCounter());
 
   FluentFilter _resolveClause(String clause, List<Object?> args, List<FluentDeferredCondition> conditions, String outer, _AliasCounter aliases) {
@@ -55,6 +55,10 @@ extension _FluentRelationFilter<T extends FluentStorable> on FluentProvider<T> {
       }
     }
 
+    // Every key condition fits alone; together with the rest they may not (old SQLite: 999 arguments a statement).
+    final int bound = conditions.fold(raw.length, (n, c) => n + (c is FluentKeyCondition ? c.ids.length * primaryKeyColumns.length : 0));
+    final bool keysToTables = bound > FluentFilterInternals.maxListArguments;
+
     int argIndex = 0;
     int pos = 0;
     for (final RegExpMatch m in FluentFilterInternals.marker.allMatches(clause)) {
@@ -66,7 +70,7 @@ extension _FluentRelationFilter<T extends FluentStorable> on FluentProvider<T> {
       final FluentFilter condition = switch (conditions[int.parse(m[1]!)]) {
         final FluentRelatedCondition related => _relatedSql(related, outer, aliases),
         final FluentSearchCondition search => _searchSql(search, outer),
-        final FluentKeyCondition keys => _idsSql(keys),
+        final FluentKeyCondition keys => _idsSql(keys, table: keysToTables),
         final FluentListCondition list => _listSql(list),
       };
       sql.write(condition.whereClause);

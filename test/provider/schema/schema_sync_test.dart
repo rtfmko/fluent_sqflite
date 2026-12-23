@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../helpers/dqs_factory.dart';
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/query_counter.dart';
 import '../../helpers/schema_models.dart';
 
@@ -153,7 +154,7 @@ void main() {
       try {
         final v2 = DynamicProvider('t', cols(() => [FluentDbColumn.text('name')]));
         await db.restart([v2]);
-        expect(counter.statements.where((s) => s.contains('__fluent_tmp_')), isEmpty, reason: 'no rebuild');
+        expect(counter.statements.any((s) => s.contains('__fluent_tmp_')), !await sqliteAtLeast(25), reason: 'no rebuild where RENAME COLUMN exists (3.25)');
         expect((await v2.db.query('t')).single['__fluent_removed_note_r2'], 'secret');
       } finally {
         counter.uninstall();

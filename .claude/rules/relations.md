@@ -6,6 +6,10 @@ paths:
 
 # Relations
 
+- `maxDepth` has no cap: past level 8 the reader tracks each row's ancestors (`_inherit`) and does not load the
+  relations of a row that is its own ancestor. Child rows of a query result are new instances on every access: pass
+  per-row data as a list aligned by index, not by an `Expando` on the fetched map.
+
 - Relations: users declare `FluentRelation` (`one` / `oneOwned` / `many` / `manyToMany` / `through` / `oneOf`, full
   constructor or shortcuts) in `FluentRelations.relations` on the model, or not at all: `_findRelations` turns
   `buildJson` fields holding stored models into `auto` declarations (`autoRelations` setting; the sample decides,

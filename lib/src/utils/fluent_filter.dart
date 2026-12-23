@@ -47,9 +47,25 @@ class FluentFilter {
   /// ```dart
   /// FluentFilter('"price" * "qty" > ?', [100]);
   /// ```
-  const FluentFilter(this.whereClause, [List<Object?> whereArgs = const []]) : _args = whereArgs, _deferred = const [];
+  const FluentFilter(this.whereClause, [List<Object?> whereArgs = const []]) : _args = whereArgs, _deferred = const [], _op = null, _list = null, _rebuild = null;
 
-  FluentFilter._withDeferred(this.whereClause, this._args, this._deferred);
+  FluentFilter._withDeferred(this.whereClause, this._args, this._deferred, [this._op, this._rebuild]) : _list = null;
+
+  FluentFilter._joined(this.whereClause, this._args, this._op, [this._rebuild]) : _deferred = const [], _list = null;
+
+  FluentFilter._ofList(this.whereClause, this._args, FluentListCondition this._list) : _deferred = const [], _op = null, _rebuild = null;
+
+  /// The operator that joins the top level of [whereClause] (`'AND'` / `'OR'`), or `null` when it is one condition.
+  /// A chain of one operator stays flat: SQLite before 3.46 (Android 14 and older) has a fixed parser stack that about
+  /// 90 nested parentheses overflow.
+  final String? _op;
+
+  /// Set on a short [inList] / [notInList]: the same condition as a list a task can keep in a temporary table, taken
+  /// when a joined filter would bind more than [FluentFilterInternals.maxListArguments] arguments.
+  final FluentListCondition? _list;
+
+  /// Builds this filter again with its lists in temporary tables; `null` when it holds no list to move.
+  final FluentFilter Function()? _rebuild;
 
   /// The arguments of the placeholders in [whereClause], read as SQLite values with the default table settings.
   ///
@@ -122,7 +138,26 @@ class FluentFilter {
   /// connection, so old SQLite versions (at most 999 arguments per statement) take them too.
   static FluentFilter ids(Iterable<Object?> ids) => _single(FluentKeyCondition(List.unmodifiable(ids)));
 
-  static FluentFilter _single(FluentDeferredCondition condition) => FluentFilter._withDeferred('\u00010\u0001', const [], [condition]);
+  static FluentFilter _single(FluentDeferredCondition condition) => FluentFilter._withDeferred(
+    '\u00010\u0001',
+    const [],
+    [condition],
+    null,
+    condition is FluentRelatedCondition && condition.where != null
+        ? () => _single(FluentRelatedCondition(condition.relation, condition.where!._asTableList(), condition.mode, min: condition.min, max: condition.max, type: condition.type))
+        : null,
+  );
+
+  /// The arguments this filter binds in its statement: its own, the keys of [ids] and those of related conditions.
+  /// Lists already moved to temporary tables bind none.
+  int get _bound => _deferred.fold(
+    _args.length,
+    (n, c) => n + switch (c) {
+      FluentKeyCondition() => c.ids.length,
+      FluentRelatedCondition() => c.where?._bound ?? 0,
+      _ => 0,
+    },
+  );
 
   /// [other]'s clause with its markers moved behind this filter's ones.
   String _shifted(FluentFilter other) => _deferred.isEmpty || other._deferred.isEmpty
@@ -130,11 +165,26 @@ class FluentFilter {
       : other.whereClause.replaceAllMapped(_relatedMarker, (m) => '\u0001${int.parse(m[1]!) + _deferred.length}\u0001');
 
   FluentFilter _join(String op, FluentFilter other) {
-    final String clause = '($whereClause) $op (${_shifted(other)})';
-    final List<Object?> args = FluentFilterArgs.concat(_args, other._args);
-    if (_deferred.isEmpty && other._deferred.isEmpty) return FluentFilter(clause, args);
-    return FluentFilter._withDeferred(clause, args, [..._deferred, ...other._deferred]);
+    // Old SQLite takes 999 arguments per statement: once the whole filter binds more than one list may, the lists of a
+    // side (however deeply they are nested) move to temporary tables.
+    bool tooMany(FluentFilter a, FluentFilter b) => a._bound + b._bound > FluentFilterInternals.maxListArguments;
+    FluentFilter left = this;
+    FluentFilter right = other;
+    if (tooMany(left, right)) right = right._asTableList();
+    if (tooMany(left, right)) left = left._asTableList();
+    final String shifted = left._shifted(right);
+    final String clause = '${left._op == op ? left.whereClause : '(${left.whereClause})'} $op ${right._op == op ? shifted : '($shifted)'}';
+    final List<Object?> args = FluentFilterArgs.concat(left._args, right._args);
+    FluentFilter Function()? rebuild;
+    if (left._canMove || right._canMove) rebuild = () => left._asTableList()._join(op, right._asTableList());
+    if (left._deferred.isEmpty && right._deferred.isEmpty) return FluentFilter._joined(clause, args, op, rebuild);
+    return FluentFilter._withDeferred(clause, args, [...left._deferred, ...right._deferred], op, rebuild);
   }
+
+  bool get _canMove => _list != null || _rebuild != null;
+
+  /// This filter with every list it holds compared through a temporary table.
+  FluentFilter _asTableList() => _list != null ? _single(_list) : _rebuild?.call() ?? this;
 
   /// A value-complete text of this filter (clause, typed argument values, deferred conditions) for read collapsing;
   /// unlike [description] it holds every value.
@@ -237,7 +287,8 @@ class FluentFilter {
   static FluentFilter not(FluentFilter filter) {
     if (filter.whereClause.isEmpty) return const FluentFilter('1 = 0');
     final String clause = 'NOT (${filter.whereClause})';
-    return filter._deferred.isEmpty ? FluentFilter(clause, filter._args) : FluentFilter._withDeferred(clause, filter._args, filter._deferred);
+    final FluentFilter Function()? rebuild = filter._canMove ? () => not(filter._asTableList()) : null;
+    return filter._deferred.isEmpty ? FluentFilter._joined(clause, filter._args, null, rebuild) : FluentFilter._withDeferred(clause, filter._args, filter._deferred, null, rebuild);
   }
 
   /// Every one of [filters] ([and]); no filters match every row.
@@ -263,8 +314,8 @@ class FluentFilter {
 
   /// The SQL of the value at [path] inside the JSON column [column], to use as a column name:
   /// `FluentFilter.eq(FluentFilter.jsonPath('meta', 'address.city'), 'Kyiv')`. [path] is keys separated by dots, with
-  /// `[index]` for lists. Needs SQLite's JSON functions (iOS, desktop, Android 11+; older Android may lack them).
-  /// Such conditions cannot use an index.
+  /// `[index]` for lists. Needs SQLite's JSON functions (iOS, desktop, Android 14+; older Android may lack them: the
+  /// read then fails with a [FluentQueryException] that says so). Such conditions cannot use an index.
   static String jsonPath(String column, String path) {
     if (!_jsonPath.hasMatch(path)) {
       throw FluentArgumentException('path', 'a JSON path is keys of letters, digits and _ separated by dots, with [index] for lists, got "$path"', hint: "e.g. jsonPath('meta', 'tags[0].name')");
@@ -353,9 +404,11 @@ class FluentFilter {
   /// ```
   static FluentFilter inList(String column, List<Object> values, {FluentTableConfig? config}) {
     if (values.isEmpty) return const FluentFilter('1 = 0');
-    if (values.length > FluentFilterInternals.maxListArguments) return _single(FluentListCondition(column, _values(column, values, config)));
+    final List<Object?> args = _values(column, values, config);
+    final FluentListCondition list = FluentListCondition(column, args);
+    if (values.length > FluentFilterInternals.maxListArguments) return _single(list);
     final String placeholders = List.filled(values.length, '?').join(', ');
-    return FluentFilter('${column.quotedIfPlain} IN ($placeholders)', _values(column, values, config));
+    return FluentFilter._ofList('${column.quotedIfPlain} IN ($placeholders)', args, list);
   }
 
   /// Creates a condition where [column] value is NOT present in the given [values] list (`NOT IN (...)`).
@@ -369,9 +422,11 @@ class FluentFilter {
   /// ```
   static FluentFilter notInList(String column, List<Object> values, {FluentTableConfig? config}) {
     if (values.isEmpty) return const FluentFilter('1 = 1');
-    if (values.length > FluentFilterInternals.maxListArguments) return _single(FluentListCondition(column, _values(column, values, config), negated: true));
+    final List<Object?> args = _values(column, values, config);
+    final FluentListCondition list = FluentListCondition(column, args, negated: true);
+    if (values.length > FluentFilterInternals.maxListArguments) return _single(list);
     final String placeholders = List.filled(values.length, '?').join(', ');
-    return FluentFilter('${column.quotedIfPlain} NOT IN ($placeholders)', _values(column, values, config));
+    return FluentFilter._ofList('${column.quotedIfPlain} NOT IN ($placeholders)', args, list);
   }
 
   /// A `LIKE` pattern: `%` and `_` in [value] are wildcards (for plain text use [contains], [startsWith] or
@@ -652,6 +707,10 @@ class FluentFilterArgs extends ListBase<Object?> {
 extension FluentFilterInternals on FluentFilter {
   /// Conditions resolved by the provider that runs the query; the clause holds a marker for each one.
   List<FluentDeferredCondition> get deferred => _deferred;
+
+  /// This filter as the SQL of a task: a short list no longer moves into a temporary table when the library joins its
+  /// own conditions to it later (nothing would resolve the marker then).
+  FluentFilter get sealed => _canMove ? FluentFilter._joined(whereClause, _args, null) : this;
 
   /// The marker of a deferred condition in the clause (its index in [deferred]).
   static RegExp get marker => FluentFilter._relatedMarker;

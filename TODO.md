@@ -30,7 +30,6 @@ hint and continue, never crash the host app, no destructive self-healing, docume
 ### Planned
 - [ ] The secrets store (`fluent_sqflite_background`) keeps its own busy loop (100 ms native, Dart retries up to 10 s) and opens without `busyKey`: move it to `FluentBusyWait`.
 - [ ] Device-verify `INSERT ... RETURNING` through `execute` (a query now) on Android, and `FluentDb.backup` on a device (see "dev.11: backup / restore").
-- [ ] `_renameDb` (account moves) has no direct test.
 - [ ] **Release** (nothing happens without the owner's word), in this order: iPhone day, then the first green `ci.yml` and `fuzz.yml` on GitHub, then RTFM's guide review,
       then the version bump to 2.0.0 (library and both packages; `2.0.0-dev.N` to `2.0.0`, path dependencies to `fluent_sqflite: 2.0.0`, the test package the exact version,
       remove `publish_to: none`), the CHANGELOG heading with a short summary on top; publish the library first, then the packages.
@@ -44,9 +43,8 @@ hint and continue, never crash the host app, no destructive self-healing, docume
 
 ### dev.11: backup / restore
 Designed by the owner in dev.11; `FluentDb.backup` / `checkpoint` stay as they are until then. Gaps:
-- [ ] The `busy` result of the checkpoint is ignored: with a reader of another connection the copy silently misses the newest rows.
-- [ ] No protection from a writer in another isolate / worker / process during the copy (the pause is per isolate). Idea: `VACUUM INTO`
-      (a consistent snapshot), with a fallback where it is not available.
+- [ ] Android 10 and older only (no `VACUUM INTO`, the file is copied): the `busy` result of the checkpoint is ignored, a
+      writer in another isolate / process is not held off, and closing the copy's descriptor drops SQLite's locks.
 - [ ] No busy-wait / cancellation integration (`close` during a backup).
 - [ ] A raw `FileSystemException` instead of a typed Fluent exception (a test expects `FileSystemException` today).
 - [ ] An existing target is overwritten silently.
@@ -58,6 +56,9 @@ Designed by the owner in dev.11; `FluentDb.backup` / `checkpoint` stay as they a
       database, or restoring from the copy.
 
 ### Parked, low value or decided against
+- `PRAGMA optimize=0x10002` at open (dev.8.2 audit L2), measured and left out: the first run on a database that was never
+  analyzed took 10 ms (100k rows), 97 ms (40 tables of 20k) and 155 ms (5 tables of 300k) on a desktop, more on a phone;
+  0 ms afterwards. `optimize` still runs on the timer and at close.
 - `dart doc`: the ambiguous re-export warnings (`internal`, `utils`, `fluent_utils`, `fluent_sqflite_internal`) are accepted; revisit only if pub.dev shows a problem after the first publish.
 - Decided (sync engine 2): `keepSent` defaults to 7 days; state routes have `where`, event routes have `when`; the name `FluentSyncJob` is dropped.
 - A background worker's progress in `accountStatus`; the Kotlin Gradle Plugin of `workmanager_android` (wait for its update).

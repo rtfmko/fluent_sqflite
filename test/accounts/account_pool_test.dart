@@ -119,19 +119,35 @@ void main() {
       expect(issues.where((i) => i.kind == FluentIssueKind.configFallback && '${i.title} ${i.details}'.contains('maxOpen')), hasLength(1));
     });
 
-    test('maxOpen over 16 is 16', () async {
+    test('maxOpen over 16 is used, with a costlySetting warning; below 1 is 1', () async {
       await init(maxOpen: 40);
-      expect(issues.where((i) => i.kind == FluentIssueKind.configFallback && '${i.title} ${i.details}'.contains('16 is used')), hasLength(1));
+      expect(issues.where((i) => i.kind == FluentIssueKind.costlySetting && i.subject == 'maxOpen'), hasLength(1));
+      expect(issues.where((i) => i.kind == FluentIssueKind.configFallback), isEmpty);
+      for (int i = 0; i < 20; i++) {
+        await FluentDb.signIn('a$i');
+      }
+      await settle();
+      expect(FluentDbInternals.openAccounts, hasLength(20), reason: 'more than the old 16 stay open');
     });
 
-    test('closeIdleAfter over 10 min is 10 min, with a warning', () async {
+    test('maxOpen of 16 warns nothing', () async {
+      await init(maxOpen: 16);
+      expect(issues.where((i) => i.kind == FluentIssueKind.costlySetting), isEmpty);
+    });
+
+    test('maxOpen 0 is 1, with a warning', () async {
+      await init(maxOpen: 0);
+      expect(issues.where((i) => i.kind == FluentIssueKind.configFallback && '${i.title} ${i.details}'.contains('1 is used')), hasLength(1));
+    });
+
+    test('closeIdleAfter over 10 min is used, with a costlySetting warning', () async {
       await init(closeIdleAfter: const Duration(hours: 1));
-      expect(issues.where((i) => i.kind == FluentIssueKind.configFallback && '${i.title} ${i.details}'.contains('closeIdleAfter')), hasLength(1));
+      expect(issues.where((i) => i.kind == FluentIssueKind.costlySetting && i.subject == 'closeIdleAfter'), hasLength(1));
       clock.set(DateTime(2026, 6, 1, 12));
       await FluentDb.signIn('a');
       await FluentDb.signIn('b');
       await settle();
-      clock.advance(const Duration(minutes: 9, seconds: 59));
+      clock.advance(const Duration(minutes: 59, seconds: 59));
       await settle();
       expect(FluentDbInternals.openAccounts, {'a', 'b'});
       clock.advance(const Duration(seconds: 2));

@@ -196,8 +196,8 @@ and a background task can still send.
 |---|---|---|
 | `startAccount` | `FluentStartAccount.last` | who is active after `init` |
 | `drainFor` | 7 days | how long a retired account sends; `null`: forever |
-| `maxOpen` | 4 | accounts open at once (the active one counts); 1..16, outside: clamped with a warning |
-| `closeIdleAfter` | 5 min | an inactive account closes after being idle this long; `null` / zero: as soon as idle; at most 10 min |
+| `maxOpen` | 4 | accounts open at once (the active one counts), at least 1; above 16 it is used with a `costlySetting` warning and the budget of 32 connections grows with it |
+| `closeIdleAfter` | 5 min | an inactive account closes after being idle this long; `null` / zero: as soon as idle; above 10 min with a `costlySetting` warning |
 
 An inactive account closes when idle (nothing queued or running, nothing unsent, no watch), the one used longest ago
 first, also at once while more than `maxOpen` are open; never the active or a retired one (over the limit with only

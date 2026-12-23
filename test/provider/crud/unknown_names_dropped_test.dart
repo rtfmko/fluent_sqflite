@@ -11,6 +11,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/dqs_factory.dart';
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/schema_models.dart';
 
 void main() {
@@ -42,14 +43,14 @@ void main() {
     dqsNames.add('qty');
     // The same first call as the device test: a clause that passed while the column existed is remembered.
     expect(await items.count(where: FluentFilter.isNull('qty')), 0);
-    await items.db.execute('ALTER TABLE dropped_items DROP COLUMN qty'); // unquoted: the helper rewrites only quoted names
+    await dropColumn(items.db, 'dropped_items', 'qty'); // unquoted names: the DQS helper rewrites only quoted ones
     items.refreshSchema();
     await expectLater(items.count(where: FluentFilter.isNull('qty')), noSuchColumn('qty'));
   });
 
   test('a dropped column that the model still has is refused, not read as a string (find with an equality)', () async {
     dqsNames.add('qty');
-    await items.db.execute('ALTER TABLE dropped_items DROP COLUMN qty');
+    await dropColumn(items.db, 'dropped_items', 'qty');
     items.refreshSchema();
     await expectLater(items.find(where: FluentFilter.eq('qty', 2)), noSuchColumn('qty'));
   });
@@ -62,12 +63,12 @@ void main() {
 
   test('orderBy on a dropped column the model still has is refused, the other columns keep working', () async {
     dqsNames.add('qty');
-    await items.db.execute('ALTER TABLE dropped_items DROP COLUMN qty');
+    await dropColumn(items.db, 'dropped_items', 'qty');
     items.refreshSchema();
     await expectLater(items.find(orderBy: '"qty" DESC'), staleColumn('qty'));
     await expectLater(items.updateWhere(FluentFilter.eq('qty', 2), {'name': 'z'}), staleColumn('qty'));
     await expectLater(items.deleteWhere(FluentFilter.gt('qty', 0)), staleColumn('qty'));
-    expect(dqs.rewritten.where((s) => !s.startsWith('ALTER')), isEmpty, reason: 'no statement with "qty" reached SQLite');
+    expect(dqs.rewritten.where((s) => !s.startsWith('ALTER') && !s.contains('drop_column_tmp')), isEmpty, reason: 'no statement with "qty" reached SQLite');
     expect((await items.find(where: FluentFilter.eq('name', 'a'))).map((r) => r['id']), [1]);
     expect(await items.count(), 2, reason: 'nothing was changed or deleted');
   });
@@ -75,7 +76,7 @@ void main() {
   test('a dropped column is refused even when another table still has a column of that name', () async {
     dqsNames.add('qty');
     await items.db.execute('CREATE TABLE other_items (id INTEGER, qty INTEGER)');
-    await items.db.execute('ALTER TABLE dropped_items DROP COLUMN qty');
+    await dropColumn(items.db, 'dropped_items', 'qty');
     items.refreshSchema();
     await expectLater(items.count(where: FluentFilter.eq('qty', 2)), staleColumn('qty'));
     expect(dqs.rewritten.where((s) => s.contains('dropped_items') && !s.startsWith('ALTER')), isEmpty);
@@ -83,7 +84,7 @@ void main() {
 
   test('a dropped column is refused inside a transaction too, and the transaction rolls back', () async {
     dqsNames.add('qty');
-    await items.db.execute('ALTER TABLE dropped_items DROP COLUMN qty');
+    await dropColumn(items.db, 'dropped_items', 'qty');
     items.refreshSchema();
     await expectLater(
       FluentDb.transaction(() async {
@@ -96,7 +97,7 @@ void main() {
   });
 
   test('a column that comes back from outside is accepted again without refreshSchema', () async {
-    await items.db.execute('ALTER TABLE dropped_items DROP COLUMN qty');
+    await dropColumn(items.db, 'dropped_items', 'qty');
     items.refreshSchema();
     await expectLater(items.count(where: FluentFilter.isNull('qty')), staleColumn('qty'));
     await items.db.execute('ALTER TABLE dropped_items ADD COLUMN qty INTEGER');

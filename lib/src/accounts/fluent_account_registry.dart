@@ -119,9 +119,9 @@ final class FluentAccountRegistry {
     return _run('add', (db) => db.transaction((txn) async {
       final List<Map<String, Object?>> known = await txn.query(table.quotedIdentifier, where: '"id" = ?', whereArgs: [id]);
       if (known.isNotEmpty) {
-        if (metaJson != null) await txn.update(table.quotedIdentifier, {'"meta"': metaJson}, where: '"id" = ?', whereArgs: [id]);
-        final List<Map<String, Object?>> row = await txn.query(table.quotedIdentifier, where: '"id" = ?', whereArgs: [id]);
-        return (account: _account(row.first), created: false);
+        if (metaJson == null) return (account: _account(known.first), created: false);
+        await txn.update(table.quotedIdentifier, {'"meta"': metaJson}, where: '"id" = ?', whereArgs: [id]);
+        return (account: _account({...known.first, 'meta': metaJson}), created: false);
       }
       FluentAccountIds.checkNew(id); // a known id may hold SOH (stored before it became the drain-key separator)
       final List<Map<String, Object?>> clash = await txn.query(table.quotedIdentifier, columns: ['"id"'], where: '"hash" = ?', whereArgs: [short]);

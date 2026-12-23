@@ -110,6 +110,7 @@ void main() {
       expect(c.fullText, isNull);
       expect(c.diagnostics, isNull);
       expect(c.batchKeys, isNull);
+      expect(c.fullFileCheck, isNull);
       expect(c.busyTimeout, isNull, reason: 'no limit: a call waits as long as another connection holds the file');
     });
   });

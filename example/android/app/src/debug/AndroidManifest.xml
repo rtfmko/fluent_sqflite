@@ -4,4 +4,6 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- The device tests read rows of 20 MB and more; the default heap of an emulator (48 MB) cannot hold one. -->
+    <application android:largeHeap="true"/>
 </manifest>

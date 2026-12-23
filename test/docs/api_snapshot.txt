@@ -87,10 +87,11 @@ class FluentConfig
   Duration? get trashPurgeInterval
   ExecutionPolicy get defaultPolicy
   FluentBatchKeys get batchKeys
-  FluentConfig({Duration? transactionWatchdog = const Duration(seconds: 2), Duration? committedReadTimeout = const Duration(seconds: 30), Duration? pauseWatchdog = const Duration(seconds: 60), Duration? trashPurgeInterval = const Duration(hours: 24), Duration? optimizeInterval = const Duration(hours: 6), int sliceAfterRows = 300, Duration frameBudget = const Duration(milliseconds: 4), FluentDiagnostics diagnostics = FluentDiagnostics.recommend, ExecutionPolicy defaultPolicy = const ExecutionPolicy(), Duration trashRetention = const Duration(days: 7), bool indexReferences = true, bool autoRelations = true, FluentFullText fullText = FluentFullText.auto, int? readConnections, FluentBatchKeys batchKeys = FluentBatchKeys.fromRows, int? bigValueBytes})
+  FluentConfig({Duration? transactionWatchdog = const Duration(seconds: 2), Duration? committedReadTimeout = const Duration(seconds: 30), Duration? pauseWatchdog = const Duration(seconds: 60), Duration? trashPurgeInterval = const Duration(hours: 24), Duration? optimizeInterval = const Duration(hours: 6), int sliceAfterRows = 300, Duration frameBudget = const Duration(milliseconds: 4), FluentDiagnostics diagnostics = FluentDiagnostics.recommend, ExecutionPolicy defaultPolicy = const ExecutionPolicy(), Duration trashRetention = const Duration(days: 7), bool indexReferences = true, bool autoRelations = true, FluentFullText fullText = FluentFullText.auto, int? readConnections, FluentBatchKeys batchKeys = FluentBatchKeys.fromRows, int? bigValueBytes, bool fullFileCheck = true})
   FluentDiagnostics get diagnostics
   FluentFullText get fullText
   bool get autoRelations
+  bool get fullFileCheck
   bool get indexReferences
   int get sliceAfterRows
   int? get bigValueBytes
@@ -141,6 +142,7 @@ class FluentDb
   Future<T> loadRelations<T extends FluentRelations>(T item, {List<String> names = const [], int maxDepth = 1, FluentDbKey? dbKey, String? account})
   Future<T?> findById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<T?> findFirst<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
+  Future<T?> findLast<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<T?> findOne<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<V?> max<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<V?> min<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
@@ -234,7 +236,7 @@ class FluentDbConfig
   FluentBatchKeys? get batchKeys
   FluentCacheSize get cacheSize
   FluentDbConfig get highIntegrity
-  FluentDbConfig({bool enableForeignKeys = true, FluentJournalMode journalMode = FluentJournalMode.wal, FluentSynchronous synchronous = FluentSynchronous.normal, FluentCacheSize cacheSize = FluentCacheSize.defaultSize, bool tempStoreInMemory = true, Duration? busyTimeout, int? readConnections, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentDiagnostics? diagnostics, FluentBatchKeys? batchKeys, int? bigValueBytes})
+  FluentDbConfig({bool enableForeignKeys = true, FluentJournalMode journalMode = FluentJournalMode.wal, FluentSynchronous synchronous = FluentSynchronous.normal, FluentCacheSize cacheSize = FluentCacheSize.defaultSize, bool tempStoreInMemory = true, Duration? busyTimeout, int? readConnections, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentDiagnostics? diagnostics, FluentBatchKeys? batchKeys, int? bigValueBytes, bool? fullFileCheck})
   FluentDiagnostics? get diagnostics
   FluentFullText? get fullText
   FluentJournalMode get journalMode
@@ -242,6 +244,7 @@ class FluentDbConfig
   bool get enableForeignKeys
   bool get tempStoreInMemory
   bool? get autoRelations
+  bool? get fullFileCheck
   bool? get indexReferences
   int? get bigValueBytes
   int? get readConnections
@@ -430,6 +433,7 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T>
   Future<List<V>> pluck<V>(String column, {FluentFilter? where, bool distinct = false, String? orderBy, int? limit, int? offset, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<T?> findById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<T?> findFirst({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
+  Future<T?> findLast({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<T?> findOne(FluentFilter where, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<bool> exists(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<bool> existsWhere(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
@@ -539,6 +543,7 @@ class FluentSchemaException extends FluentException
   FluentSchemaException(String message, {String? modelName, String? columnName, FluentErrorCode code = FluentErrorCode.schemaConflict, String? hint, Object? cause, StackTrace? stackTrace})
   String? get columnName
   String? get modelName
+mixin FluentSingle<T extends FluentStorable> on FluentProvider<T>
 mixin FluentSoftDeletable on FluentStorable
   DateTime? get deletedAt
   String get softDeleteColumn
@@ -655,6 +660,7 @@ class FluentWithTrash<T extends FluentSoftDeletable>
   Future<List<V>> pluck<V>(String column, {FluentFilter? where, bool distinct = false, String? orderBy, int? limit, int? offset, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<T?> findById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<T?> findFirst({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
+  Future<T?> findLast({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<V?> max<V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<V?> min<V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<bool> exists(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})

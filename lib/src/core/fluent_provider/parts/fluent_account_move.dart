@@ -351,6 +351,8 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
         if (!listEquals(u, identity) && !(made && listEquals(u, keys))) u,
     ];
     int next = made ? await _lastKey(txn) : 0;
+    // FluentSingle: the target's object is the one the source's object meets, whatever its key.
+    final List<Map<String, Object?>> only = _single ? await txn.query(tableName.quotedIdentifier, columns: keys.quotedAll, limit: 1) : const [];
     final Map<String, _MovePlan> plans = {};
     int pages = 0;
     await for (final List<Map<String, Object?>> page in FluentAccountMove._pages(source, tableName, keys)) {
@@ -378,6 +380,7 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
           }
           found = k;
         }
+        if (only.isNotEmpty) found ??= [for (final String c in keys) only.first[c]];
         final List<Object?> sourceKey = [for (final String c in keys) page[i][c]];
         plans[_valuesKey(keys, sourceKey)] = (key: found ?? (made ? [++next] : sourceKey), found: found);
       }

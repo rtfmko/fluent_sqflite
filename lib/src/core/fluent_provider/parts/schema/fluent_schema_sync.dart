@@ -293,6 +293,8 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     if (existsOnDisk) await _adoptMillisStamps(txn); // soft-delete stamps stored as ISO text by older versions
     if (existsOnDisk) await _adoptIsoFraction(txn); // ISO text with a three-digit fraction (fluent_row_mapping.dart)
     await _checkColumnsOnDisk(txn, desired);
+    // After the steps (one of them may remove the extra rows). Without the mixin only a changed model is looked at.
+    if (_single || (existsOnDisk && snapshot.fingerprint != fingerprint)) await _syncSingleIndex(txn, changes);
 
     if (changes.isNotEmpty) snapshot.revision = fromRevision + 1;
     snapshot.relations
@@ -388,6 +390,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
         '#links', ..._linkTableStatements(),
         for (final FluentRelationLink l in _links) '${l.name}=${_storageOf(l)}',
         '#sync:${_syncColumns != null}',
+        if (_single) '#single',
         if (_softDeleteColumn != null) '#stamp:ms', // ISO stamps of older versions are converted once (_adoptMillisStamps)
         '#iso:6', // ISO dates are padded to six fraction digits once (_adoptIsoFraction)
         '#fk:${ctx.foreignKeys}',

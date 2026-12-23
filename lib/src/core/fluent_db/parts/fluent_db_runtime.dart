@@ -83,7 +83,7 @@ extension _FluentDbRuntime on FluentDb {
       final FluentException failure = _initFailure(e, st, name, isRetry: isRetry);
       // Nothing of this database stays: its connection is closed, its providers are forgotten.
       await _forgetOpening(name, opened);
-      if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group)) {
+      if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group, opened: opened != null)) {
         final Object? left = await _deleteDatabaseFile(group);
         if (left != null) {
           FluentLog.issue(
@@ -119,8 +119,6 @@ extension _FluentDbRuntime on FluentDb {
         stats: files.stats ?? const [],
         persistStats: files.stats != null,
       );
-      // Inactive accounts and an app in the background get no read pool (it opens when they become active / resume).
-      if (_wantsReaders(name)) FluentEngine().attachReaders(name, await _openReadConnections(group, main, config));
       if (!FluentLifecycleHooks.workerMode) await FluentTuner().start({name: main});
     } catch (e, st) {
       // Nothing stays half started: the engine lets the database go and its connections are closed again.
@@ -135,7 +133,10 @@ extension _FluentDbRuntime on FluentDb {
     // restart() opens it again; deleteDatabases() and purgeArchivedColumns() see it.
     (FluentDb._lastConfig ??= []).removeWhere((g) => g.dbKey.dbName == name);
     FluentDb._lastConfig!.add(group);
-    FluentLog.info('Database "$name" opened.', tag: 'FluentDb:open', context: {'readConnections': FluentEngine().readConnectionCount(name)});
+    FluentLog.info('Database "$name" opened.', tag: 'FluentDb:open');
+    // Its read pool opens behind the caller; inactive accounts and an app in the background get none (it opens when
+    // they become active / resume). After `_lastConfig` above: the warm-up finds the group there.
+    _applyReadersOf(name);
     if (!FluentLifecycleHooks.workerMode) unawaited(_purgeSoftDeletedGlobal(only: name, afterOpen: true));
   }
 

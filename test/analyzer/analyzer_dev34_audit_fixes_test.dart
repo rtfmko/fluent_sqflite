@@ -92,23 +92,26 @@ void main() {
         fullText: FluentFullText.fts4,
         diagnostics: FluentDiagnostics.none,
         batchKeys: FluentBatchKeys.fromModels,
+        bigValueBytes: 7,
+        fullFileCheck: false,
       );
       final FluentDbConfig d = c.withLimits(busyTimeout: const Duration(seconds: 5), readConnections: 4);
       expect((d.busyTimeout, d.readConnections), (const Duration(seconds: 5), 4));
       expect(
-        (d.enableForeignKeys, d.journalMode, d.synchronous, d.cacheSize, d.tempStoreInMemory, d.trashRetention, d.indexReferences, d.autoRelations, d.fullText, d.diagnostics, d.batchKeys),
-        (c.enableForeignKeys, c.journalMode, c.synchronous, c.cacheSize, c.tempStoreInMemory, c.trashRetention, c.indexReferences, c.autoRelations, c.fullText, c.diagnostics, c.batchKeys),
+        (d.enableForeignKeys, d.journalMode, d.synchronous, d.cacheSize, d.tempStoreInMemory, d.trashRetention, d.indexReferences, d.autoRelations, d.fullText, d.diagnostics, d.batchKeys, d.bigValueBytes, d.fullFileCheck),
+        (c.enableForeignKeys, c.journalMode, c.synchronous, c.cacheSize, c.tempStoreInMemory, c.trashRetention, c.indexReferences, c.autoRelations, c.fullText, c.diagnostics, c.batchKeys, c.bigValueBytes, c.fullFileCheck),
       );
     });
 
     test('readConnections out of range: one warning with both numbers, the global config is fixed', () async {
       await db.close();
       db = FluentTestDb();
-      await db.open([users = DynamicProvider('users', () => [FluentDbColumn.integer('id')])], fluentConfig: const FluentConfig(readConnections: 9));
+      await db.open([users = DynamicProvider('users', () => [FluentDbColumn.integer('id')])], fluentConfig: const FluentConfig(readConnections: -9, fullFileCheck: false));
       final List<FluentIssue> fixed = [for (final FluentIssue i in db.issues) if (i.kind == FluentIssueKind.configFallback && i.subject == 'readConnections') i];
-      expect(fixed.single.title, contains('is 9'));
-      expect(fixed.single.title, contains('so 4 is used'));
-      expect(FluentEngine().config.readConnections, 4);
+      expect(fixed.single.title, contains('is -9'));
+      expect(fixed.single.title, contains('so 0 is used'));
+      expect(FluentEngine().config.readConnections, 0);
+      expect(FluentEngine().config.fullFileCheck, isFalse, reason: 'the other settings are kept');
     });
   });
 }

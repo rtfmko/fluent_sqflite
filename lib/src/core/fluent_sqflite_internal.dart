@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show TimeOfDay;
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite/sql.dart' show escapeName;
 
 import '../internal.dart';
 
@@ -19,6 +20,7 @@ part '../core/fluent_analyzer/fluent_sql_values.dart';
 part '../core/fluent_engine/fluent_engine.dart';
 part '../core/fluent_engine/fluent_engine_queue.dart';
 part '../core/fluent_engine/fluent_busy_wait.dart';
+part '../core/fluent_engine/fluent_silent_window.dart';
 part '../core/fluent_engine/fluent_transaction_scope.dart';
 part '../core/fluent_log/fluent_log.dart';
 part '../core/fluent_table_stats_tracker/fluent_table_stats_tracker.dart';

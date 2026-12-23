@@ -30,8 +30,8 @@ extension _FluentCrudErrors<T extends FluentStorable> on FluentProvider<T> {
       return FluentQueryException(
         '$operation on "$tableName" failed: a row is too big to read on Android (rows are read through a 2 MB CursorWindow)',
         code: FluentErrorCode.rowTooBig,
-        hint: 'The row was saved, but Android cannot hand it over in one piece. Reads of whole rows (find, findById, findMaps without columns) read such rows in chunks; '
-            'a raw query, a search, an aggregate or a projection with the large column cannot. Read the other columns (columns: without the large one), '
+        hint: 'The row was saved, but Android cannot hand it over in one piece. find, findById, findMaps, pluck and relation reads read such rows in chunks; '
+            'a raw query, a search or an aggregate with the large column cannot. Use one of those reads, or leave the large column out (SELECT without it), '
             'keep large data (images, files, big JSON) in a file and store its path, or split it over several rows. The save reported it as largeValue.',
         cause: e,
         stackTrace: stackTrace,
@@ -113,6 +113,16 @@ extension _FluentCrudErrors<T extends FluentStorable> on FluentProvider<T> {
     final RegExpMatch? m = RegExp(r'no such column: (?:"([^"]+)"|([^\s,)"]+))').firstMatch(text); // iOS wraps the text in quotes
     final String? column = m?.group(1) ?? m?.group(2);
     if (column != null) return _noSuchColumn(operation, column, cause: e, stackTrace: stackTrace);
+    final String? json = RegExp(r'no such function: (json\w*)', caseSensitive: false).firstMatch(text)?.group(1);
+    if (json != null) {
+      return FluentQueryException(
+        '$operation on "$tableName" failed: this SQLite has no JSON functions ($json)',
+        hint: 'FluentFilter.jsonPath / FluentColumn.json and json_* in raw SQL need SQLite 3.38 or a build with JSON: Android has them from 14. '
+            'Keep the value you filter by in its own column, filter in Dart, or bundle a newer SQLite (sqflite_common_ffi with sqlite3).',
+        cause: e,
+        stackTrace: stackTrace,
+      );
+    }
     if (TableHelper.isOtherConstraint(e)) {
       return FluentConstraintException(
         '$operation on "$tableName" violates a constraint of the table',

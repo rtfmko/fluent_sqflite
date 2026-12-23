@@ -40,6 +40,7 @@ export 'src/models/models.dart'
         FluentPullResult, FluentConflictPolicy, FluentSyncResult, FluentSyncState, FluentSyncStatus,
         FluentCancelToken, FluentRemoteEvent, FluentRemoteRequest, FluentRemoteResponse;
 export 'src/relations/relations.dart';
+export 'src/single/single.dart';
 export 'src/soft_delete/soft_delete.dart';
 export 'src/sync/sync.dart'
     hide
@@ -53,6 +54,7 @@ export 'src/timestamps/timestamps.dart';
 // Extensions the library uses itself stay internal: they would add members to String, Map, DateTime in user code.
 export 'src/utils/utils.dart'
     hide
+        fluentSqliteAtLeast, fluentSqliteVersions,
         ExecutionPolicyUtils, FluentColorStrings, FluentDateTimeX, FluentDbAction, FluentDbActionX,
         FluentDeferredCondition, FluentFilterArgs, FluentFilterInternals, FluentIdentifier, FluentQuotedColumns,
         FluentQuotedRow, FluentJsonExtension, FluentKeyCondition, FluentListCondition, FluentRelatedCondition,

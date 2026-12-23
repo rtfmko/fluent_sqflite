@@ -7,6 +7,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/query_counter.dart';
 import '_helpers.dart';
 
@@ -192,6 +193,9 @@ void main() {
         return counter.reads;
       }
 
+      // SQLite before 3.25 (Android 10 and older) has no window functions: the first read finds that out with a statement
+      // of its own, so it is made before the reads are compared.
+      if (!await sqliteAtLeast(25)) await readsFor(1);
       final int one = await readsFor(1);
       final int many = await readsFor(25);
       expect(many, one);

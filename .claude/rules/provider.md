@@ -16,6 +16,8 @@ paths:
   a `FluentTask` with the final filter), `fluent_execute_crud.dart` (executors), `parts/fluent_crud_helper.dart` and `fluent_crud_{write_rows,delete,errors}.dart`
   (visibility, `_writeRows`, soft delete / restore cascade, `_updateFields`, `_sqlError`). The same API is mirrored
   by `FluentDb.*<T>` statics and the active-record extensions in `utils/fluent_extensions.dart`.
+- `FluentSingle` (one row per table): `parts/fluent_single_rows.dart` points the stored row at the saved model, then
+  `_writeRows` writes it as usual; the unique index `__fluent_single_<table>` is kept by the schema sync.
 - Filters are type-safe via `FluentFilter` (`lib/src/utils/fluent_filter.dart`). Conditions that need the provider
   (`related`, `search`) are `FluentDeferredCondition`s: the clause holds `\u0001<n>\u0001` markers, `and` / `or`
   renumber them, the provider writes them as SQL when the task runs (`parts/relations/fluent_relation_filter.dart`,
@@ -26,6 +28,10 @@ paths:
   `includeExpired: true` shows expired rows. Writes go through `_write` (open
   transaction or a new one, typed errors); never use `db.transaction` directly in provider code — use
   `_runInTransaction` / `FluentTransactionScope.inTransaction`, so calls inside join instead of deadlocking.
+- Big rows: Android 7.0 to 8.1 returns a row over the `CursorWindow` as `NULL`s in every column, without an error. The
+  connection wrapper turns that into the "Row too big" error of later versions (`fluent_engine/fluent_silent_window.dart`,
+  on where `FluentSilentWindow.needed`), so read through the library's connections; `_readRows` then reads by `keyRows`
+  in chunks (`fluent_big_rows.dart`). Test with `test/helpers/silent_window_factory.dart`.
 - Transactions: `FluentTransactionScope` (zone value) holds the open transaction; `executor` returns it,
   `FluentDbInternals.executeTask` runs tasks directly inside it. `save` never writes `deleted_at` / timestamps (the row writer does).
   `auto` relations are decided in `_decideAuto` (graph pass 2) from all declarations + schemas; the resolved type
@@ -34,7 +40,9 @@ paths:
   `syncWrite`) must be equal (`_adjacentSaves`). An action handled in `_executeInMain` must complete its caller on
   error too. Emptying a synced table also resets `__fluent_sync_state` / `__fluent_fetch_state`.
 - `orderBy` from callers is checked when the task runs (`_checkedOrderBy` in `_queryTask`): columns only, never raw SQL.
-  Phones run SQLite with `DQS=3` (a double-quoted name that is no column is a string): `_checkNames`
+  SQL words newer than the device's SQLite are rewritten where the
+  statement is built (`fluentSqliteAtLeast`; `NULLS FIRST|LAST`: `_portableOrder`, every `ORDER BY` of an `orderBy`
+  goes through it). Phones run SQLite with `DQS=3` (a double-quoted name that is no column is a string): `_checkNames`
   (`parts/fluent_name_check.dart`) fails such names in filters / `orderBy` before SQLite sees them; indexes the library
   creates are checked with `PRAGMA index_info`. Test that path with `test/helpers/dqs_factory.dart`. Prefer one `ALTER TABLE` over a
   rebuild (`_removeInPlace`); a rebuild recreates views, triggers (also of other tables) and the app's own indexes.

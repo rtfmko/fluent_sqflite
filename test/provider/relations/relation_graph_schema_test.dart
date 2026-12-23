@@ -7,6 +7,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '_helpers.dart';
 
 FluentRelationLink _link(FluentProvider p, String name) => p.relationLinks.singleWhere((FluentRelationLink l) => l.name == name);
@@ -249,7 +250,7 @@ void main() {
       db = await openG([a, GBProvider()], config: noKeys);
       await a.db.insert('g_a', {'id': 1, 'name': 'row', 'b_id': 99});
       await a.db.execute('DROP INDEX idx_g_a_b_id');
-      await a.db.execute('ALTER TABLE g_a DROP COLUMN b_id');
+      await dropColumn(a.db, 'g_a', 'b_id');
       await expectLater(a.cleanupOrphans(a.db), throwsA(isA<FluentSchemaException>().having((FluentSchemaException e) => e.hint, 'hint', contains('relation columns exist'))));
       expect(await _count(a, 'g_a'), 1);
     });

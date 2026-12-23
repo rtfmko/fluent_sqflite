@@ -35,6 +35,29 @@ removes children missing from the lists.
 With `conflictOn` the saved model takes the key of the row it matched: the key it carried is replaced until you change
 it yourself.
 
+## One object per table
+
+A signed-in profile, the settings or a session: add `FluentSingle` to the provider and the table holds one row.
+
+```dart
+class ProfileProvider extends FluentProvider<Profile> with FluentSingle<Profile> { ... }
+
+await profiles.save(Profile(id: 'local', name: 'Ann'));
+await profiles.save(Profile(id: 'srv-9', name: 'Bob')); // replaces Ann: one row, its key is 'srv-9' now
+final Profile? me = await profiles.findFirst();
+```
+
+* The stored row is updated in place, never deleted and inserted, so no cascade runs. A model without a key takes the
+  stored key; `saveAll` of several models writes the last one (the others are `skipped`, warning `singleExtraModels`).
+* The key stays while other rows reference the object: replacing it then fails with `foreignKeyViolation` (rows in
+  the trash count too).
+* `update` / `patch` with another key and `insertOnly` over a visible object are skipped; `conflictOn` keeps the
+  stored key. A trashed or expired object is replaced by `save`.
+* A pull does not replace an object with a change that was not pushed. Replacing a key sends no deletion: an event
+  route sees an update of the one object.
+* A unique index refuses a second row, raw SQL included. Adding the mixin to a table with several rows fails the start
+  with `migrationRefused` and deletes nothing: remove the extra rows in a migration step (`rawSql`).
+
 ## Update
 
 ```dart
@@ -170,11 +193,11 @@ made after it see the empty tables.
 await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main);
 ```
 
-`backup` pauses the queue, merges the write-ahead log into the database file, copies the file and resumes. Do not copy
-the file yourself after `pauseQueue` alone: with WAL the newest rows are in the `-wal` file. `FluentDb.checkpoint`
-returns `false` when a reader of another connection held the log back; `backup` does not check it.
+`backup` pauses the queue, merges the write-ahead log into the database file, lets SQLite write a copy
+(`VACUUM INTO`: compact, with every committed row) and resumes. Do not copy the file yourself after `pauseQueue` alone:
+with WAL the newest rows are in the `-wal` file.
 
 Restore: `FluentDb.close()`, `FluentDb.deleteDatabases()` (also removes `-wal` / `-shm`), write the backup file to the
 database path, `FluentDb.init` again.
 
-Known limits: backs up one database file; assumes no other writer (another isolate, background worker or process) during the copy; not a full backup of all account data; restore is a manual recipe.
+Known limits: backs up one database file, not all account data; restore is a manual recipe. SQLite before 3.27 (Android 10 and older) has no `VACUUM INTO`: the file is copied there, which assumes no other writer (another isolate, background worker or process) during the copy.

@@ -169,6 +169,10 @@ class FluentWithTrash<T extends FluentSoftDeletable> {
   Future<T?> findFirst({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) =>
       _all((p) => p.findFirst(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
+  /// See [FluentRead.findLast].
+  Future<T?> findLast({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) =>
+      _all((p) => p.findLast(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+
   /// See [FluentRead.findPage].
   Future<FluentPage<T>> findPage({
     FluentFilter? where,

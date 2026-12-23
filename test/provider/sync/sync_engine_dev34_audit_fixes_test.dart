@@ -221,7 +221,8 @@ void main() {
       await start(setupOf([batch('b', fail: (es) => hasPoison(es) ? FluentSyncException('bad request', statusCode: 400) : null, maxAttempts: 10)]));
       await orders.saveAll([for (int i = 1; i <= 3; i++) Order(id: i, status: i == 2 ? 'poison' : 'ok')]);
       final FluentSyncRunReport first = await sync!.syncNow();
-      expect((first.dead, first.failed), (0, 3));
+      // The calls so far tell whether another run (a pause of the app sends everything) went before this one.
+      expect((first.dead, first.failed), (0, 3), reason: 'calls: $calls');
       final FluentSyncRunReport second = await sync!.syncNow();
       expect((second.sent, second.dead), (2, 1), reason: 'a 4xx of a call of one entry is about that entry');
     });

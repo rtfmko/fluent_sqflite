@@ -8,6 +8,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../helpers/old_sqlite.dart';
 import '../../helpers/schema_models.dart';
 
 List<FluentDbColumn> Function() cols(List<FluentDbColumn> Function() extra) => () => [FluentDbColumn.primary(), ...extra()];
@@ -563,7 +564,8 @@ void main() {
       final List<String> inPlaceTexts = [for (final c in changes) c.$2];
       expect(inPlaceTexts, contains('renamed column "a" to "c"'));
       expect(inPlaceTexts.where((t) => t.startsWith('archived column "b" as "__fluent_removed_b_r2"')), hasLength(1));
-      expect(inPlaceTexts, contains('added column "must" (NOT NULL pending: existing rows have no value)'));
+      // Without RENAME COLUMN (before 3.25) a rename rebuilds the table, and the plan words this as the rebuild does.
+      expect(inPlaceTexts, contains(await sqliteAtLeast(25) ? 'added column "must" (NOT NULL pending: existing rows have no value)' : 'added column "must" (NOT NULL pending)'));
 
       // Dropping a column with a rule (UNIQUE) needs a rebuild: it is described too.
       final dropping = DynamicProvider('t', cols(() => [FluentDbColumn.text('a'), FluentDbColumn.text('b'), FluentDbColumn.text('keep')]));

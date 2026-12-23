@@ -12,8 +12,9 @@ import '../../../test/regressions/audit_bugs_test.dart' as t0;
 import '../../../test/regressions/chaos_test.dart' as t1;
 import '../../../test/regressions/comment_review_fixes_test.dart' as t2;
 import '../../../test/regressions/known_bugs_test.dart' as t3;
-import '../../../test/regressions/mutation_audit_test.dart' as t4;
-import '../../../test/regressions/regressions_test.dart' as t5;
+import '../../../test/regressions/limits_dev82_test.dart' as t4;
+import '../../../test/regressions/mutation_audit_test.dart' as t5;
+import '../../../test/regressions/regressions_test.dart' as t6;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -21,6 +22,7 @@ void main() {
   group('regressions/chaos_test.dart', t1.main);
   group('regressions/comment_review_fixes_test.dart', t2.main);
   group('regressions/known_bugs_test.dart', t3.main);
-  group('regressions/mutation_audit_test.dart', t4.main);
-  group('regressions/regressions_test.dart', t5.main);
+  group('regressions/limits_dev82_test.dart', t4.main);
+  group('regressions/mutation_audit_test.dart', t5.main);
+  group('regressions/regressions_test.dart', t6.main);
 }

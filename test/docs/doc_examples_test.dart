@@ -55,6 +55,11 @@ class PostProvider extends FluentProvider<Post> {
   Post fromJson(Map<String, dynamic> json) => Post.fromJson(json);
 }
 
+class SinglePostProvider extends PostProvider with FluentSingle<Post> {
+  @override
+  String get tableName => 'single_post';
+}
+
 class Todo extends FluentStorable {
   Todo({this.id, required this.title, this.done = false});
 
@@ -737,6 +742,7 @@ void main() {
     const FluentTableConfig config = FluentTableConfig(batchKeys: FluentBatchKeys.fromModels);
     expect(config.batchKeys, FluentBatchKeys.fromModels);
     expect(const FluentConfig().batchKeys, FluentBatchKeys.fromRows);
+    expect((const FluentConfig().fullFileCheck, const FluentDbConfig(fullFileCheck: false).fullFileCheck), (true, false));
     expect(posts.policy, const ExecutionPolicy());
     // doc/sync.md: sync reads wait for a transaction at most committedReadTimeout, then fail with databaseBusy.
     expect(const FluentConfig().committedReadTimeout, const Duration(seconds: 30));
@@ -875,5 +881,19 @@ void main() {
     expect(await todos.count(where: FluentFilter.anyOf([Todo.doneColumn.eq(true), Todo.titleColumn.eq('milk')])), 2);
     expect(await todos.count(where: FluentFilter.allOf(const [])), 2);
     expect(await todos.count(where: FluentFilter.compareColumns('title', '!=', 'done')), 2);
+  });
+
+  test('writing.md / reading.md: findLast and FluentSingle', () async {
+    final FluentTestDb db = FluentTestDb();
+    final PostProvider posts = PostProvider();
+    final SinglePostProvider one = SinglePostProvider();
+    await db.open([posts, one]);
+    await posts.saveAll([Post(id: 1, title: 'a'), Post(id: 2, title: 'b')]);
+    expect((await posts.findLast())!.title, 'b');
+    expect((await posts.findLast(orderBy: 'title DESC'))!.title, 'a');
+    await one.save(Post(id: 1, title: 'Ann'));
+    await one.save(Post(id: 9, title: 'Bob'));
+    expect((await one.findFirst())!.id, 9);
+    await db.close();
   });
 }

@@ -27,7 +27,7 @@ Every error is a `FluentException` with:
 
 A call that names a database (`dbKey:`) that is not open fails with `databaseNotOpen`; the hint lists the open ones. `providerNotFound` is only for a model or table without a provider in an open database.
 
-SQLite reporting the file as damaged ("file is not a database", `SQLITE_NOTADB` / `SQLITE_CORRUPT`) fails `init` with `databaseCorrupt`; the library never deletes the file (`init` checks the SQLite header before opening it, so Android's own error handler, which deletes a damaged file, never gets it). Restore a backup, or start empty on purpose:
+SQLite reporting the file as damaged ("file is not a database", `SQLITE_NOTADB` / `SQLITE_CORRUPT`) fails `init` with `databaseCorrupt`; the library never deletes the file. Restore a backup, or start empty on purpose:
 
 ```dart
 try {
@@ -39,6 +39,8 @@ try {
 }
 ```
 
+Android itself deletes a file as soon as a writable connection finds it damaged. The library therefore checks every page of an existing file through a read-only connection before it opens it there, so a damaged file fails `init` and stays on disk. This costs about 1 ms per MB at each open for a file in the system's cache (Galaxy S22 Ultra: 0.1 s for 100 MB, 0.55 s for 600 MB); other runs on the same phone took 5 to 10 ms per MB (0.5 s for 95 MB). `FluentConfig(fullFileCheck: false)`, or `FluentDbConfig` for one database, checks only the header, the size and the schema (about 10 ms for any size): a damaged data page is then found by the first call that reads it, which fails with `databaseCorrupt`, and Android may already have deleted the file. The library warns about that (`fileCheckOff`); `FluentDb.setupLogging(mute: {'fileCheckOff:*'})` mutes it. Keep backups (`FluentDb.backup`) of data that cannot be downloaded again.
+
 ```dart
 try {
   await users.save(user);
@@ -47,9 +49,9 @@ try {
 }
 ```
 
-On Android a row is read through a 2 MB `CursorWindow`. When a whole-row read (`find*`, `findById`, `findMaps` without
-`columns`) hits it, the row is read again in chunks and comes back intact (slower). A raw query, search, aggregate or
-projection that returns the big column cannot do that and fails with `rowTooBig`. A save of a value, or of a row, over
+On Android a row is read through a 2 MB `CursorWindow`. When a read of the library (`find*`, `findById`, `findMaps` with
+or without `columns`, `pluck`, relations, `loadRelations`) hits it, the row is read again in chunks and comes back intact (slower). A raw
+query, a ranked `search` or an aggregate that returns the big column cannot do that and fails with `rowTooBig`. A save of a value, or of a row, over
 1 MB reports the `largeValue` warning; keep images, files and big JSON in files and store their path.
 
 Measured: on the Android 16 and 17 emulators the window is 2 MB (a row of 2 MB fails); a Samsung S22 Ultra (Android 16)
@@ -59,7 +61,13 @@ is slower than a blob because `SUBSTR` counts characters). For a table that hold
 first attempt: `FluentTableConfig(bigValueBytes: 1024 * 1024)` (or `FluentDbConfig` / `FluentConfig`, table over database
 over global; `FluentDb.configure(FluentConfig(bigValueBytes: …))` changes it while the app runs). A read of whole rows
 then goes by key at once and only the values over that size are cut into chunks: a few more queries per row, so keep it
-`null` (the default: whole row first, free when it fits) for tables whose rows are small. Values over `bigValueBytes` are chunked, and so are the largest values of a row whose values together exceed about 1 MB (2 × chunkBytes), however high `bigValueBytes` is set. Relation reads use the same fallback.
+`null` (the default: whole row first, free when it fits) for tables whose rows are small. A projection (`findMaps(columns:)`, `pluck`) always tries the plain read first. Values over `bigValueBytes` are chunked, and so are the largest values of a row whose values together exceed about 1 MB (2 × chunkBytes), however high `bigValueBytes` is set. Relation reads use the same fallback.
+
+Android 7.0 to 8.1 gives no error for such a row: sqflite returns it with `null` in every column, also the key. The
+library finds these rows and handles them like the error of later versions, so a lost value is never taken for `null`
+and saved back. The check runs on these versions only: about 0.2 to 0.3 ms per 1000 rows (Android 8.1 emulator), and one
+more statement for a result with a row that holds nothing but `null`s. Queries made on your own sqflite connection are
+not checked.
 
 Errors always arrive through the returned `Future` / `Stream` (never thrown synchronously). The full list of codes
 with fixes is in [doc/ai/error-codes.md](ai/error-codes.md).

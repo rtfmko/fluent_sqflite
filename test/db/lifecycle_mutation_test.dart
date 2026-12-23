@@ -12,6 +12,7 @@ import 'package:path/path.dart' show join;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../helpers/faults.dart';
+import '../helpers/old_sqlite.dart';
 import '../helpers/relation_models.dart' show CategoryProvider, Comment, CommentProvider;
 import '../helpers/schema_models.dart';
 
@@ -407,7 +408,10 @@ void main() {
       faults.uninstall();
     });
 
-    bool setsJournal(SqlCall c) => c.method == 'execute' || c.method == 'query' ? ((c.sql ?? '').contains('journal_mode =')) : false;
+    // Android 9 and newer open every file in WAL, so no journal mode is set there: the last statement before it stands in.
+    String journal = 'journal_mode =';
+    setUpAll(() async => journal = await opensInWal() ? 'foreign_keys =' : 'journal_mode =');
+    bool setsJournal(SqlCall c) => c.method == 'execute' || c.method == 'query' ? ((c.sql ?? '').contains(journal)) : false;
 
     test('a busy file while setting the journal mode is retried until it works', () async {
       final DynamicProvider p = items('jm_retry');
@@ -473,6 +477,8 @@ void main() {
       // The first open is the main connection; the next ones are the read pool.
       faults.failWhere((c) => c.method == 'openDatabase' && faults.calls.where((x) => x.method == 'openDatabase').length > 1);
       await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [p], config: const FluentDbConfig(readConnections: 2))]);
+      await FluentDbInternals.readersSettled();
+      await pumpEventQueue(); // the issue stream delivers behind the caller
       expect(ofKind(FluentIssueKind.readPoolFallback), hasLength(1));
       expect(FluentEngine().readConnectionCount(n), 0);
       await p.save(p.row({'t': 'x'}));
@@ -483,6 +489,7 @@ void main() {
       final DynamicProvider p = items('pool_nowal');
       final String n = name('pool_nowal');
       await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [p], config: const FluentDbConfig(readConnections: 2, journalMode: FluentJournalMode.delete))]);
+      await FluentDbInternals.readersSettled();
       expect(FluentEngine().readConnectionCount(n), 0);
       expect(ofKind(FluentIssueKind.readPoolFallback), isEmpty);
     });

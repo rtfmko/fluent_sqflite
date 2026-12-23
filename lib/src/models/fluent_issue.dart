@@ -175,6 +175,14 @@ enum FluentIssueKind {
   /// A setting that cannot work was replaced by a safe one.
   configFallback(FluentIssueType.warning),
 
+  /// A setting is used as given, though it likely costs more than it brings (very many open accounts, a very long idle
+  /// time, a large read pool).
+  costlySetting(FluentIssueType.warning),
+
+  /// Android: the full check of a database file before its open is off (`fullFileCheck: false`): a damaged page met later
+  /// makes Android delete the whole file.
+  fileCheckOff(FluentIssueType.warning),
+
   /// The same database name was given twice to `init`.
   duplicateGroup(FluentIssueType.warning),
 
@@ -298,6 +306,9 @@ enum FluentIssueKind {
 
   /// `FluentTableConfig.serverKey` names unknown columns; the primary key is used.
   serverKeyIgnored(FluentIssueType.warning),
+
+  /// Several models were saved at once into a `FluentSingle` table; only the last one was written.
+  singleExtraModels(FluentIssueType.warning),
 
   /// A permanently deleted row has no server key yet, so the server cannot be told about the deletion.
   tombstoneWithoutKey(FluentIssueType.warning, repeats: true),

@@ -54,6 +54,7 @@ void main() {
   Future<void> open(FluentGroup group) async {
     opened.add(group.dbKey.dbName);
     await FluentDbInternals.openDatabase(group);
+    await FluentDbInternals.readersSettled(); // the read pool opens behind it
   }
 
   group('open at run time', () {

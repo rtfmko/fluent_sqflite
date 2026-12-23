@@ -28,12 +28,13 @@ logging, diagnostics and tuner settings in `diagnostics.dart`.
   are `null` by default on the narrower levels.
 - Keep the defaults (WAL, `synchronous: normal`, foreign keys on) unless there is a measured reason. Data that must
   survive a power loss: `FluentDbConfig.highIntegrity`.
-- `resetOnSchemaError: true` deletes the database when its start fails: only for caches that can be downloaded again.
+- `resetOnSchemaError: true` deletes the database when it is damaged or its schema cannot be applied: only for caches that can be downloaded again.
 - Never copy, replace or delete the database file while it is in use: `FluentDb.backup` to copy it, `deleteDatabases` to remove it.
 - Wrong settings never crash the app: the library falls back to a safe value and reports a `configFallback` warning.
 
 - Never call `FluentDb.close` / `restart` / `deleteDatabases` inside a transaction or provider callback (ignored,
-  `ignoredCall`). `ExecutionPolicy get policy` on a provider sets the default of its calls. `bigValueBytes` (a table with big values on Android: read them in chunks at once), `batchKeys`
+  `ignoredCall`). `ExecutionPolicy get policy` on a provider sets the default of its calls. `bigValueBytes` (a table with big values on Android: read them in chunks at once), `fullFileCheck`
+  (Android, default `true`: every page is checked before a file opens, 1 to 10 ms per MB; `false` risks the whole file on damage and warns with `fileCheckOff`), `batchKeys`
   (`FluentBatchKeys.fromRows` default / `fromModels`) chooses where merged lookups read their keys.
 
 ## Opening databases
@@ -54,13 +55,13 @@ await FluentDb.init([
 |---|---|
 | `dbKey`, `providerList` | the database (optional for a single one: `fluent.db`) and its tables |
 | `config` | `FluentDbConfig` of this database |
-| `directory` | folder of the file (default: the platform's databases folder) |
+| `directory` | folder of the file (default: the platform's databases folder; a relative one lies under it) |
 | `inMemory` | no file; gone on close (tests, throw-away caches) |
 | `readOnly` | open a prebuilt file as it is: no schema sync, no maintenance (`databaseNotFound` when missing) |
 | `removedColumns` | `FluentColumnRemoval.archive` (default: keep the data) or `drop` |
 | `archiveRetention` | how long archived columns stay (default 30 days; `null`: keep) |
 | `historyLimit` | schema history entries kept per table (default 100) |
-| `resetOnSchemaError` | recreate the file when the start fails (never for a refused `onMigrationPlan`) |
+| `resetOnSchemaError` | recreate the file when it is damaged or its schema cannot be applied (never for a full disk, an I/O error, a busy or read-only file, a refused `onMigrationPlan`) |
 | `autoRelationFallback` | kind of `auto` lists without any signal (default `manyToMany`) |
 | `onMigrationPlan` | decide on the schema changes before a start applies them (see the schema skill) |
 
@@ -130,7 +131,7 @@ the UI waits), `background` (-10, prefetch), `fresh` (never answered by an ident
 timeouts: a started operation is never abandoned.
 
 ```dart
-await FluentDb.backup(backupPath, dbKey: AppDb.main);   // pause + checkpoint + copy + resume (also on errors)
+await FluentDb.backup(backupPath, dbKey: AppDb.main);   // pause + checkpoint + VACUUM INTO + resume (also on errors)
 await FluentDb.checkpoint(dbKey: AppDb.main);           // merge the WAL into the .db file (true = complete)
 ```
 
@@ -138,11 +139,11 @@ With WAL a pause alone is not enough for a file copy: the newest rows are in the
 file is empty or stale. Use `backup`. Restore: `FluentDb.close()`, `FluentDb.deleteDatabases()` (also removes
 `-wal` / `-shm`), write the backup file to the database path, `FluentDb.init` again.
 
-Known limits: backs up one database file; assumes no other writer (another isolate, background worker or process) during the copy; not a full backup of all account data; restore is a manual recipe.
-`checkpoint` returns `false` when a reader of another connection held the log back; `backup` does not check it.
+Known limits: backs up one database file, not all account data; restore is a manual recipe. SQLite before 3.27 (Android 10 and older) has no `VACUUM INTO`: the file is copied there, which assumes no other writer (another isolate, background worker or process) during the copy.
 
 `execute` runs PRAGMAs and `RETURNING` statements as queries and refuses `BEGIN` / `COMMIT` / `SAVEPOINT` (use
-`FluentDb.transaction`).
+`FluentDb.transaction`) and several statements in one call (Android and iOS would run only the first); the same
+holds for one string of a migration's `rawSql`.
 
 ## Lifecycle and maintenance
 

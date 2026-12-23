@@ -97,7 +97,8 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
           // Rows that expire leave the result without any change event: look again when the next one does.
           expiry?.cancel();
           expiry = null;
-          if (!includeExpired && result.isNotEmpty) {
+          // Not asked while no row of the table can expire (the flag reads hide expired rows by).
+          if (!includeExpired && _mayExpire && result.isNotEmpty) {
             final int? next = await scope.run(() => _nextExpiry(where, policy));
             if (next != null && !cancelled && !controller.isClosed && !dirty) {
               expiry = FluentClockAlarm(next + 1, refresh, tag: '$tableName:watch');
@@ -196,21 +197,24 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   /// model of a `through` relation; lazy relations only with [all].
   Set<String> _loadedTables(int depth, {required bool all}) {
     final Set<String> tables = {};
-    final Set<String> seen = {};
-    void visit(FluentProvider p, int left) {
-      if (left <= 0 || !seen.add('${p.dbName}/${p.tableName}|$left')) return;
-      for (final FluentRelationLink l in p._links) {
-        if (l.relation.lazy && !all) continue;
-        final FluentProvider? linkModel = l.linkModel;
-        if (linkModel != null) tables.add('${linkModel.dbName}/${linkModel.tableName}');
-        for (final FluentProvider t in l.type == FluentRelationType.oneOf ? l.targets.values : [l.target]) {
-          tables.add('${t.dbName}/${t.tableName}');
-          visit(t, left - 1);
+    // Level by level, every table once: [depth] may be any number, and relations may form cycles.
+    final Set<String> seen = {'$dbName/$tableName'};
+    List<FluentProvider> level = [this];
+    for (int left = depth; left > 0 && level.isNotEmpty; left--) {
+      final List<FluentProvider> next = [];
+      for (final FluentProvider p in level) {
+        for (final FluentRelationLink l in p._links) {
+          if (l.relation.lazy && !all) continue;
+          final FluentProvider? linkModel = l.linkModel;
+          if (linkModel != null) tables.add('${linkModel.dbName}/${linkModel.tableName}');
+          for (final FluentProvider t in l.type == FluentRelationType.oneOf ? l.targets.values : [l.target]) {
+            tables.add('${t.dbName}/${t.tableName}');
+            if (seen.add('${t.dbName}/${t.tableName}')) next.add(t);
+          }
         }
       }
+      level = next;
     }
-
-    visit(this, depth);
     return tables;
   }
 

@@ -4,6 +4,45 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## dev.8.2 old Android (2026-12-23)
+
+* The 1.x link columns were renamed with `RENAME COLUMN` on every SQLite; before 3.25 the open failed. The link table is copied there. Test: `test/provider/schema/legacy_names_test.dart`.
+* A rename onto the name of an archived column, on the rebuild path (SQLite before 3.25, or a rebuild for another reason), copied the archive over the renamed values. Now a `FluentArgumentException`. Test: `test/provider/schema/schema_guarantees_test.dart`.
+
+## dev.8.2 limits (2026-12-23)
+
+* Android 7.0, 8.0 and 8.1 return a row over the 2 MB window as `NULL`s in every column (the key too) without an error; Android 9 and later throw. The connections of the library count the real `NULL` rows when a result has one and raise the later versions' error (`FluentSilentWindow`), so `find*` reads in chunks and nothing is saved back as `null`. Test: `test/provider/crud/silent_window_test.dart`.
+* `loadRelations` of a model whose own row is over the window failed with `rowTooBig` (related rows were read in chunks already). Test: `test/provider/relations/big_children_test.dart`.
+* `findMaps(columns:)` and `pluck` read big values by key in chunks (also `distinct`). Test: `test/provider/crud/big_projection_test.dart`.
+* `orderBy` with `NULLS FIRST` / `LAST` failed before SQLite 3.30; rewritten there (the default place only loses the words).
+* 999 parameters are counted over a whole filter: lists in nested groups, `not` and related conditions, and several key lists.
+* Caps removed, a `costlySetting` warning above them: `maxOpen` 16, `closeIdleAfter` 10 min, `readConnections` 4, `maxDepth` 8 (past 8, cycles in the data stop). Tests of all: `test/regressions/limits_dev82_test.dart`, `test/accounts/account_pool_test.dart`, `test/db/db_settings_mutation_test.dart`.
+
+## dev.8.2 audit (2026-12-23)
+
+* Re-audit before the commit: a new install failed `init` on an old migration step with several statements in one string, which never runs there; the check is for pending steps only. Test: `test/db/execute_multi_statement_test.dart`.
+* Re-audit: `resetOnSchemaError` still recreated the file when `onMigrate` threw an error that was not an `IOException` or a `TimeoutException` (an HTTP client's). What `onMigrate` throws keeps the file now; a SQL error or constraint inside it still counts. Test: `test/db/reset_on_schema_error_failures_test.dart`.
+* Re-audit: the fix of L5 reported the stored rowid -1 as skipped on every platform; only Android answers -1 for a skipped row. Test: `test/provider/crud/ignored_insert_test.dart`.
+* Re-audit (found by the device run of the trigger test): Android builds SQLite with `legacy_alter_table`, so the upgrade from the 1.x names renamed a table and left the link table referencing the old name; every later save of a link failed with `no such table`. `_repointLinkTables` rebuilds such a link table. Test: `test/provider/schema/legacy_names_test.dart`.
+* Re-audit: on SQLite before 3.25 the copy of a link table (1.x names) dropped the app's triggers on it. Test: `test/provider/schema/legacy_names_test.dart`.
+
+* Event routes: `_capturingRows` read a skipped row before the write but not after it, so `insertOnly` of an existing row queued a `delete` entry. Test: `test/provider/sync/outbox_skipped_write_test.dart`.
+* H1: the guard for a transaction SQLite ended itself read sqflite's `closed` from `_FluentBusyTxn`, which did not have it, so it was off on every file database (and with `FluentStatementCounter`). Test: `test/engine/sqlite_rollback_file_test.dart`.
+* M1: `resetOnSchemaError` recreated the file on a full disk, an I/O error, a read-only file and `open_failed`; the causes that count are a list now (`_recreateFixes`). Test: `test/db/reset_on_schema_error_failures_test.dart`.
+* M4: Android deleted damaged files whose header was intact (a damaged schema: silently, a new empty database). Checked through a read-only connection before every writable open (`FluentLifecycleHooks.openConnection`). `fullFileCheck: false` limits the check to header, size and schema (`KNOWN_BUGS.md`). Test: `test/db/android_corrupt_file_test.dart`.
+* M5: account files in a relative `directory` were looked up from the process folder; every path comes from `FluentLifecycleHooks.databasePath` now. Test: `test/accounts/relative_directory_split_test.dart`.
+* L1: `_renameDb` moved the side files first and took a `-wal` a crash had left at the target for a stale one. The main file goes first now, `_finishRename` brings a half-moved database together, and a split takes a key whose file names are free. Test: `test/accounts/split_crash_wal_test.dart`.
+* H2: `androidWalEnabled: true` (dev.8.1) turned on Android's connection pool: `PRAGMA foreign_keys` and temporary tables of the library's connection were missing on the others (child rows deleted by a rebuild, `no such table: __fluent_list_…`). Every writable open says `androidWalEnabled: false`, and `_runSchemaTransaction` checks foreign keys on the transaction's own connection. Tests: `test/db/android_wal_pool_test.dart` (phone), `test/db/foreign_keys_guard_test.dart`, `test/db/open_path_audit_fixes_test.dart`.
+* N1: a WAL file was switched to `truncate` at every open in real apps. The connection of the damage check stays open until the writable one is ready, so SQLite refuses the switch. This also fixed two tests that failed on the phone since dev.8.1 (a `-journal` left after a close, `journal_mode = WAL` sent again). Test: `test/db/android_wal_app_factory_test.dart`.
+* Background sync: a worker's state route that met a held file reported `databaseBusy` as an error of the route (`_runState` took it for a failure; only errors thrown outside a route gave way). Found by `sync_isolates_fuzz_test` on the phone (4 of 50 runs on dev.8.1). Test: `test/provider/sync/sync_engine_audit_test.dart`.
+* `planMigrations` of a damaged file gave a raw `DatabaseException` on iOS and the desktop (found on the iPhone simulator); now `databaseCorrupt`. Test: `test/db/android_corrupt_file_test.dart`.
+* M2: `execute` with several statements ran only the first on the Android and iOS plugins. Refused now (a `;` in a trigger body does not count), also in a string of a migration's `rawSql`, as a `FluentArgumentException` so `resetOnSchemaError` keeps the file. Test: `test/db/execute_multi_statement_test.dart`.
+* M3 and the iOS backup: `FluentDb.backup` copied the live file, which dropped SQLite's POSIX locks and gave a WAL copy that iOS could not open read-only. `VACUUM INTO` writes the copy (`_copyDatabase`). Tests: `test/db/posix_lock_test.dart`, `test/db/backup_checkpoint_test.dart`.
+* L3: `REPLACE` through `execute` fires no delete trigger; the full-text indexes of the tables it names are rebuilt in the same transaction. Test: `test/provider/schema/full_text_replace_test.dart`.
+* N2: nested parentheses of chained filters overflowed the parser before SQLite 3.46; a chain of one operator is flat. LM1 / L4: two short lists, or a long list with many updated columns, passed 999 arguments; lists move to temporary tables when joined, wide updates run by key chunks. Test: `test/provider/crud/parameter_limit_test.dart`.
+* L5: an insert a trigger ignored gave the model the key -1 on Android. Test: `test/provider/crud/ignored_insert_test.dart`.
+* Android 11: the failed FTS5 probe kept its table name, so the FTS4 probe failed with "already exists" and no full-text index was built (found by the device suite on an emulator). Tests: `test/provider/schema/full_text_*`.
+
 ## sqflite 2.4.8 round (2026-12-22)
 
 * E6 (device probe): `FluentDb.transaction` returned normally with lost writes when SQLite ended the transaction itself (`ROLLBACK` conflict handling, `RAISE(ROLLBACK)`) and the body caught the error; now `transactionRolledBack`. SQLite errors are mapped by extended result code. Tests: `test/engine/sqlite_rollback_test.dart`, `test/provider/crud/sql_error_mapping_test.dart`.

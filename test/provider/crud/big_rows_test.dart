@@ -171,11 +171,11 @@ void main() {
       expect(await docs.find(where: FluentFilter.eq('title', 'nobody')), isEmpty);
     });
 
-    test('a projection, a raw query and an aggregate keep the typed error with a hint', () async {
+    test('a raw query and an aggregate keep the typed error with a hint', () async {
       await seed();
       for (final Future<Object?> Function() call in [
         () => docs.rawQuery('SELECT * FROM "docs" WHERE id = 2'),
-        () => docs.findMaps(columns: ['id', 'body'], where: FluentFilter.eq('id', 2)),
+        () => docs.max<String>('body'),
       ]) {
         final FluentException e = await call().then<FluentException>((_) => fail('the read must fail'), onError: (Object e) => e as FluentException);
         expect(e.code, FluentErrorCode.rowTooBig);

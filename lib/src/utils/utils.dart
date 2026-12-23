@@ -5,4 +5,5 @@ export 'fluent_filter.dart';
 export 'fluent_identifier.dart';
 export 'fluent_internal_enum.dart';
 export 'fluent_retry.dart';
+export 'fluent_sqlite_version.dart';
 export 'fluent_statement_counter.dart';

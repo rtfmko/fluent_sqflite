@@ -1,3 +1,9 @@
+## 2.0.0-dev.8.2
+
+* Version aligned with `fluent_sqflite` 2.0.0-dev.8.2.
+* Android: the secrets store opens through the library's own connection path as every other database (the file check
+  before a writable open, WAL kept through it). Test: `test/secrets/secret_open_options_test.dart`.
+
 ## 2.0.0-dev.6
 
 * Accounts (fluent_sqflite 2.0.0-dev.6): `runTask` / `handleTasks` sync every known account one after another

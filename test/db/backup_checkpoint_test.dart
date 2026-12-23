@@ -14,6 +14,7 @@ import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../helpers/old_sqlite.dart';
 import '../helpers/schema_models.dart';
 
 DynamicProvider items(String table) => DynamicProvider(table, () => [FluentDbColumn.primary(), FluentDbColumn.text('t')]);
@@ -54,6 +55,7 @@ void main() {
     });
 
     test('INSERT ... RETURNING returns the number of returned rows', () async {
+      if (!await sqliteAtLeast(35)) return markTestSkipped('RETURNING needs SQLite 3.35');
       final DynamicProvider p = await open('ret');
       expect(await p.execute("INSERT INTO ${p.tableName.quotedIdentifier} (t) VALUES ('a'), ('b') RETURNING id"), 2);
       expect(await p.count(), 2);
@@ -66,6 +68,7 @@ void main() {
     });
 
     test('a platform that refuses rows through rawUpdate (Android) still runs a PRAGMA', () async {
+      if (!await sqliteAtLeast(35)) return markTestSkipped('RETURNING needs SQLite 3.35');
       final DatabaseFactory inner = databaseFactory;
       databaseFactoryOrNull = await _androidLike(inner);
       try {

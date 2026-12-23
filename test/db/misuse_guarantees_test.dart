@@ -79,7 +79,7 @@ final List<Setting> settings = [
   const Setting('historyLimit huge', history: 1 << 62),
   const Setting('readConnections negative (database)', group: FluentDbConfig(readConnections: -3), fallback: true),
   const Setting('readConnections negative (global)', global: FluentConfig(readConnections: -1), fallback: true),
-  const Setting('readConnections 1000 (database)', group: FluentDbConfig(readConnections: 1000), fallback: true),
+  const Setting('readConnections 12 (database)', group: FluentDbConfig(readConnections: 12)),
   const Setting('readConnections 0', group: FluentDbConfig(readConnections: 0)),
   const Setting('busyTimeout zero', group: FluentDbConfig(busyTimeout: Duration.zero)),
   const Setting('busyTimeout negative', group: FluentDbConfig(busyTimeout: Duration(seconds: -5)), fallback: true),
@@ -314,7 +314,7 @@ void main() {
   group('G27: settings changed at run time and contradictory combinations', () {
     test('G27: configure() with settings that cannot work falls back with a warning and the library keeps working', () async {
       await seed();
-      FluentDb.configure(const FluentConfig(transactionWatchdog: Duration(seconds: -1), pauseWatchdog: Duration.zero, trashPurgeInterval: Duration(days: -1), optimizeInterval: Duration.zero, readConnections: 99, trashRetention: Duration(days: -2)));
+      FluentDb.configure(const FluentConfig(transactionWatchdog: Duration(seconds: -1), pauseWatchdog: Duration.zero, trashPurgeInterval: Duration(days: -1), optimizeInterval: Duration.zero, readConnections: -1, trashRetention: Duration(days: -2)));
       await db.settle();
       final Set<String> kinds = {for (final FluentIssue i in db.issues) '${i.kind.name}:${i.subject}'};
       for (final String s in ['transactionWatchdog', 'pauseWatchdog', 'trashPurgeInterval', 'optimizeInterval', 'readConnections']) {

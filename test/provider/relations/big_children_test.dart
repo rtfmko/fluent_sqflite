@@ -8,7 +8,9 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/faults.dart';
 import '../../helpers/relation_models.dart';
+import '../../helpers/silent_window_factory.dart';
 
 const int _window = 60 * 1024;
 const int _chunk = 8 * 1024;
@@ -77,5 +79,113 @@ void main() {
     await articles.save(Article(id: 1, title: 'A', comments: [Comment(text: 'a')], tags: [Tag(label: 'b')]));
     expect((await articles.findById(1))!.comments!.single.text, 'a');
     expect(FluentProviderInternals.chunkedRows - before, 0);
+  });
+
+  // `loadRelations` reads the row of the model itself first. The window of `setUp` only covers reads that already have the
+  // fallback, so the platform is played below the library here, or is the real one.
+  group('loadRelations of a model whose own row is over the window', () {
+    late FluentTestDb own;
+    late ArticleProvider mine;
+
+    Future<void> open() async {
+      FluentProviderInternals.cursorWindowBytes = null;
+      own = FluentTestDb(name: 'big_owner_${DateTime.now().microsecondsSinceEpoch}', persistent: true);
+      final List<FluentProvider> providers = relationProviders();
+      await own.open(providers);
+      mine = providers.whereType<ArticleProvider>().single;
+    }
+
+    Article big(String title) => Article(id: 1, title: title, author: Person(name: 'Ann'), comments: [Comment(text: bigText, likes: 2), Comment(text: 'small')], tags: [Tag(label: bigLabel)]);
+
+    void expectWhole(Article a, String title) {
+      expect(a.title, title);
+      expect(a.author!.name, 'Ann');
+      expect(a.comments!.map((c) => c.text), [bigText, 'small']);
+      expect(a.tags!.map((t) => t.label), [bigLabel]);
+    }
+
+    test('Android before 9, which returns the row as nulls', () async {
+      final SilentWindowFactory window = await SilentWindowFactory.install(windowBytes: _window);
+      try {
+        await open();
+        final String title = 'o' * 100000;
+        await mine.save(big(title));
+        final Article bare = (await mine.findById(1, relations: FluentLoad.none))!;
+        expectWhole(await mine.loadRelations(bare), title);
+        final Article named = await mine.loadRelations(bare, names: ['topComments']);
+        expect(named.title, title);
+        expect(named.topComments!.map((c) => c.text), [bigText]);
+        expectWhole(await FluentDb.transaction(() => mine.loadRelations(bare)), title);
+        // The loaded copy saved again keeps everything.
+        await mine.save(await mine.loadRelations(bare));
+        expectWhole((await mine.findById(1))!, title);
+      } finally {
+        await own.close();
+        window.uninstall();
+      }
+    });
+
+    test('Android 9 and later, which fails the read', () async {
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      try {
+        await open();
+        final String title = 'o' * 100000;
+        await mine.save(big(title));
+        final Article bare = (await mine.findById(1, relations: FluentLoad.none))!;
+        faults.failWhere((SqlCall c) => c.isRead && c.matches('SELECT * FROM "articles"'), message: FaultyDatabaseFactory.androidRowTooBig);
+        expectWhole(await mine.loadRelations(bare), title);
+        expect(faults.injected, isNotEmpty);
+      } finally {
+        faults.heal();
+        await own.close();
+        faults.uninstall();
+      }
+    });
+
+    test('a row that fits is read with one statement; a row that is gone gives the model back', () async {
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      try {
+        await open();
+        await mine.save(Article(id: 1, title: 'small'));
+        final Article bare = (await mine.findById(1, relations: FluentLoad.none))!;
+        faults.calls.clear();
+        await mine.loadRelations(bare);
+        expect(faults.calls.where((SqlCall c) => c.isRead && c.matches('FROM "articles"')), hasLength(1));
+        final Article gone = Article(id: 99, title: 'gone');
+        expect(await mine.loadRelations(gone), same(gone));
+      } finally {
+        await own.close();
+        faults.uninstall();
+      }
+    });
+
+    test('real sizes: the model, its child and its tag are 3 MB each', () async {
+      FluentProviderInternals.chunkBytes = 512 * 1024;
+      await open();
+      try {
+        String text(String c) => c * (3 << 20);
+        await mine.save(Article(id: 1, title: text('a'), comments: [Comment(text: text('b'), likes: 1)], tags: [Tag(label: text('c'))]));
+        final Article bare = (await mine.findById(1, relations: FluentLoad.none))!;
+        final Article full = await mine.loadRelations(bare);
+        expect(full.title == text('a'), isTrue);
+        expect(full.comments!.single.text == text('b'), isTrue);
+        expect(full.tags!.single.label == text('c'), isTrue);
+      } finally {
+        await own.close();
+      }
+    });
+
+    test('real sizes: a small model with a child of 3 MB', () async {
+      FluentProviderInternals.chunkBytes = 512 * 1024;
+      await open();
+      try {
+        final String text = 'b' * (3 << 20);
+        await mine.save(Article(id: 1, title: 'small', comments: [Comment(text: text, likes: 1)]));
+        final Article full = await mine.loadRelations((await mine.findById(1, relations: FluentLoad.none))!);
+        expect(full.comments!.single.text == text, isTrue);
+      } finally {
+        await own.close();
+      }
+    });
   });
 }

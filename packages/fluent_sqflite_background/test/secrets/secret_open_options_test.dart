@@ -1,7 +1,6 @@
 // dev.8 audit (open path): the secrets store opens through the library's connection opener: a connection of its own
 // (singleInstance: false), no rollback of another isolate's transaction on open (rollbackActiveTransactionOnOpen:
-// false), and on Android in WAL mode at once (androidWalEnabled: true; a plain open switched the store to truncate
-// before it set WAL again).
+// false), and on Android without the platform's own connection pool (androidWalEnabled: false).
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
 @Timeout(Duration(seconds: 30))
 library;
@@ -9,7 +8,6 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:fluent_sqflite/src/internal.dart' show FluentLifecycleHooks;
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:fluent_sqflite_background/src/secrets/fluent_secrets.dart' show secretsResetForTests;
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -84,7 +82,6 @@ void main() {
 
   tearDown(() async {
     await secretsResetForTests();
-    FluentLifecycleHooks.androidWalOption = null;
     debugDefaultTargetPlatformOverride = null;
     databaseFactoryOrNull = previous;
     if (Directory(dir).existsSync()) Directory(dir).deleteSync(recursive: true);
@@ -98,18 +95,16 @@ void main() {
     expect(await FluentSecrets.read('token'), 't');
     final SqfliteOpenDatabaseOptions o = storeOpens().single;
     expect((o.singleInstance, o.rollbackActiveTransactionOnOpen), (false, false), reason: 'before: the debug default rolled back on open');
-    expect(o.extraOpenArguments, isNull, reason: 'not the plugin on Android: nothing added');
   });
 
-  test('Android with the plugin: opened in WAL mode at once (androidWalEnabled: true), still WAL afterwards', () async {
-    FluentLifecycleHooks.androidWalOption = true;
+  test('Android: without the connection pool of the platform (androidWalEnabled: false), the store is in WAL mode', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await FluentSecrets.open(keyProvider: FluentKeyProvider.memory(FluentKeyProvider.randomKey()), directory: dir);
     await FluentSecrets.write('token', 't');
     expect(await FluentSecrets.read('token'), 't');
     final SqfliteOpenDatabaseOptions o = storeOpens().single;
-    expect(o.extraOpenArguments, {'androidWalEnabled': true}, reason: 'before: a plain open');
+    expect(o.extraOpenArguments, {'androidWalEnabled': false});
     expect((o.singleInstance, o.rollbackActiveTransactionOnOpen), (false, false));
-    expect(await FluentLifecycleHooks.isWalFile('$dir/${FluentSecrets.fileName}'), isTrue);
+    expect(File('$dir/${FluentSecrets.fileName}').readAsBytesSync().sublist(18, 20), [2, 2], reason: 'the header says WAL');
   });
 }

@@ -117,6 +117,62 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     return found.isEmpty ? null : found.first;
   }
 
+  /// The last model matching [where], or `null`: the first one of the reversed order.
+  ///
+  /// With [orderBy] every term is turned around (`ASC` ↔ `DESC`, `NULLS FIRST` ↔ `LAST`) and the key, descending,
+  /// breaks ties: `findLast(orderBy: 'sent_at')` is `findFirst(orderBy: 'sent_at DESC, id DESC')`. Without it the
+  /// highest key wins, which needs a single numeric key; other keys (text, UUID, composite) have no such order and
+  /// fail with a [FluentArgumentException]. A [FluentSingle] table needs no order at all.
+  ///
+  /// ```dart
+  /// final Message? newest = await messages.findLast(where: FluentFilter.eq('chat_id', chatId), orderBy: 'sent_at');
+  /// ```
+  /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
+  Future<T?> findLast({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
+    if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).findLast(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    return findFirst(where: where, orderBy: _reversedOrder(orderBy), includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy);
+  }
+
+  /// [orderBy] turned around for [findLast]; a text that is not a plain order is returned as it is, so the read
+  /// refuses it like [find] does.
+  String? _reversedOrder(String? orderBy) {
+    if (orderBy == null || orderBy.trim().isEmpty) {
+      if (_single) return null;
+      final List<FluentDbColumn> key = primaryKeyColumns;
+      if (key.length == 1 && (key.single.type == FluentDbDataType.integer || key.single.type == FluentDbDataType.real)) {
+        return '${key.single.name.quotedIdentifier} DESC';
+      }
+      throw FluentLog.raise(
+        FluentArgumentException(
+          'orderBy',
+          'findLast on "$tableName" needs an orderBy: its key (${key.map((c) => c.name).join(', ')}) is not a single number, so it does not say which row is last.',
+          hint: "Name the order, e.g. findLast(orderBy: 'created_at').",
+        ),
+        tag: '$tableName:findLast',
+      );
+    }
+    final List<String> terms = _FluentCrudHelper._splitOrderTerms(orderBy);
+    if (!terms.every(_FluentCrudHelper._orderTerm.hasMatch)) return orderBy;
+    final Set<String> named = {};
+    final List<String> reversed = [];
+    for (String term in terms) {
+      term = term.trim();
+      final RegExpMatch? nulls = RegExp(r'\s+NULLS\s+(FIRST|LAST)$', caseSensitive: false).firstMatch(term);
+      if (nulls != null) term = term.substring(0, nulls.start);
+      final RegExpMatch? direction = RegExp(r'\s+(ASC|DESC)$', caseSensitive: false).firstMatch(term);
+      if (direction != null) term = term.substring(0, direction.start);
+      named.add(term.split(RegExp(r'\s+COLLATE\s+', caseSensitive: false)).first.replaceAll('"', '').toLowerCase());
+      reversed.add(
+        '$term ${direction?.group(1)!.toUpperCase() == 'DESC' ? 'ASC' : 'DESC'}'
+        "${nulls == null ? '' : ' NULLS ${nulls.group(1)!.toUpperCase() == 'FIRST' ? 'LAST' : 'FIRST'}'}",
+      );
+    }
+    for (final String key in keyColumnNames) {
+      if (!named.contains(key.toLowerCase())) reversed.add('${key.quotedIdentifier} DESC');
+    }
+    return reversed.join(', ');
+  }
+
   /// The only model matching [where], or `null` when none does. Fails with a [FluentQueryException] when several
   /// match: use it where the condition is meant to name one row (a unique column); [findFirst] takes the first of many.
   ///
@@ -582,7 +638,8 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// are converted with the table settings. Statements that return rows (`PRAGMA`, `INSERT ... RETURNING`) run as
   /// a query, so every platform accepts them; the result is `0` for a PRAGMA, the number of returned rows for a
   /// `RETURNING` statement (read the rows with a model call). `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` / `RELEASE`
-  /// are refused with a [FluentArgumentException]: use [FluentDb.transaction]. Prefer the model calls (`save`, `updateWhere`, `deleteWhere`): raw SQL
+  /// are refused with a [FluentArgumentException]: use [FluentDb.transaction]. So are several statements in one [sql].
+  /// After a statement with `REPLACE` the full-text indexes of the tables it names are rebuilt. Prefer the model calls (`save`, `updateWhere`, `deleteWhere`): raw SQL
   /// skips timestamps, soft delete and sync bookkeeping.
   ///
   /// ```dart
@@ -598,6 +655,16 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
           'sql',
           'execute does not run transaction control ($control): the library opens, commits and rolls back the transactions of a connection itself, and a raw $control leaves it in a state it does not know.',
           hint: 'Run the statements inside FluentDb.transaction(() async { ... }); it commits on return and rolls back when the body throws. Nested calls use savepoints on their own.',
+        ),
+        tag: '$tableName:execute',
+      );
+    }
+    if (_FluentReadOnlySql.isSeveralStatements(sql)) {
+      throw FluentLog.raise(
+        FluentArgumentException(
+          'sql',
+          'execute runs one statement: Android and iOS would run only the first of these and report nothing.',
+          hint: 'Call execute once per statement, inside FluentDb.transaction(() async { ... }) when they belong together.',
         ),
         tag: '$tableName:execute',
       );
@@ -641,6 +708,32 @@ abstract final class _FluentReadOnlySql {
     final List<String> tokens = _tokens(sql);
     if (tokens.isEmpty) return false;
     return tokens.first == 'PRAGMA' || (_writes.contains(tokens.first) && tokens.contains('RETURNING'));
+  }
+
+  /// Whether [sql] holds more than one statement. The Android and iOS plugins run only the first one and report
+  /// nothing. A `;` inside the body of a `CREATE TRIGGER` does not count: that statement ends with `; END`.
+  static bool isSeveralStatements(String sql) {
+    final List<String> tokens = _tokens(sql);
+    while (tokens.isNotEmpty && tokens.last == ';') {
+      tokens.removeLast();
+    }
+    int from = 0;
+    final int trigger = tokens.indexOf('TRIGGER');
+    if (trigger > 0 && trigger < 4 && tokens.sublist(0, trigger).contains('CREATE')) {
+      final int end = [for (int i = 1; i < tokens.length; i++) if (tokens[i] == 'END' && tokens[i - 1] == ';') i].firstOrNull ?? -1;
+      from = end < 0 ? tokens.length : end; // incomplete: SQLite reports the syntax error
+    }
+    return tokens.indexOf(';', from) >= 0;
+  }
+
+  /// Whether [sql] deletes rows through a `REPLACE` conflict rule, which fires no delete trigger.
+  static bool replacesRows(String sql) {
+    final List<String> tokens = _tokens(sql);
+    for (int i = 0; i < tokens.length; i++) {
+      // `replace(...)` is the text function.
+      if (tokens[i] == 'REPLACE' && (i + 1 >= tokens.length || tokens[i + 1] != '(')) return true;
+    }
+    return false;
   }
 
   /// Why [sql] is not one read-only statement, or `null` when it is.

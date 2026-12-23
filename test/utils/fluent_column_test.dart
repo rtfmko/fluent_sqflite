@@ -127,6 +127,12 @@ void main() {
   });
 
   test('JSON paths', () async {
+    // Android before 14 may lack the JSON functions; the error for that is covered by regressions/limits_dev82_test.
+    try {
+      await tasks.rawQuery("SELECT json_extract('{}', '\$.a')");
+    } on FluentQueryException {
+      return markTestSkipped('this SQLite has no JSON functions');
+    }
     expect(await titles(Task.metaColumn.json<String>('tag').eq('home')), ['Milk']);
     expect(await titles(Task.metaColumn.json<int>('list[0].n').gt(0)), ['Milk']);
     expect(await titles(Task.metaColumn.json<bool>('ok').eq(true)), ['Milk']);

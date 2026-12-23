@@ -109,13 +109,21 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     _captureDepth[this] = 1;
     try {
       final List<Map<String, dynamic>> keyed = [for (final Map<String, dynamic> r in rows) if (match.every((c) => r[c] != null)) r];
-      final Map<String, Object?> existing = keyed.isEmpty ? const {} : await _existingByMatch(ex, match, keyed);
-      final List<Map<String, Object?>> before = await _rowsByStoredKeys(ex, existing.values.whereType<Object>().toList());
+      final Map<String, Object?> existing = _single || keyed.isEmpty ? const {} : await _existingByMatch(ex, match, keyed);
+      final List<Map<String, Object?>> before = _single ? await ex.query(tableName.quotedIdentifier, limit: 1) : await _rowsByStoredKeys(ex, existing.values.whereType<Object>().toList());
       final List<_WrittenRow> written = await write();
       final List<Object> ids = [for (final _WrittenRow w in written) if (w.$2 != null && w.$1 != FluentRowOutcome.skipped) w.$2!];
-      final List<Map<String, Object?>> after = await _rowsByKeys(ex, ids);
+      final List<Map<String, Object?>> after = _single
+          ? await ex.query(tableName.quotedIdentifier, limit: 1)
+          : [
+              // A skipped row is still there: without it here its entry would say "delete".
+              if (written.any((w) => w.$1 == FluentRowOutcome.skipped)) ...await _rowsByStoredKeys(ex, existing.values.whereType<Object>().toList()),
+              ...await _rowsByKeys(ex, ids),
+            ];
+      // FluentSingle: a replaced key is one changed object, never a deletion of the old one.
+      final Map<String, Object?> replaced = _single && before.isNotEmpty && after.isNotEmpty ? {for (final String c in keyColumnNames) c: after.first[c]} : const {};
       // Entries in the order of the call's rows (one call per row of a merged batch: call order).
-      await _captureChanges(ex, captures, before, after, order: [for (final Object id in ids) _keyText(id)]);
+      await _captureChanges(ex, captures, before, after, order: [for (final Object id in ids) _keyText(id)], oldKey: replaced.isEmpty ? null : _keyText(idFromRow(replaced)!));
       return written;
     } finally {
       _captureDepth[this] = null;
@@ -143,8 +151,9 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Pairs [before] / [after] by key, asks every capture and inserts the entries (one per matching change and route).
-  Future<void> _captureChanges(DatabaseExecutor ex, List<FluentEventCapture> captures, List<Map<String, Object?>> before, List<Map<String, Object?>> after, {List<String>? order}) async {
-    final Map<String, Map<String, Object?>> old = {for (final Map<String, Object?> r in before) _keyText(idFromRow(r)!): r};
+  Future<void> _captureChanges(DatabaseExecutor ex, List<FluentEventCapture> captures, List<Map<String, Object?>> before, List<Map<String, Object?>> after, {List<String>? order, String? oldKey}) async {
+    // [oldKey]: the key the (one) old row is paired under, when its key changed.
+    final Map<String, Map<String, Object?>> old = {for (final Map<String, Object?> r in before) oldKey ?? _keyText(idFromRow(r)!): r};
     final Map<String, Map<String, Object?>> now = {for (final Map<String, Object?> r in after) _keyText(idFromRow(r)!): r};
     final Set<String> ordered = {...?order};
     final List<String> keys = [

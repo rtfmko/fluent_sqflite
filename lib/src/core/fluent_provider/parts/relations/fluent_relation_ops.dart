@@ -42,7 +42,13 @@ extension FluentRelationOps<T extends FluentRelations> on FluentProvider<T> {
       }
 
       final FluentFilter byKey = keyFilter(id);
-      final List<Map<String, dynamic>> rows = await executor.query(tableName.quotedIdentifier, where: byKey.whereClause, whereArgs: _sqlArgs(byKey.whereArgs), limit: 1);
+      Future<List<Map<String, dynamic>>> read([List<String>? columns]) => executor.query(tableName.quotedIdentifier, columns: columns, where: byKey.whereClause, whereArgs: _sqlArgs(byKey.whereArgs), limit: 1);
+      final List<Map<String, dynamic>> rows = await _readRows(
+        all: read,
+        paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: byKey.whereClause, whereArgs: _sqlArgs(byKey.whereArgs), limit: 1, bufferSize: page),
+        limit: 1,
+        keyRows: () => read(keyColumnNames.quotedAll), // a row too big for the Android window: by key, in chunks (`_FluentBigRows`)
+      );
       if (rows.isEmpty) {
         FluentLog.issue(FluentIssueKind.ignoredCall, 'loadRelations: no "$tableName" row with key $id.', table: tableName, tag: '$tableName:relations', hint: 'The model may have been deleted, or it was never saved.');
         return model;

@@ -4,9 +4,6 @@
 
 part of '../fluent_db.dart';
 
-/// `sqlite_version()` of a connection, asked once (see `_schemaContext`).
-final Expando<String> _sqliteVersions = Expando<String>('sqlite version');
-
 /// Schema synchronization of a whole database group.
 ///
 /// When every table's fingerprint matches its snapshot in `__fluent_schema` (`fluentSchemaUpToDate`) the sync is
@@ -61,7 +58,7 @@ extension _FluentDbSchema on FluentDb {
       for (final Map<String, Object?> row in await txn.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'")) row['name']! as String,
     };
     // Tables and link columns a 1.x database named with the old rule get their current names first.
-    final Map<String, String> renamedTables = await fluentAdoptLegacyNames(txn, providers, existing, ctx.changes);
+    final Map<String, String> renamedTables = await fluentAdoptLegacyNames(txn, providers, existing, ctx.changes, renameColumn: ctx.supportsRenameColumn);
     // Relations that changed their kind since the last start keep their data (see fluentMigrateRelations).
     final Map<String, FluentTableSnapshot> before = {for (final FluentTableSnapshot s in await readFluentSchemaSnapshots(txn)) s.table: s};
     await fluentMigrateRelations(txn, providers, before, beforeTables: true, changes: ctx.changes);
@@ -128,6 +125,16 @@ extension _FluentDbSchema on FluentDb {
     bool violations = false;
     try {
       await db.transaction((txn) async {
+        // Asked on the transaction's own connection: a factory with a connection pool behind one Database (Android's,
+        // when the app's own factory turns it on for every open) may have switched another one.
+        if (Sqflite.firstIntValue(await txn.rawQuery('PRAGMA foreign_keys')) == 1) {
+          throw FluentSchemaException(
+            'The schema of "${group.dbKey.dbName}" was not changed: foreign keys stay on inside the transaction, so rebuilding a table would delete the rows that reference it.',
+            code: FluentErrorCode.migrationRefused,
+            hint: 'The database factory of the app runs statements on several connections. Open the databases of fluent_sqflite '
+                'without Android\'s own write-ahead logging (androidWalEnabled); the library sets WAL itself.',
+          );
+        }
         await action(txn);
         await writeFluentSchemaHistory(txn, ctx.history, group.historyLimit);
       }, exclusive: exclusive);
@@ -174,8 +181,8 @@ extension _FluentDbSchema on FluentDb {
   /// The settings of one schema run. `ALTER TABLE ... RENAME COLUMN` needs SQLite 3.25 (Android 11+, iOS 13+),
   /// `DROP COLUMN` 3.35; older versions rebuild the table instead.
   Future<FluentSchemaSyncContext> _schemaContext(Database db, FluentGroup group, Duration? archiveRetention, {bool runCode = true, bool? foreignKeys}) async {
-    // Asked once per connection: the fast-start check and the full run both build a context.
-    final String version = _sqliteVersions[db] ??= (await db.rawQuery('SELECT sqlite_version() AS v')).first['v']! as String;
+    // Asked once per factory: every start, account open and schema run builds a context.
+    final String version = fluentSqliteVersions[databaseFactory] ??= (await db.rawQuery('SELECT sqlite_version() AS v')).first['v']! as String;
     final List<int> parts = version.split('.').map((p) => int.tryParse(p) ?? 0).toList();
     final int major = parts.isNotEmpty ? parts[0] : 0;
     final int minor = parts.length > 1 ? parts[1] : 0;

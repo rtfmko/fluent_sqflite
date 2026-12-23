@@ -11,6 +11,8 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../helpers/platform.dart';
+
 class Item extends FluentStorable {
   Item({this.id, required this.name});
 
@@ -94,7 +96,7 @@ void main() {
       expect(await registry.drainKeysOf('b'), isEmpty);
       expect(await registry.drainKeysOf('adrain1'), isEmpty);
       expect(await registry.drainKeysOf('a drain1'), isEmpty);
-    });
+    }, skip: onPlatform && !Platform.isAndroid ? 'sqflite on iOS and macOS cuts text at NUL: such a key was never written there' : null);
 
     test('an empty registry and an unknown id: none', () async {
       expect(await registry.drainKeysOf('a'), isEmpty);

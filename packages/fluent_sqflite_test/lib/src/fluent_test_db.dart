@@ -159,6 +159,8 @@ class FluentTestDb {
         onMigrationPlan: onMigrationPlan,
       ),
     ], config: fluentConfig);
+    // The read pool of a persistent database opens behind init: wait for it, so a test starts from the same state.
+    await FluentDbInternals.readersSettled();
   }
 
   /// Waits until the library is quiet: no call queued or running, and no change for one [frame] (watch streams

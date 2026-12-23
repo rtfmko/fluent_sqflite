@@ -10,6 +10,8 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/old_sqlite.dart';
+
 class Memo extends FluentStorable with FluentSoftDeletable {
   Memo({this.id, required this.text, super.timeToLive});
 
@@ -401,7 +403,7 @@ void main() {
       await m.execute('UPDATE "iso_memos" SET "deleted_at" = ? WHERE "id" = 1', arguments: [iso]);
       await m.execute('UPDATE "iso_memos" SET "deleted_at" = ? WHERE "id" = 2', arguments: ['garbage']);
       // The snapshot of an older version: its fingerprint differs, so the start runs the full sync once.
-      await m.execute(r'''UPDATE "__fluent_schema" SET "snapshot" = json_set("snapshot", '$.fingerprint', 'old')''');
+      await editSchemaSnapshot(m.db, (s) => s['fingerprint'] = 'old');
 
       await db.restart([IsoMemoProvider(), FolderProvider(), DocProvider()]);
       final FolderProvider f2 = FluentDb.provider<FolderProvider>();

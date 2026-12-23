@@ -57,7 +57,7 @@ No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedE
 | `localWhere` / `localWhereArgs` / `localFilter` | `where` | — | 2.0.0 | `localWhere` | `p.reactiveSync(..., localWhere: 'a = ?', localWhereArgs: [x])` → `p.watchRemote(..., where: FluentFilter('a = ?', [x]))` |
 | `localOrderBy` | `orderBy` | — | 2.0.0 | `localOrderBy:` | `localOrderBy: 'b'` → `orderBy: 'b'` |
 | `ignoreLazy:` | `relations:` | — | 2.0.0 | `ignoreLazy:` | `p.findAll(ignoreLazy: true)` → `p.findAll(relations: FluentLoad.all)`; rows only: `relations: FluentLoad.none` |
-| `maxDepth: 0` (unlimited) | `maxDepth: 8` | — | 2.0.0 | `maxDepth: 0` | `maxDepth: 0` → a real depth, at most 8 (`relations: FluentLoad.none` loads none) |
+| `maxDepth: 0` (unlimited) | `maxDepth: 8` | — | 2.0.0 | `maxDepth: 0` | `maxDepth: 0` → a real depth (`relations: FluentLoad.none` loads none) |
 | `FluentSyncOptions(ignoreLazy:)` | `watchRemote(relations:)` | — | 2.0.0 | `ignoreLazy:` | `ignoreLazy: true` → `relations: FluentLoad.all` |
 | `provider.keysFilter(ids)`, `keyFilter(id)` | `FluentFilter.ids(ids)`, `findByIds` | — | 2.0.0 | `keysFilter(` | `p.find(where: p.keysFilter(ids))` → `p.findByIds(ids)`; `p.deleteWhere(p.keysFilter(ids))` → `p.deleteWhere(FluentFilter.ids(ids))` |
 | trash calls on any provider | `trash` / `withTrash`, only for `FluentSoftDeletable` models | — | 2.0.0 | `findDeletedItems(` | they returned nothing for other models: remove the calls, or add `with FluentSoftDeletable` to the model |
@@ -142,6 +142,9 @@ No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedE
 | `FluentDb.executeTask`, `FluentProvider.db` / `executor` / `dbOrNull` / `modelType` / `relationLinks` / `defaultForeignKey` / `setTableName` / `refreshSchema` / `getFullSchema` / `createTable` / `generateCreateTableSql` / `mapToModel*` / `transformResponseAsync` | — | — | 2.0.0 | `.db.` | internal, no longer exported: use the provider API, `rawQuery` / `execute` for own SQL |
 | `FluentIndex.nameFor` / `createSql`, `FluentCheck.sql`, `FluentStorable.clearSchemaCache` | — | — | 2.0.0 | `createSql(` | internal: indexes and checks are created from the model |
 | Account ids with U+0001 or U+0000 | — | — | 2.0.0-dev.8.1 | `signIn(` with an id that holds `\u0001` | `signIn` of a new id containing U+0001 or U+0000 fails with `invalidArgument`; existing accounts with U+0001 keep working (sign in, sign out, remove). An old plain id ending in `\u0001drain<N>` is now read as an internal drain key: rename such users before upgrading. |
+| `FluentGroup.resolvePath()` with a relative `directory` | — | — | 2.0.0-dev.8.2 | `resolvePath(` | returns the full path under the databases folder (was the relative path); code that joined `getDatabasesPath()` itself must drop that |
+| `init` on Android | — | — | 2.0.0-dev.8.2 | `FluentDb.init(` | checks every page of a database file before opening it (1 to 10 ms per MB); a very large database may set `FluentDbConfig(fullFileCheck: false)` and accept the `fileCheckOff` warning |
+| `FluentGroup.resetOnSchemaError` | — | — | 2.0.0-dev.8.2 | `resetOnSchemaError: true` | recreates only a damaged file or one whose schema cannot be applied; a full disk, an I/O error, a read-only or unopenable file, or an error your `onMigrate` throws, now fails `init`: catch it and try again later |
 
 ## Sync
 

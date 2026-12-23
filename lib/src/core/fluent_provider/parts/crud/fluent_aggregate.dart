@@ -152,7 +152,7 @@ extension FluentAggregates<T extends FluentStorable> on FluentProvider<T> {
           sql += ' WHERE ${having.whereClause}';
           args.addAll(_sqlArgs(_havingArgs(having, groupBy, values)) ?? const []);
         }
-        if (orderBy != null) sql += ' ORDER BY $orderBy';
+        if (orderBy != null) sql += ' ORDER BY ${_FluentCrudHelper._portableOrder(orderBy)}';
         if (limit != null) sql += ' LIMIT $limit';
       }
       final String shape = [
