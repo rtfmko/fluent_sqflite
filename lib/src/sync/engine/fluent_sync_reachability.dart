@@ -63,23 +63,44 @@ class _StreamReachability extends FluentReachability {
 
   final Stream<bool> online;
   bool _last = true;
-  StreamSubscription<bool>? _sub; // ignore: cancel_subscriptions (lives as long as the setup)
-  final StreamController<bool> _changes = StreamController<bool>.broadcast(sync: true);
+
+  /// The app's stream, listened to only while an engine listens to [changes] (from its start to its stop): a stopped
+  /// auto sync or an ended worker run leaves no subscription behind.
+  StreamSubscription<bool>? _sub; // ignore: cancel_subscriptions (cancelled in _drop, when the last listener goes)
+  late final StreamController<bool> _changes = StreamController<bool>.broadcast(sync: true, onListen: _listen, onCancel: _drop);
 
   /// Values as they come (the engine syncs when it turns `true`).
-  Stream<bool> get changes {
-    _sub ??= online.listen((bool v) {
-      _last = v;
-      _changes.add(v);
-    }, onError: (Object _) {});
-    return _changes.stream;
+  Stream<bool> get changes => _changes.stream;
+
+  void _listen() {
+    try {
+      _sub = online.listen((bool v) {
+        _last = v;
+        _changes.add(v);
+      }, onError: (Object _) {});
+    } on StateError catch (e) {
+      // A single-subscription stream listened to before (a stopped auto sync started again with the same setup):
+      // it cannot be listened to again, so reachability is not known and counts as reachable.
+      _last = true;
+      FluentLog.issue(
+        FluentIssueKind.configFallback,
+        'FluentReachability.stream cannot be listened to again (${e.message}); the server counts as reachable.',
+        subject: 'reachability',
+        tag: 'sync:setup',
+        hint: 'Pass a broadcast stream (stream.asBroadcastStream()), or make the stream inside the FluentDb.autoSync builder.',
+      );
+    }
+  }
+
+  void _drop() {
+    final StreamSubscription<bool>? sub = _sub;
+    _sub = null;
+    _last = true; // nothing heard any more: unknown again, `true` until the next listener hears a value
+    unawaited(sub?.cancel().catchError((Object _) {}));
   }
 
   @override
-  Future<bool> probe() async {
-    changes; // listening from the first probe on
-    return _last;
-  }
+  Future<bool> probe() async => _last;
 }
 
 /// The values the engine reads from a [FluentReachability.stream] (by the library).

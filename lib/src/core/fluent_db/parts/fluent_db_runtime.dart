@@ -165,10 +165,14 @@ extension _FluentDbRuntime on FluentDb {
     }
     if (_accountDbs.contains(name)) _signalAccounts(closing: name); // its watches stop before it closes
     _closingDbs.add(name);
+    // Calls waiting for a file another connection holds stop now (FluentCancelledException): the drain below would
+    // wait for them, and no wait outlives its database.
+    FluentBusyWait.cancel(name);
     try {
       await _stopWarmUps(only: name);
       return await _closeDatabaseNow(name, providers, drainTimeout);
     } finally {
+      FluentBusyWait.closed(name);
       _closingDbs.remove(name);
       _smallCache.remove(name);
       _readerGeneration.remove(name);

@@ -272,14 +272,23 @@ extension _FluentDbInit on FluentDb {
     }
 
     if (!group.inMemory) await _refuseDamagedFile(path, currentDbName);
+    // One native connection per path for the app (a second open of it in this isolate gets the same one), except:
+    // every in-memory group is its own database (a shared instance would mix the groups), and a background worker
+    // opens a connection of its own, since the plugin would hand it the app's (another isolate of the same process)
+    // and its close at the end of the run would close the app's connection.
+    final bool singleInstance = !group.inMemory && !FluentLifecycleHooks.workerMode;
     final Database db = FluentStatementCounter.track(readOnly
-        ? await openDatabase(path, readOnly: true, onConfigure: (db) => _applyPerformanceConfig(db, group.config))
-        : await openDatabase(
+        ? await FluentLifecycleHooks.openConnection(path, readOnly: true, singleInstance: singleInstance, busyKey: currentDbName, busyTimeout: group.config.busyTimeout, onConfigure: (db) => _applyPerformanceConfig(db, group.config))
+        : await FluentLifecycleHooks.openConnection(
       path,
-      version: 1,
-      // Every in-memory group is its own database (a shared instance would mix the groups).
-      singleInstance: !group.inMemory,
-      // Tables are created by the schema sync below (no separate onCreate pass).
+      singleInstance: singleInstance,
+      // Waits for a file another connection holds within busyTimeout (the open, then every later call: FluentBusyWait).
+      busyKey: currentDbName,
+      busyTimeout: group.config.busyTimeout,
+      // Android opens a WAL group in WAL mode at once (no switch to `truncate` and back before onConfigure).
+      wal: group.inMemory ? null : group.config.journalMode == FluentJournalMode.wal,
+      // Tables are created by the schema sync below (no separate onCreate pass). No `version:`: sqflite would read and
+      // write the version after onConfigure, outside the busy retry; onConfigure stamps it (`_stampVersion`).
       onConfigure: (db) => _applyPerformanceConfig(db, group.config, isFullConfig: true),
     ));
 
@@ -351,6 +360,18 @@ extension _FluentDbInit on FluentDb {
             cause: e,
             stackTrace: st,
           );
+    // A background worker that finds the file held by another connection skips its run (`FluentSyncSkip.appActive`):
+    // nothing failed, so no initFailed warning on every such run, only a debug line.
+    if (FluentLifecycleHooks.workerMode && _isInUse(failure)) {
+      FluentLog.debug('Database "$dbName" is held by another connection while a background worker opens it; the run is skipped.', tag: 'FluentDb:init');
+      return failure;
+    }
+    // A file the platform does not open at all (iOS before the first unlock): the worker asks to run again later
+    // (`FluentSyncEngine.isOpenFailed`), without an initFailed warning on every such run.
+    if (FluentLifecycleHooks.workerMode && FluentSyncEngine.isOpenFailed(failure)) {
+      FluentLog.debug('Database "$dbName" could not be opened by a background worker (open_failed); the run is tried again later.', tag: 'FluentDb:init');
+      return failure;
+    }
     // Logged once, as the issue: it carries the error, so nothing logs the exception again on its way to the caller.
     FluentLog.issue(
       FluentIssueKind.initFailed,
@@ -372,9 +393,13 @@ extension _FluentDbInit on FluentDb {
     if (group.readOnly && !group.inMemory) return false;
     if (group.inMemory) return false; // no file to recreate
     if (failure.code == FluentErrorCode.migrationRefused || failure.code == FluentErrorCode.databaseNotFound) return false;
-    final RegExp inUse = RegExp(r'database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED|database is busy', caseSensitive: false);
-    return !inUse.hasMatch('${failure.message} ${failure.cause ?? ''}');
+    return !_isInUse(failure);
   }
+
+  /// Whether [failure] says another connection holds the file (busy / locked), in its message or its cause.
+  static bool _isInUse(FluentException failure) => _inUse.hasMatch('${failure.message} ${failure.cause ?? ''}');
+
+  static final RegExp _inUse = RegExp(r'database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED|database is busy', caseSensitive: false);
 
   /// (Re)starts the periodic trash purge and `PRAGMA optimize` of [config] (only while initialized).
   void _restartTimers(FluentConfig config) {
@@ -412,9 +437,9 @@ extension _FluentDbInit on FluentDb {
     final bool badBusy = busy != null && busy.isNegative;
     final bool badReaders = readers != null && (readers < 0 || readers > 4);
     if (badBusy || badReaders) {
-      if (badBusy) fixed('busyTimeout', 'FluentDbConfig.busyTimeout of "$name" is negative; the default (5 s) is used.', 'Use a positive Duration, or null to leave the SQLite default.');
+      if (badBusy) fixed('busyTimeout', 'FluentDbConfig.busyTimeout of "$name" is negative; the default (no limit: a call waits as long as another connection holds the file) is used.', 'Use a positive Duration (the longest wait of one call), Duration.zero to fail at once, or null to wait without a limit.');
       if (badReaders) fixed('readConnections', 'FluentDbConfig.readConnections of "$name" is $readers; the pool has 0 to 4 connections, so ${readers < 0 ? 0 : 4} is used.', 'Set FluentDbConfig(readConnections: n) with n from 0 to 4.');
-      cfg = cfg.withLimits(busyTimeout: badBusy ? const Duration(seconds: 5) : busy, readConnections: badReaders ? (readers < 0 ? 0 : 4) : readers);
+      cfg = cfg.withLimits(busyTimeout: badBusy ? null : busy, readConnections: badReaders ? (readers < 0 ? 0 : 4) : readers);
     }
     if (identical(cfg, group.config) && identical(archive, group.archiveRetention) && history == group.historyLimit) return group;
     return group.copyWith(config: cfg, archiveRetention: archive, historyLimit: history);
@@ -436,7 +461,7 @@ extension _FluentDbInit on FluentDb {
       }
       final String path = await group.resolvePath();
       for (int i = 0; i < count; i++) {
-        readers.add(FluentStatementCounter.track(await openDatabase(path, readOnly: true, singleInstance: false, onConfigure: (db) => _applyPerformanceConfig(db, cfg))));
+        readers.add(FluentStatementCounter.track(await FluentLifecycleHooks.openConnection(path, readOnly: true, busyKey: group.dbKey.dbName, busyTimeout: cfg.busyTimeout, onConfigure: (db) => _applyPerformanceConfig(db, cfg))));
       }
       return readers;
     } catch (e, st) {

@@ -10,7 +10,7 @@ void main() {
 
   test('FluentBenchmark.run reports every scenario', () async {
     final String report = await FluentBenchmark.run(rows: const int.fromEnvironment('FLUENT_BENCH_ROWS', defaultValue: 400), parallelReads: 4);
-    expect(report, allOf(contains('0 read connection'), contains('2 read connection'), contains('background isolate'), contains('longest UI stall')));
+    expect(report, allOf(contains('0 read connection'), contains('2 read connection'), contains('UI isolate, sliced'), contains('longest UI stall')));
     // ignore: avoid_print
     if (const bool.fromEnvironment('FLUENT_BENCH')) print(report);
   });

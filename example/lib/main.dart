@@ -42,9 +42,6 @@ class ArticleProvider extends FluentProvider<Article> {
 
   @override
   Article fromJson(Map<String, dynamic> json) => Article.fromJson(json);
-
-  @override
-  Article Function(Map<String, dynamic> json)? get isolateFromJson => Article.fromJson;
 }
 
 enum AppDb implements FluentDbKey {

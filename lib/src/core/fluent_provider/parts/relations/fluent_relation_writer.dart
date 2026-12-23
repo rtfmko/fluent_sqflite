@@ -324,6 +324,7 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
       whereArgs: target._args(shown),
       keyOf: (columns, values) => target._valuesKey(columns, values),
       idOf: target.idFromRow,
+      shareRepeated: true, // an owner listed twice reads its children once; the shared list drops what is removed
     );
     for (final MapEntry<int, List<FluentStorable>> entry in childrenOf.entries) {
       if (mergeOnly.contains(entry.key)) continue;
@@ -340,6 +341,11 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
         continue;
       }
       final int removed = await target._removeOwnedKeys(txn, stale);
+      // The same owner later in this call sees the rows as they are now (what one call per owner would read).
+      if (storedOf != null) {
+        final Set<String> gone = {for (final Object id in stale) _tupleKey(target._normalizeKey(id))};
+        existing.removeWhere((id) => gone.contains(_tupleKey(target._normalizeKey(id))));
+      }
       if (removed > 0) {
         FluentLog.debug('Removed children missing from the list', tag: '$tableName:relations', context: {'relation': link.name, 'removed': removed});
       }
@@ -551,7 +557,9 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
   /// For each owner of [references] (owner index → the stored values of the columns of [table] that point at it), the
   /// keys ([keyColumns], read by [idOf]) of the rows of [table] pointing at it and matching [where]: one query per chunk
   /// of owners instead of one per owner. [keyOf] makes the lookup key of reference values (rows and owners alike).
-  /// `null` when two owners have the same values (an owner saved twice: the caller reads each one in turn).
+  /// `null` when an owner has a `null` value, or when two owners have the same values (an owner saved twice: the
+  /// caller reads each one in turn) unless [shareRepeated]: then they get the same list, which the caller keeps up to
+  /// date (removes what the earlier one deleted), so a repeated owner costs no query of its own.
   Future<Map<int, List<Object>>?> _keysByOwner(
     DatabaseExecutor txn, {
     required String table,
@@ -561,16 +569,22 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
     List<Object?>? whereArgs,
     required String Function(List<String> columns, List<Object?> values) keyOf,
     required Object? Function(Map<String, Object?> row) idOf,
+    bool shareRepeated = false,
   }) async {
     if (references.isEmpty) return const {};
     final List<String> columns = references.values.first.keys.toList();
     final Map<String, int> ownerOf = {};
+    final Map<int, int> repeatOf = {}; // a repeated owner → the first owner with its values
     for (final MapEntry<int, Map<String, Object?>> e in references.entries) {
       final List<Object?> values = [for (final String c in columns) e.value[c]];
-      if (values.contains(null) || ownerOf.putIfAbsent(keyOf(columns, values), () => e.key) != e.key) return null;
+      if (values.contains(null)) return null;
+      final int first = ownerOf.putIfAbsent(keyOf(columns, values), () => e.key);
+      if (first == e.key) continue;
+      if (!shareRepeated) return null;
+      repeatOf[e.key] = first;
     }
-    final Map<int, List<Object>> found = {for (final int i in references.keys) i: <Object>[]};
-    final List<MapEntry<int, Map<String, Object?>>> owners = references.entries.toList();
+    final Map<int, List<Object>> found = {for (final int i in references.keys) if (!repeatOf.containsKey(i)) i: <Object>[]};
+    final List<MapEntry<int, Map<String, Object?>>> owners = [for (final MapEntry<int, Map<String, Object?>> e in references.entries) if (!repeatOf.containsKey(e.key)) e];
     final int extra = whereArgs?.length ?? 0;
     final int step = math.max(1, (_maxParamsPerChunk - extra) ~/ columns.length);
     final List<String> selected = {...keyColumns, ...columns}.toList();
@@ -587,6 +601,7 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
         if (owner != null && id != null) found[owner]!.add(id);
       }
     }
+    repeatOf.forEach((repeated, first) => found[repeated] = found[first]!);
     return found;
   }
 

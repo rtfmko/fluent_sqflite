@@ -67,7 +67,7 @@ final List<Setting> settings = [
   const Setting('frameBudget zero', global: FluentConfig(frameBudget: Duration.zero)),
   const Setting('frameBudget negative', global: FluentConfig(frameBudget: Duration(milliseconds: -4))),
   const Setting('frameBudget huge', global: FluentConfig(frameBudget: Duration(days: 1000))),
-  const Setting('frameBudget 1 us, isolates always', global: FluentConfig(frameBudget: Duration(microseconds: 1), isolateMapping: FluentIsolateMapping.always)),
+  const Setting('frameBudget 1 us', global: FluentConfig(frameBudget: Duration(microseconds: 1))),
   const Setting('trashRetention negative (global)', global: FluentConfig(trashRetention: Duration(days: -7)), fallback: true),
   const Setting('trashRetention negative (database)', group: FluentDbConfig(trashRetention: Duration(days: -1)), fallback: true),
   const Setting('trashRetention huge', global: FluentConfig(trashRetention: Duration(days: 365000000))),
@@ -84,7 +84,7 @@ final List<Setting> settings = [
   const Setting('busyTimeout zero', group: FluentDbConfig(busyTimeout: Duration.zero)),
   const Setting('busyTimeout negative', group: FluentDbConfig(busyTimeout: Duration(seconds: -5)), fallback: true),
   const Setting('busyTimeout huge', group: FluentDbConfig(busyTimeout: Duration(days: 100000))),
-  const Setting('busyTimeout null', group: FluentDbConfig(busyTimeout: null)),
+  const Setting('busyTimeout null (the default)'),
   Setting('cacheSize 0 pages', group: FluentDbConfig(cacheSize: FluentCacheSize.pages(0))),
   Setting('cacheSize 0 kB', group: FluentDbConfig(cacheSize: FluentCacheSize.kiloBytes(0))),
   Setting('cacheSize negative pages (abs)', group: FluentDbConfig(cacheSize: FluentCacheSize.pages(-100))),
@@ -232,7 +232,7 @@ final List<BadModel> badModels = [
 ];
 
 String _describe(FluentConfig g) =>
-    'FluentConfig(tx ${g.transactionWatchdog}, pause ${g.pauseWatchdog}, purge ${g.trashPurgeInterval}, optimize ${g.optimizeInterval}, slice ${g.sliceAfterRows}, frame ${g.frameBudget}, retention ${g.trashRetention}, readers ${g.readConnections}, ${g.isolateMapping.name})';
+    'FluentConfig(tx ${g.transactionWatchdog}, pause ${g.pauseWatchdog}, purge ${g.trashPurgeInterval}, optimize ${g.optimizeInterval}, slice ${g.sliceAfterRows}, frame ${g.frameBudget}, retention ${g.trashRetention}, readers ${g.readConnections})';
 
 FuzzOp _configureOp(FluentConfig g) => FuzzOp('configure ${_describe(g)}', () async => FluentDb.configure(g));
 
@@ -398,7 +398,6 @@ void main() {
           // Zero would purge the trash on purpose (documented), so the reference stays simple without it.
           trashRetention: f.pick(const [Duration(days: -1), Duration(days: 7), Duration(days: 365000000)]),
           readConnections: f.pick(const [null, -2, 0, 1, 4, 50]),
-          isolateMapping: f.pick(FluentIsolateMapping.values),
           indexReferences: f.chance(0.5),
           autoRelations: f.chance(0.5),
         );

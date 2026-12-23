@@ -16,6 +16,9 @@ void main() {
   late FluentTestDb db;
 
   List<FluentProvider<FluentStorable>> providers() => [ArticleProvider(), PersonProvider(), ProfileProvider(), CommentProvider(), TagProvider()];
+  /// The unfiltered reads of [table] (`query: <table>`, no WHERE).
+  int whole(String table) => sql.statements.where((s) => s == 'query: $table').length;
+
   int count(String part) => sql.statements.where((s) => s.contains(part)).length;
 
   setUp(() {
@@ -33,7 +36,7 @@ void main() {
     expect(count('sqlite_version()'), 1);
     expect(count('CREATE TABLE IF NOT EXISTS "__fluent_fts"'), 1);
     expect(count('__fluent_fts WHERE tbl = ?'), 0);
-    expect(count('__fluent_fts WHERE null'), 1);
+    expect(whole('__fluent_fts'), 1);
     expect(sql.count, lessThan(110), reason: '${sql.count} statements (it was 115)');
   });
 
@@ -44,8 +47,8 @@ void main() {
     await db.restart(providers());
     await db.settle();
     expect(count('sqlite_version()'), 1);
-    expect(count('__fluent_schema WHERE null'), 1);
-    expect(count('__fluent_fts WHERE null'), 1);
+    expect(whole('__fluent_schema'), 1);
+    expect(whole('__fluent_fts'), 1);
     expect(count('CREATE TABLE'), 0);
   });
 
@@ -194,8 +197,8 @@ void main() {
       await db.restart([shaped(() => [FluentDbColumn.text('name'), FluentDbColumn.text('extra')])]);
       await db.settle();
       expect(count('SELECT name, sql FROM sqlite_master'), 2, reason: 'one shared read (fast start and foreign-key probe) + the re-check under the lock');
-      expect(count('__fluent_schema WHERE null'), lessThanOrEqualTo(3), reason: 'shared read, lock re-check, the pass that reads the snapshots it migrates from');
-      expect(count('__fluent_fts WHERE null'), 3, reason: 'shared read, lock re-check, the meta the schema pass keeps for its tables');
+      expect(whole('__fluent_schema'), lessThanOrEqualTo(3), reason: 'shared read, lock re-check, the pass that reads the snapshots it migrates from');
+      expect(whole('__fluent_fts'), 3, reason: 'shared read, lock re-check, the meta the schema pass keeps for its tables');
     });
 
     test('foreign keys switched on since the last start: the probe still sees only that difference and checks the references', () async {
@@ -217,8 +220,8 @@ void main() {
       await db.restart([shaped(() => [FluentDbColumn.text('name')])]);
       await db.settle();
       expect(count('SELECT name, sql FROM sqlite_master'), 1);
-      expect(count('__fluent_schema WHERE null'), 1);
-      expect(count('__fluent_fts WHERE null'), 1);
+      expect(whole('__fluent_schema'), 1);
+      expect(whole('__fluent_fts'), 1);
       expect(count('BEGIN'), lessThanOrEqualTo(1), reason: 'no schema transaction');
     });
   });

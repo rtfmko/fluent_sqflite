@@ -117,6 +117,10 @@ or savepoint that rolls back are taken back from the models. A transaction on da
 database B: writes to B still join B's transaction. `FluentDb.clear` inside a transaction runs in it (a rollback
 keeps the rows, the `clear` event comes after the commit); `purgeArchivedColumns` inside one runs after the commit.
 
+Do not use `ROLLBACK` conflict handling (`INSERT OR ROLLBACK`, `ON CONFLICT ROLLBACK`) or `RAISE(ROLLBACK)` in a trigger inside
+`FluentDb.transaction`: SQLite ends the whole transaction itself, and the call fails with `transactionRolledBack` even if you
+catch the error (nothing is written). Use `ABORT` / `FAIL` / `IGNORE` and `RAISE(ABORT)`.
+
 Two saves of the same model instance in a row are never merged into one write (a double tap stores one row).
 
 Calls made inside one transaction without `await` still run in call order (`save(a)` then `delete(a)` deletes it). A
@@ -159,3 +163,18 @@ made after it see the empty tables.
 `deleteDatabases` keeps read-only (prebuilt) files. When a file cannot be deleted, `reopen: true` fails with a
 `FluentConfigException` (the old rows are never served again) and `reopen: false` reports `fileDeleteFailed`.
 `FluentDb.clear()` fails with a typed error when the database is closed or a table cannot be emptied.
+
+## Backups
+
+```dart
+await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main);
+```
+
+`backup` pauses the queue, merges the write-ahead log into the database file, copies the file and resumes. Do not copy
+the file yourself after `pauseQueue` alone: with WAL the newest rows are in the `-wal` file. `FluentDb.checkpoint`
+returns `false` when a reader of another connection held the log back; `backup` does not check it.
+
+Restore: `FluentDb.close()`, `FluentDb.deleteDatabases()` (also removes `-wal` / `-shm`), write the backup file to the
+database path, `FluentDb.init` again.
+
+Known limits: backs up one database file; assumes no other writer (another isolate, background worker or process) during the copy; not a full backup of all account data; restore is a manual recipe.

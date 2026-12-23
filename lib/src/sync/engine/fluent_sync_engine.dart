@@ -27,6 +27,9 @@ const String _deferredTable = '__fluent_deferred_deletes';
 const String _outbox = '__fluent_outbox';
 const String _attemptsTable = '__fluent_outbox_attempts';
 const int _maxRuns = 100;
+
+/// Deferred deletion keys per `DELETE ... IN (...)` ([_FluentSyncEngineRun._applyDeferredDeletes]).
+const int _deferredPerChunk = 500;
 const Duration _maxOfflineWait = Duration(minutes: 5);
 
 /// The handle of a running auto sync ([FluentDb.autoSync]).
@@ -143,9 +146,15 @@ class _Answer {
   /// The wait the server's rate limit asked for (`Retry-After`), if any.
   Duration? get throttled {
     final FluentSendResult? r = results?.firstOrNull;
-    return r is FluentThrottledResult ? r.after : null;
+    final Duration? after = r is FluentThrottledResult ? r.after : null;
+    return after == null ? null : _serverWait(after);
   }
 }
+
+/// A wait a server or a send callback asked for (`Retry-After`, `FluentSendResult.retryLater(after:)`), kept within
+/// zero and [fluentMaxRetryDelay]: a negative one is no wait, a huge one (a wrong header, a date years ahead) never
+/// parks an entry or a route for longer than any backoff would (nor overflows the epoch milliseconds it is added to).
+Duration _serverWait(Duration d) => d.isNegative ? Duration.zero : (d > fluentMaxRetryDelay ? fluentMaxRetryDelay : d);
 
 /// A route of the setup with its provider and run state.
 class _Route {
@@ -214,6 +223,10 @@ class FluentSyncEngine with WidgetsBindingObserver {
   /// A [_checkDrains] runs now.
   bool _checkingDrains = false;
 
+  /// The databases this engine marked in [FluentOutboxCore.routedDbs] ([_joinDb]): [stop] takes back exactly these,
+  /// also those that joined without a route.
+  final Set<String> _routedDbs = {};
+
   /// Zone key marking the code of a run (also the route callbacks it calls): a database closed from there does not wait
   /// for the run, which waits for that callback.
   static final Object _runZoneKey = Object();
@@ -249,6 +262,10 @@ class FluentSyncEngine with WidgetsBindingObserver {
   FluentClockTimer? _wake;
   FluentClockTimer? _lease;
   FluentClockTimer? _pullTimer;
+
+  /// The stableFor wait of a run back from offline ([_reachable]) and what it awaits: stop() ends it.
+  FluentClockAlarm? _stableWait;
+  Completer<void>? _stableDone;
   Timer? _debounce;
   StreamSubscription<FluentChangeEvent<dynamic>>? _changes;
   StreamSubscription<bool>? _reach;
@@ -393,10 +410,14 @@ class FluentSyncEngine with WidgetsBindingObserver {
       return FluentSyncRunReport(runner: FluentSyncRunner.worker, startedAt: started, endedAt: FluentClock.now(), skipped: FluentSyncSkip.appActive);
     }
     if (own) FluentLifecycleHooks.workerMode = true;
+    // No wait for a file the app holds goes past the run's budget: the worker gives way (skipped: appActive).
+    if (own) FluentBusyWait.workerDeadline = budget == null ? null : started.millisecondsSinceEpoch + budget.inMilliseconds;
     FluentSyncEngine? e;
     try {
       final FluentSyncSetup setup = build();
       e = FluentSyncEngine._(setup, FluentSyncRunner.worker);
+      // A reachability stream is heard for the length of the run (each probe reads its last value), then let go.
+      e._reach = fluentReachabilityChanges(setup.reachability)?.listen((_) {});
       await e._open();
       await e._joinOpenAccounts();
       if (setup.accountRoutes == null || !FluentDbInternals.hasAccountGroups) return await e.run(force: true, pull: true, budget: budget);
@@ -406,18 +427,80 @@ class FluentSyncEngine with WidgetsBindingObserver {
         FluentLog.debug('Background sync skipped: ${err.message}', tag: 'sync:worker');
         return FluentSyncRunReport(runner: FluentSyncRunner.worker, startedAt: started, endedAt: FluentClock.now(), skipped: FluentSyncSkip.schemaOutdated);
       }
+      if (isLockedOpen(err)) {
+        // The app (or another connection) holds the file while the worker opens it: on Android that already fails the open
+        // (`database is locked` at `PRAGMA journal_mode`), where the desktop and iOS meet the lock at the first write.
+        // Same answer as there: the app is active, nothing is lost, the next run sends.
+        FluentLog.debug('Background sync skipped: the database is locked while opening (${err is FluentException ? err.message : err})', tag: 'sync:worker');
+        return FluentSyncRunReport(runner: FluentSyncRunner.worker, startedAt: started, endedAt: FluentClock.now(), skipped: FluentSyncSkip.appActive);
+      }
+      if (isOpenFailed(err)) {
+        // The platform refused to open the file at all (sqflite's `open_failed`): on iOS a worker started after a
+        // reboot, before the first unlock, finds the protected app files closed. Nothing is wrong with the data; a later
+        // run opens it, so the task asks to be tried again instead of logging an error.
+        FluentLog.info('Background sync skipped: the database file could not be opened. $openFailedHint', tag: 'sync:worker');
+        return FluentSyncRunReport(runner: FluentSyncRunner.worker, startedAt: started, endedAt: FluentClock.now(), errors: ['${FluentLog.redactError(err)} ($openFailedHint)'], retryLater: true);
+      }
       FluentLog.report(err, stackTrace: st, tag: 'sync:worker');
       return FluentSyncRunReport(runner: FluentSyncRunner.worker, startedAt: started, endedAt: FluentClock.now(), errors: [FluentLog.redactError(err)], retryLater: true);
     } finally {
       try {
-        if (e != null) await e._release();
+        await e?._reach?.cancel();
+        if (e != null) {
+          FluentOutboxCore.routedDbs.removeAll(e._routedDbs); // a worker in the app's isolate leaves no mark behind
+          await e._release();
+        }
         if (own) await FluentDb.close();
       } catch (err, st) {
         FluentLog.report(err, stackTrace: st, tag: 'sync:worker');
       }
-      if (own) FluentLifecycleHooks.workerMode = false;
+      if (own) {
+        FluentLifecycleHooks.workerMode = false;
+        FluentBusyWait.workerDeadline = null;
+      }
     }
   }
+
+  /// What a worker run that could not open a database file ([isOpenFailed]) tells the app, in its report and the log.
+  static const String openFailedHint =
+      'The platform did not let the file open now (on iOS: the device was not unlocked since it started, so protected app '
+      'files stay closed); the run is tried again later. If it repeats while the device is unlocked, check the file path '
+      'and its file protection class.';
+
+  /// Whether [err] is sqflite failing to open a database file at all (`open_failed`, [DatabaseException.isOpenFailedError]),
+  /// as such or as the cause of the typed error of `FluentDb.init`: not a busy file or a damaged one, which have their
+  /// own answers. Also used by `FluentDb.init` (no initFailed warning for it in a worker).
+  static bool isOpenFailed(Object err) {
+    final Object? e = err is FluentException ? err.cause : err;
+    return e is DatabaseException && e.isOpenFailedError() && !TableHelper.isCorrupt(e);
+  }
+
+  /// Whether [err] is `FluentDb.init` failing to open a database because a connection holds its lock: the typed open
+  /// error ([FluentConfigException], `invalidConfiguration`) whose cause is SQLite's `SQLITE_BUSY` (5, another
+  /// connection writes) or `SQLITE_LOCKED` (6, a table lock while the open sets the journal mode). Decided by the cause
+  /// (result code first, its text only for SQLite errors without one), never by the wording of the message. Any other
+  /// failure of the open is not.
+  @visibleForTesting
+  static bool isLockedOpen(Object err) =>
+      err is FluentConfigException && err.code == FluentErrorCode.invalidConfiguration && (fluentIsBusy(err.cause) || _isTableLocked(err.cause));
+
+  /// Whether [e] (or a cause of a library error) is SQLite's `SQLITE_LOCKED` (6). [fluentIsBusy] leaves it out on
+  /// purpose (no other connection to wait for in a transaction); at the open of a worker it means the same as busy.
+  static bool _isTableLocked(Object? e) {
+    for (int i = 0; i < 8 && e != null; i++) {
+      if (e is FluentException) {
+        e = e.cause;
+        continue;
+      }
+      if (e is! DatabaseException) return false;
+      final int? code = e.getResultCode();
+      if (code != null && code != 0) return (code & 0xff) == 6;
+      return _lockedText.hasMatch('$e');
+    }
+    return false;
+  }
+
+  static final RegExp _lockedText = RegExp(r'database table is locked|SQLITE_LOCKED|\(code 6\b', caseSensitive: false);
 
   /// The databases a worker run takes routes of ([_runAccounts]); `null`: every joined one.
   Set<String>? _runDbs;
@@ -1099,9 +1182,11 @@ class FluentSyncEngine with WidgetsBindingObserver {
     FluentLifecycleHooks.beforeRetire.remove(_onRetire);
     FluentLifecycleHooks.afterRetire.remove(_onRetired);
     _stopForegroundTimers();
+    _endStableWait();
     _debounce?.cancel();
     await _changes?.cancel();
     await _reach?.cancel();
+    _reach = null;
     if (_observing) {
       try {
         WidgetsBinding.instance.removeObserver(this);
@@ -1117,8 +1202,9 @@ class FluentSyncEngine with WidgetsBindingObserver {
     }
     for (final _Route r in _routes) {
       r.provider.setEventCaptures(const []);
-      FluentOutboxCore.routedDbs.remove(r.db);
     }
+    FluentOutboxCore.routedDbs.removeAll(_routedDbs);
+    _routedDbs.clear();
     await _release();
     if (identical(_app, this)) _app = null;
     await _status.close();

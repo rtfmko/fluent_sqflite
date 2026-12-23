@@ -240,4 +240,73 @@ void main() {
       expect(_changed(db, 'referenced by several GK rows'), hasLength(1));
     });
   });
+
+  group('a many-to-many that became an owned list checks the old link table against the keys', () {
+    /// The columns of the link table [table], with their declared types, in order.
+    Future<List<(String, String)>> linkColumns(DatabaseExecutor db, String table) async => [
+      for (final Map<String, Object?> c in await db.rawQuery('PRAGMA table_info("$table")')) (c['name']! as String, '${c['type']}'),
+    ];
+
+    test('one owner column too few for a composite owner key is reported, not skipped on a column-count coincidence', () async {
+      // Two owner columns + one target column were stored; one owner column + one target column now add up to
+      // ownerKey + targetKey - 1, the sum the old check let through without a report.
+      GK.declared = () => [FluentRelation.manyToMany<GK, GB>('x', (GK k) => k.bs, linkTable: 'x_links')];
+      GKProvider k = GKProvider();
+      db = await openG([k, GBProvider()], persistent: true);
+      await k.save(GK(region: 'eu', code: 1)..bs = [GB(name: 'a')]);
+      final List<(String, String)> columns = await linkColumns(k.db, 'x_links');
+      expect(columns, hasLength(3));
+      await k.db.execute(r"UPDATE __fluent_schema SET snapshot = json_set(snapshot, '$.relations.x', ?) WHERE table_name = 'g_k'", ['link|x_links|${columns[0].$1}|${columns[2].$1}']);
+      GK.declared = () => [FluentRelation.many<GK, GB>('x', (GK k) => k.bs)];
+      k = GKProvider();
+      final GBProvider b = GBProvider();
+      await db.restart([k, b]);
+      expect(_changed(db, 'has 1 owner and 1 target column(s) for keys of 2 and 1 column(s)'), hasLength(1));
+      expect(db.issues.where((i) => i.kind == FluentIssueKind.relationDataMoved), isEmpty);
+      final Map<String, Object?> child = (await b.db.rawQuery('SELECT gk_region, gk_code FROM g_b')).single;
+      expect(child.values, everyElement(isNull), reason: 'nothing was moved');
+      expect(await k.db.rawQuery('SELECT * FROM x_links'), hasLength(1), reason: 'the link table is kept');
+    });
+
+    test('an old link column whose type no longer matches the key it would fill is reported and nothing moves', () async {
+      await twoVersions(
+        first: () => [FluentRelation.manyToMany<GA, GB>('x', (GA a) => a.bs, linkTable: 'x_links')],
+        second: () => [FluentRelation.many<GA, GB>('x', (GA a) => a.bs)],
+        fill: (GAProvider a, GBProvider b) async => a.save(GA(name: 'owner')..bs = [GB(name: '1')]),
+        between: (GAProvider a) async {
+          // The same links, stored as TEXT (as a key that changed its type between versions leaves them).
+          final List<(String, String)> columns = await linkColumns(a.db, 'x_links');
+          expect(columns.map((c) => c.$2), everyElement('INTEGER'));
+          final String names = columns.map((c) => '"${c.$1}"').join(', ');
+          await a.db.execute('CREATE TABLE x_links_text (${columns.map((c) => '"${c.$1}" TEXT NOT NULL').join(', ')})');
+          await a.db.execute("INSERT INTO x_links_text ($names) SELECT ${columns.map((c) => "'k' || \"${c.$1}\"").join(', ')} FROM x_links");
+          await a.db.execute('DROP TABLE x_links');
+          await a.db.execute('ALTER TABLE x_links_text RENAME TO x_links');
+        },
+      );
+      expect(_changed(db, 'is TEXT, but the key "id" it is copied for is INTEGER'), hasLength(1));
+      expect(db.issues.where((i) => i.kind == FluentIssueKind.relationDataMoved), isEmpty);
+      final GBProvider b = FluentDb.provider<GBProvider>();
+      expect((await b.db.rawQuery('SELECT ga_id FROM g_b')).single['ga_id'], isNull, reason: 'no reference that points nowhere');
+    });
+
+    test('an old link column of a matching affinity (INT vs INTEGER) still moves', () async {
+      await twoVersions(
+        first: () => [FluentRelation.manyToMany<GA, GB>('x', (GA a) => a.bs, linkTable: 'x_links')],
+        second: () => [FluentRelation.many<GA, GB>('x', (GA a) => a.bs)],
+        fill: (GAProvider a, GBProvider b) async => a.save(GA(name: 'owner')..bs = [GB(name: '1')]),
+        between: (GAProvider a) async {
+          final List<(String, String)> columns = await linkColumns(a.db, 'x_links');
+          final String names = columns.map((c) => '"${c.$1}"').join(', ');
+          await a.db.execute('CREATE TABLE x_links_int (${columns.map((c) => '"${c.$1}" INT NOT NULL').join(', ')})');
+          await a.db.execute('INSERT INTO x_links_int ($names) SELECT $names FROM x_links');
+          await a.db.execute('DROP TABLE x_links');
+          await a.db.execute('ALTER TABLE x_links_int RENAME TO x_links');
+        },
+      );
+      expect(db.issues.where((i) => i.kind == FluentIssueKind.relationChanged), isEmpty);
+      final GBProvider b = FluentDb.provider<GBProvider>();
+      expect((await b.db.rawQuery('SELECT ga_id FROM g_b')).single['ga_id'], isNotNull);
+    });
+  });
 }

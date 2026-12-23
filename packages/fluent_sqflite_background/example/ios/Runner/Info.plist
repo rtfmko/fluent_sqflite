@@ -31,6 +31,13 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The integration tests reach the sync test server on the development computer.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

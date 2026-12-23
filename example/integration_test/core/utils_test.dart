@@ -16,10 +16,11 @@ import '../../../test/utils/fluent_retry_test.dart' as t4;
 import '../../../test/utils/fluent_statement_counter_test.dart' as t5;
 import '../../../test/utils/fluent_type_codecs_test.dart' as t6;
 import '../../../test/utils/guarantee_harness_test.dart' as t7;
-import '../../../test/utils/snake_case_mutation_test.dart' as t8;
-import '../../../test/utils/statements_per_call_test.dart' as t9;
-import '../../../test/utils/value_helpers_mutation_test.dart' as t10;
-import '../../../test/utils/extensions/fluent_extensions_test.dart' as t11;
+import '../../../test/utils/nul_cuts_default_test.dart' as t8;
+import '../../../test/utils/snake_case_mutation_test.dart' as t9;
+import '../../../test/utils/statements_per_call_test.dart' as t10;
+import '../../../test/utils/value_helpers_mutation_test.dart' as t11;
+import '../../../test/utils/extensions/fluent_extensions_test.dart' as t12;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -31,8 +32,9 @@ void main() {
   group('utils/fluent_statement_counter_test.dart', t5.main);
   group('utils/fluent_type_codecs_test.dart', t6.main);
   group('utils/guarantee_harness_test.dart', t7.main);
-  group('utils/snake_case_mutation_test.dart', t8.main);
-  group('utils/statements_per_call_test.dart', t9.main);
-  group('utils/value_helpers_mutation_test.dart', t10.main);
-  group('utils/extensions/fluent_extensions_test.dart', t11.main);
+  group('utils/nul_cuts_default_test.dart', t8.main);
+  group('utils/snake_case_mutation_test.dart', t9.main);
+  group('utils/statements_per_call_test.dart', t10.main);
+  group('utils/value_helpers_mutation_test.dart', t11.main);
+  group('utils/extensions/fluent_extensions_test.dart', t12.main);
 }

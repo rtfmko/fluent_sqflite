@@ -3,7 +3,7 @@ name: fluent-sqflite-troubleshooting
 description: >-
   Use when the user hits a fluent_sqflite error or warning, or wants to debug or speed up database code:
   FluentException and FluentErrorCode, FluentIssue (hints, automatic changes, warnings) and onIssue, FluentDb.report,
-  setupLogging / onRecord / mute, FluentDiagnostics and the tuner, slow queries, janky lists, isolateFromJson, read
+  setupLogging / onRecord / mute, FluentDiagnostics and the tuner, slow queries, janky lists, read
   connections, engineStats and FluentBenchmark.
 license: Apache-2.0
 metadata:
@@ -64,8 +64,7 @@ in `FluentTuning` (`FluentTuning.full.copyWith(indexes: false)`); every change i
 `tuningReverted` when it does not help.
 
 Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` of a slow read), `slowRead`, `bigRead` /
-`deepOffset` / `unordered` (use `findPage`), `like` (`startsWith`), `relations` (`maxDepth: 1`, `lazy`), `isolate`
-(`isolateFromJson`), `saveLoop` (`saveAll`), `lookupLoop` (`findByIds(ids)`), `flood`, `polling` (`watch`), `queueWait`,
+`deepOffset` / `unordered` (use `findPage`), `like` (`startsWith`), `relations` (`maxDepth: 1`, `lazy`), `saveLoop` (`saveAll`), `lookupLoop` (`findByIds(ids)`), `flood`, `polling` (`watch`), `queueWait`,
 `slowWrite` (smaller transactions / chunks), `refIndex` (`indexReferences`), `fullTextOff`, `pullClock` (return
 `serverTime`); at `init`: `enumValues`, `redundantIndex`, `syncKey`, `autoRelations` (relations decided for you),
 `columnRestorable`, `stepOnNewTable`, `unusedLinkTable`. Every kind with its type is in
@@ -82,7 +81,7 @@ Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` o
 | `ambiguousProvider` | the model is in two databases / tables | pass `dbKey:` or call the provider itself |
 | `uniqueViolation` on server data | same unique value, other id | `saveAll(rows, conflictOn: ['email'])` |
 | a relation is always `null` | not in `fromJson`, or `lazy: true`, or provider not in the group | read `json['name']`; `loadRelations`; same `FluentGroup` |
-| list scrolls with jank | mapping big lists on the UI isolate | page with `findPage`; an isolate (`isolateFromJson` + `isolateMapping: always`) was slower in every measurement |
+| list scrolls with jank | mapping big lists on the UI isolate | page with `findPage`; the library already slices big lists (`sliceAfterRows`, `frameBudget`) |
 | slow filter | no index | follow the index hint, or `FluentIndex([...])` / `indexed: true` |
 | a call hangs, then a transaction warning | awaiting an outside Future inside `FluentDb.transaction` | make the call inside the transaction, or await it before |
 | `engineClosed` | a call after `FluentDb.close()` | await pending work before closing; `init` again |
@@ -96,9 +95,6 @@ Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` o
 ## Performance tools
 
 ```dart
-@override
-Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson; // background mapping of big lists
-
 final FluentEngineStats stats = FluentDb.engineStats();       // queue, waits, merged / collapsed calls
 debugPrint('${FluentDb.report()}');                            // every current issue with how to fix it
 debugPrint('${FluentDb.queryStats()}');                         // FluentQueryStats: measured costs (time, rows), slowest first
@@ -106,5 +102,5 @@ debugPrint('${FluentDb.queryStats()}');                         // FluentQuerySt
 
 Settings: global `FluentConfig` (`init(config:)`, `FluentDb.configure`) → per database `FluentGroup(config: FluentDbConfig(...))`
 → per table `FluentTableConfig` on the model; the narrower one wins. Read connections: `readConnections` (default 2, or by cores with
-`FluentTuning.readConnections`; WAL only). Mapping of big lists: `FluentConfig(isolateMapping: FluentIsolateMapping.never, sliceAfterRows: 300, frameBudget: Duration(milliseconds: 4))`.
+`FluentTuning.readConnections`; WAL only). Mapping of big lists: `FluentConfig(sliceAfterRows: 300, frameBudget: Duration(milliseconds: 4))`.
 Measure on a phone with the `fluent_sqflite_benchmark` package: `import 'package:fluent_sqflite_benchmark/fluent_sqflite_benchmark.dart'; debugPrint(await FluentBenchmark.run());`.

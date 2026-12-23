@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 /// On-device benchmark of the read path: parallel reads (read connection pool) and how long a big list blocks the
-/// UI isolate while it is turned into models (on the UI isolate, sliced, or in a background isolate).
+/// UI isolate while it is turned into models (not sliced, or sliced across frames).
 ///
 /// Run it in any app on a real phone (add `fluent_sqflite_benchmark` to the app's dependencies for the run):
 /// ```dart
@@ -51,7 +51,6 @@ abstract final class FluentBenchmark {
     final Map<String, FluentConfig> mappings = {
       'UI isolate, not sliced': const FluentConfig(sliceAfterRows: 0),
       'UI isolate, sliced': const FluentConfig(),
-      'background isolate': const FluentConfig(isolateMapping: FluentIsolateMapping.always),
     };
     for (final MapEntry<String, FluentConfig> m in mappings.entries) {
       final (int total, int stall) = await _withDb('bench_map', const FluentDbConfig(), m.value, rows, (p) async {
@@ -162,7 +161,4 @@ class _BenchProvider extends FluentProvider<_BenchItem> {
 
   @override
   _BenchItem fromJson(Map<String, dynamic> json) => _BenchItem.fromJson(json);
-
-  @override
-  _BenchItem Function(Map<String, dynamic> json)? get isolateFromJson => _BenchItem.fromJson;
 }

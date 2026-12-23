@@ -20,15 +20,13 @@ abstract final class FluentAccountIds {
 
   /// Fails with [FluentErrorCode.invalidArgument] when [id] cannot be an account id: empty or only white space.
   /// Ids are compared exactly: `'U42'`, `'u42'` and `' u42'` are three accounts.
-  /// An id with a NUL character that is not a [drainKey] fails too: NUL separates the parts of a drain key.
+  /// An id with a NUL character that is not a [drainKey] fails too: NUL separated the parts of a drain key in dev.7 /
+  /// dev.8 (see [_legacySeparator]), so no stored id holds one. An SOH character (`\u0001`, [_separator]) passes here:
+  /// accounts stored before SOH became the separator may hold one and must still be signed out or removed; only a new
+  /// account refuses it ([checkNew]).
   static void check(String id, {String tag = 'FluentAccounts'}) {
-    if (id.trim().isNotEmpty && (!id.contains(_separator) || isDrainKey(id))) return;
-    if (id.trim().isNotEmpty) {
-      throw FluentLog.raise(
-        FluentArgumentException('account id', 'it holds a NUL character (\\u0000).', hint: "Pass the app's user id without control characters."),
-        tag: tag,
-      );
-    }
+    if (id.trim().isNotEmpty && (!id.contains(_legacySeparator) || isDrainKey(id))) return;
+    if (id.trim().isNotEmpty) throw _controlCharacter(tag);
     throw FluentLog.raise(
       FluentArgumentException(
         'account id',
@@ -39,8 +37,27 @@ abstract final class FluentAccountIds {
     );
   }
 
-  static const String _separator = '\u0000';
-  static final RegExp _drainKey = RegExp('\u0000drain([1-9][0-9]*)\$');
+  /// [check], and fails with [FluentErrorCode.invalidArgument] for an id that holds a NUL or SOH character (also one
+  /// shaped like a [drainKey]: those are made by the library, never registered by the app). For ids that become a new
+  /// account (`signIn` of an unknown id).
+  static void checkNew(String id, {String tag = 'FluentAccounts'}) {
+    check(id, tag: tag);
+    if (id.contains(_separator) || id.contains(_legacySeparator)) throw _controlCharacter(tag);
+  }
+
+  static FluentArgumentException _controlCharacter(String tag) => FluentLog.raise(
+    FluentArgumentException('account id', 'it holds a NUL (\\u0000) or SOH (\\u0001) character.', hint: "Pass the app's user id without control characters."),
+    tag: tag,
+  );
+
+  /// Separates a user id from `drain<generation>` in a [drainKey]. Not NUL: sqflite on iOS cuts a text at the first NUL
+  /// (FMDB binds a C string), so a key with a NUL read back as the plain id and clashed with its record.
+  static const String _separator = '\u0001';
+
+  /// The separator of dev.7 / dev.8 keys. Still recognised (a database written on desktop or Android holds such keys),
+  /// never written.
+  static const String _legacySeparator = '\u0000';
+  static final RegExp _drainKey = RegExp('[\u0000\u0001]drain([1-9][0-9]*)\$');
 
   /// The internal key of the [generation]th earlier sign-in of [id] that still sends its changes: a sign-in with
   /// `fresh: true` while [id] was retired moves the retired database to this key (its own files, record and drain),
@@ -51,7 +68,7 @@ abstract final class FluentAccountIds {
   static bool isDrainKey(String key) => _drainKey.hasMatch(key);
 
   /// The app's user id of [key]: [key] itself, or the id a [drainKey] was made from.
-  static String publicId(String key) => isDrainKey(key) ? key.substring(0, key.indexOf(_separator)) : key;
+  static String publicId(String key) => isDrainKey(key) ? key.substring(0, _drainKey.firstMatch(key)!.start) : key;
 
   /// The generation of a [drainKey], `0` for a plain id.
   static int generationOf(String key) => int.parse(_drainKey.firstMatch(key)?.group(1) ?? '0');

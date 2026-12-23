@@ -87,10 +87,9 @@ class FluentConfig
   Duration? get trashPurgeInterval
   ExecutionPolicy get defaultPolicy
   FluentBatchKeys get batchKeys
-  FluentConfig({Duration? transactionWatchdog = const Duration(seconds: 2), Duration? committedReadTimeout = const Duration(seconds: 30), Duration? pauseWatchdog = const Duration(seconds: 60), Duration? trashPurgeInterval = const Duration(hours: 24), Duration? optimizeInterval = const Duration(hours: 6), FluentIsolateMapping isolateMapping = FluentIsolateMapping.never, int sliceAfterRows = 300, Duration frameBudget = const Duration(milliseconds: 4), FluentDiagnostics diagnostics = FluentDiagnostics.recommend, ExecutionPolicy defaultPolicy = const ExecutionPolicy(), Duration trashRetention = const Duration(days: 7), bool indexReferences = true, bool autoRelations = true, FluentFullText fullText = FluentFullText.auto, int? readConnections, FluentBatchKeys batchKeys = FluentBatchKeys.fromRows, int? bigValueBytes})
+  FluentConfig({Duration? transactionWatchdog = const Duration(seconds: 2), Duration? committedReadTimeout = const Duration(seconds: 30), Duration? pauseWatchdog = const Duration(seconds: 60), Duration? trashPurgeInterval = const Duration(hours: 24), Duration? optimizeInterval = const Duration(hours: 6), int sliceAfterRows = 300, Duration frameBudget = const Duration(milliseconds: 4), FluentDiagnostics diagnostics = FluentDiagnostics.recommend, ExecutionPolicy defaultPolicy = const ExecutionPolicy(), Duration trashRetention = const Duration(days: 7), bool indexReferences = true, bool autoRelations = true, FluentFullText fullText = FluentFullText.auto, int? readConnections, FluentBatchKeys batchKeys = FluentBatchKeys.fromRows, int? bigValueBytes})
   FluentDiagnostics get diagnostics
   FluentFullText get fullText
-  FluentIsolateMapping get isolateMapping
   bool get autoRelations
   bool get indexReferences
   int get sliceAfterRows
@@ -145,6 +144,7 @@ class FluentDb
   Future<T?> findOne<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<V?> max<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<V?> min<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
+  Future<bool> checkpoint({FluentDbKey? dbKey})
   Future<bool> exists<T extends FluentStorable>(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<bool> existsWhere<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<double?> avg<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
@@ -165,6 +165,7 @@ class FluentDb
   Future<int> updateWhere<T extends FluentStorable>(FluentFilter where, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<num> sum<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account})
   Future<void> attach<T extends FluentRelations>(T item, String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable)? link, FluentDbKey? dbKey, String? account})
+  Future<void> backup(String to, {FluentDbKey? dbKey})
   Future<void> cleanOrphans({FluentDbKey? dbKey})
   Future<void> clear({FluentDbKey? dbKey})
   Future<void> close()
@@ -217,7 +218,7 @@ class FluentDbColumn
   Object? get defaultValue
   String get name
   String get sqlDefinition
-  String sqlDefinitionWith({bool inlinePrimaryKey = true})
+  String sqlDefinitionWith({bool inlinePrimaryKey = true, bool enumsAsNames = true})
   String? get checkConstraint
   String? get customSql
   String? get oldName
@@ -233,7 +234,7 @@ class FluentDbConfig
   FluentBatchKeys? get batchKeys
   FluentCacheSize get cacheSize
   FluentDbConfig get highIntegrity
-  FluentDbConfig({bool enableForeignKeys = true, FluentJournalMode journalMode = FluentJournalMode.wal, FluentSynchronous synchronous = FluentSynchronous.normal, FluentCacheSize cacheSize = FluentCacheSize.defaultSize, bool tempStoreInMemory = true, Duration? busyTimeout = const Duration(seconds: 5), int? readConnections, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentDiagnostics? diagnostics, FluentBatchKeys? batchKeys, int? bigValueBytes})
+  FluentDbConfig({bool enableForeignKeys = true, FluentJournalMode journalMode = FluentJournalMode.wal, FluentSynchronous synchronous = FluentSynchronous.normal, FluentCacheSize cacheSize = FluentCacheSize.defaultSize, bool tempStoreInMemory = true, Duration? busyTimeout, int? readConnections, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentDiagnostics? diagnostics, FluentBatchKeys? batchKeys, int? bigValueBytes})
   FluentDiagnostics? get diagnostics
   FluentFullText? get fullText
   FluentJournalMode get journalMode
@@ -285,6 +286,7 @@ enum FluentErrorCode
   FluentErrorCode get syncCancelled
   FluentErrorCode get syncFailed
   FluentErrorCode get syncNotSupported
+  FluentErrorCode get transactionRolledBack
   FluentErrorCode get uniqueViolation
   FluentErrorCode get unknownAccount
   FluentErrorCode get unsupportedValue
@@ -361,12 +363,6 @@ class FluentIndex
   String? get where
   bool get fullText
   bool get unique
-enum FluentIsolateMapping
-  FluentIsolateMapping get always
-  FluentIsolateMapping get never
-  FluentIsolateMapping get smart
-  FluentIsolateMapping()
-  List<FluentIsolateMapping> get values
 enum FluentJournalMode
   FluentJournalMode get delete
   FluentJournalMode get memory
@@ -412,14 +408,12 @@ class FluentPage<T>
 extension FluentParentOps<T extends FluentStorable> on FluentProvider<T>
   Future<List<P>> findParents<P extends FluentRelations>(T model, {String? via, FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
 abstract class FluentProvider<T extends FluentStorable>
-  @deprecated T Function(Map<String, dynamic>)? get isolateFactory
   @deprecated T fromCacheJson(Map<String, dynamic> json)
   ExecutionPolicy get policy
   FluentProvider<T>({Database? mockDb})
   FluentProvider<T>.table(String table, {required T sample, required T Function(Map<String, dynamic>) fromJson, ExecutionPolicy policy})
   String get dbName
   String get tableName
-  T Function(Map<String, dynamic>)? get isolateFromJson
   T fromJson(Map<String, dynamic> json)
   T get modelSample
 typedef FluentProviderFactory = FluentProvider<FluentStorable> Function()
@@ -602,8 +596,7 @@ class FluentTableConfig
   FluentBatchKeys? get batchKeys
   FluentDateTimeFormat get dateTimeFormat
   FluentFullText? get fullText
-  FluentIsolateMapping? get isolateMapping
-  FluentTableConfig({FluentDateTimeFormat dateTimeFormat = FluentDateTimeFormat.timestamp, bool storeEnumsAsNames = true, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, FluentIsolateMapping? isolateMapping, List<String>? serverKey, FluentBatchKeys? batchKeys, int? bigValueBytes})
+  FluentTableConfig({FluentDateTimeFormat dateTimeFormat = FluentDateTimeFormat.timestamp, bool storeEnumsAsNames = true, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, List<String>? serverKey, FluentBatchKeys? batchKeys, int? bigValueBytes})
   List<String>? get serverKey
   bool get storeEnumsAsNames
   bool? get autoRelations

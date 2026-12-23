@@ -369,107 +369,113 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
     List<Object> serverHas = const [],
   }) => _run<FluentPullStats>(
     FluentDbAction.relationWrite,
-    data: () => _write('Pull', (txn) async {
-      final List<String> match = byKey ? keyColumnNames.toList() : _serverKey;
-      final List<String>? conflictOn = setEquals(match.toSet(), keyColumnNames.toSet()) ? null : match;
-      // Rows that got a local change since the conflicts were checked: the local change wins.
-      final List<Map<String, dynamic>> rows = [for (final T item in remote) _prepareSqlJson(item)];
-      final Set<int> busy = serverWins ? const <int>{} : await _busyRows(txn, match, rows);
-      // The server has the rows whose local change wins ([serverHas]: Dart keys; busy rows: by match): known from now
-      // on, so deleting one later tells the server (it would keep its row otherwise, and never send it again).
-      final String syncedColumn = _syncColumns!.synced.quotedIdentifier;
-      final FluentFilter unknown = FluentFilter('$syncedColumn = 0');
-      Future<int> markKnown(FluentFilter keys) {
-        final FluentFilter where = keys.and(unknown);
-        return txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET $syncedColumn = -1 WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
-      }
-
-      if (serverHas.isNotEmpty) await _forKeyChunks(serverHas, markKnown);
-      if (busy.isNotEmpty) {
-        final List<Object> busyIds = (await _existingByMatch(txn, match, [for (final int i in busy) rows[i]], scope: unknown)).values.whereType<Object>().toList();
-        if (busyIds.isNotEmpty) await _forKeyChunks(busyIds, markKnown, stored: true);
-      }
-      // Rows deleted locally whose deletion is not pushed yet (a pull only; the answer to a push never inserts): the
-      // local deletion is the newer change and wins, unless the server wins (then the tombstone is dropped).
-      final Set<int> tombstoned = byKey ? const <int>{} : await _tombstonedRows(txn, rows);
-      final Set<int> deletedLocally = serverWins ? const <int>{} : tombstoned;
-      // The answer to a push for rows in the trash: writing it would bring them back.
-      final Set<int> trashed = {};
-      if (byKey && _softDeleteColumn != null) {
-        final List<int> keyed = [for (int i = 0; i < rows.length; i++) if (!busy.contains(i) && idFromRow(rows[i]) != null) i];
-        final Set<String> inTrash = keyed.isEmpty ? const {} : await _trashedKeys(txn, [for (final int i in keyed) idFromRow(rows[i])!]);
-        trashed.addAll([for (final int i in keyed) if (inTrash.contains(_valuesKey(keyColumnNames.toList(), [for (final String c in keyColumnNames) rows[i][c]]))) i]);
-      }
-      final List<T> incoming = [for (int i = 0; i < remote.length; i++) if (!busy.contains(i) && !trashed.contains(i) && !deletedLocally.contains(i)) remote[i]];
-      if (byKey) await _storeServerKeys(txn, rows, busy, trashed);
-      // A server row stored over a row in the local trash (its deletion was pushed already, or the server wins over a
-      // deletion not pushed yet) brings it back, synced: the row writer alone would update it inside the trash.
-      if (!byKey && _softDeleteColumn != null && incoming.isNotEmpty) {
-        final List<Map<String, dynamic>> keyed = [
-          for (int i = 0; i < remote.length; i++)
-            if (!busy.contains(i) && !deletedLocally.contains(i) && match.every((c) => rows[i][c] != null)) rows[i],
-        ];
-        final Map<String, Object> inTrash = keyed.isEmpty ? const {} : await _trashedMatches(txn, match, keyed, live: conflictOn != null);
-        if (inTrash.isNotEmpty) await _forKeyChunks(inTrash.values.toList(), (keys) => _restoreWhere(txn, keys, synced: true), stored: true);
-      }
-
-      Future<void> store(List<T> items, {required bool synced}) async {
-        if (items.isEmpty) return;
-        // The answer to a push never inserts: a row deleted while the push ran stays deleted.
-        final FluentSaveStrategy strategy = byKey ? FluentSaveStrategy.updateOnly : FluentSaveStrategy.upsert;
-        final FluentTask task = FluentTask(action: FluentDbAction.save, table: tableName, dbName: dbName, helper: TableHelper(syncWrite: synced, syncMode: relationSync));
-        if (_links.isNotEmpty) {
-          await _saveGraph(txn, items, task, FluentRelationSaveContext(keepMissingOverride: _keepMissingOverride(task)), strategy: strategy, conflictOn: synced ? conflictOn : null);
-          if (synced) await _keepServerTimes(txn, items);
-        } else {
-          final List<_WrittenRow> written = await _writeRows(txn, await _prepareSqlJsons(items), strategy, conflictOn: synced ? conflictOn : null, synced: synced);
-          await _injectKeys(items, written);
-          if (synced) await _keepServerTimes(txn, items);
-          FluentEngine.touch(this, FluentDbAction.save, items);
+    data: () async {
+      // The server rows are prepared before the transaction opens (sliced across frames for a long pull): the write
+      // lock is held only while the statements run. The models do not change inside it, so the rows stay valid.
+      final List<Map<String, dynamic>> rows = await _prepareSqlJsons(remote);
+      return _write('Pull', (txn) async {
+        final List<String> match = byKey ? keyColumnNames.toList() : _serverKey;
+        final List<String>? conflictOn = setEquals(match.toSet(), keyColumnNames.toSet()) ? null : match;
+        // Rows that got a local change since the conflicts were checked: the local change wins.
+        final Set<int> busy = serverWins ? const <int>{} : await _busyRows(txn, match, rows);
+        // The server has the rows whose local change wins ([serverHas]: Dart keys; busy rows: by match): known from now
+        // on, so deleting one later tells the server (it would keep its row otherwise, and never send it again).
+        final String syncedColumn = _syncColumns!.synced.quotedIdentifier;
+        final FluentFilter unknown = FluentFilter('$syncedColumn = 0');
+        Future<int> markKnown(FluentFilter keys) {
+          final FluentFilter where = keys.and(unknown);
+          return txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET $syncedColumn = -1 WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
         }
-      }
 
-      await store(incoming, synced: true);
-      if (serverWins && tombstoned.isNotEmpty) await _dropTombstones(txn, rows, tombstoned);
-      await store(await _unchangedMerges(txn, resolved), synced: false);
+        if (serverHas.isNotEmpty) await _forKeyChunks(serverHas, markKnown);
+        if (busy.isNotEmpty) {
+          final List<Object> busyIds = (await _existingByMatch(txn, match, [for (final int i in busy) rows[i]], scope: unknown)).values.whereType<Object>().toList();
+          if (busyIds.isNotEmpty) await _forKeyChunks(busyIds, markKnown, stored: true);
+        }
+        // Rows deleted locally whose deletion is not pushed yet (a pull only; the answer to a push never inserts): the
+        // local deletion is the newer change and wins, unless the server wins (then the tombstone is dropped).
+        final Set<int> tombstoned = byKey ? const <int>{} : await _tombstonedRows(txn, rows);
+        final Set<int> deletedLocally = serverWins ? const <int>{} : tombstoned;
+        // The answer to a push for rows in the trash: writing it would bring them back.
+        final Set<int> trashed = {};
+        if (byKey && _softDeleteColumn != null) {
+          final List<int> keyed = [for (int i = 0; i < rows.length; i++) if (!busy.contains(i) && idFromRow(rows[i]) != null) i];
+          final Set<String> inTrash = keyed.isEmpty ? const {} : await _trashedKeys(txn, [for (final int i in keyed) idFromRow(rows[i])!]);
+          trashed.addAll([for (final int i in keyed) if (inTrash.contains(_valuesKey(keyColumnNames.toList(), [for (final String c in keyColumnNames) rows[i][c]]))) i]);
+        }
+        final List<int> stored = [for (int i = 0; i < remote.length; i++) if (!busy.contains(i) && !trashed.contains(i) && !deletedLocally.contains(i)) i];
+        final List<T> incoming = [for (final int i in stored) remote[i]];
+        if (byKey) await _storeServerKeys(txn, rows, busy, trashed);
+        // A server row stored over a row in the local trash (its deletion was pushed already, or the server wins over a
+        // deletion not pushed yet) brings it back, synced: the row writer alone would update it inside the trash.
+        if (!byKey && _softDeleteColumn != null && incoming.isNotEmpty) {
+          final List<Map<String, dynamic>> keyed = [
+            for (int i = 0; i < remote.length; i++)
+              if (!busy.contains(i) && !deletedLocally.contains(i) && match.every((c) => rows[i][c] != null)) rows[i],
+          ];
+          final Map<String, Object> inTrash = keyed.isEmpty ? const {} : await _trashedMatches(txn, match, keyed, live: conflictOn != null);
+          if (inTrash.isNotEmpty) await _forKeyChunks(inTrash.values.toList(), (keys) => _restoreWhere(txn, keys, synced: true), stored: true);
+        }
 
-      int deleted = 0;
-      if (pull.deletedKeys.isNotEmpty && remoteDeletes != FluentRemoteDeleteBehavior.keep) {
-        final List<Object> safe = []; // stored keys
-        await _forServerKeyChunks(pull.deletedKeys, (keys) async {
-          // A local change not pushed yet wins, unless the server wins.
-          safe.addAll(await _keysWhere(txn, serverWins ? keys : keys.and(_negate(_unsynced))));
-        });
-        final bool soft = _softDeleteColumn != null;
-        if (remoteDeletes == FluentRemoteDeleteBehavior.soft && !soft) {
-          FluentLog.issue(
-            FluentIssueKind.remoteDeleteKept,
-            'The server deleted ${safe.length} row(s) of "$tableName", but $modelType has no soft delete; they are kept.',
-            table: tableName,
-            tag: '$tableName:sync',
-            hint: 'Add `with FluentSoftDeletable` to the model, or pull with remoteDeletes: FluentRemoteDeleteBehavior.auto / hard.',
-          );
-        } else if (safe.isNotEmpty) {
-          final bool useSoft = soft && remoteDeletes != FluentRemoteDeleteBehavior.hard;
-          final Object stamp = _softDeleteStamp();
-          deleted = await _forKeyChunks(safe, (keys) => useSoft ? _softDeleteWhere(txn, keys, stamp, synced: true) : _hardDeleteWhere(txn, keys, synced: true), stored: true);
-          if (useSoft && serverWins) {
-            // Rows already in the trash whose deletion was not pushed yet: the server deleted them too, nothing to send.
-            final FluentFilter trashedUnsent = FluentFilter.isNotNull(_softDeleteColumn.quotedIdentifier).and(_unsynced);
-            await _forKeyChunks(safe, (keys) => _setRows(txn, const {}, keys.and(trashedUnsent), synced: true), stored: true);
+        // [prepared]: the rows of [items] when they were prepared already (the server rows), else prepared here.
+        Future<void> store(List<T> items, {required bool synced, List<Map<String, dynamic>>? prepared}) async {
+          if (items.isEmpty) return;
+          // The answer to a push never inserts: a row deleted while the push ran stays deleted.
+          final FluentSaveStrategy strategy = byKey ? FluentSaveStrategy.updateOnly : FluentSaveStrategy.upsert;
+          final FluentTask task = FluentTask(action: FluentDbAction.save, table: tableName, dbName: dbName, helper: TableHelper(syncWrite: synced, syncMode: relationSync));
+          if (_links.isNotEmpty) {
+            await _saveGraph(txn, items, task, FluentRelationSaveContext(keepMissingOverride: _keepMissingOverride(task)), strategy: strategy, conflictOn: synced ? conflictOn : null);
+            if (synced) await _keepServerTimes(txn, items);
+          } else {
+            final List<_WrittenRow> written = await _writeRows(txn, prepared ?? await _prepareSqlJsons(items), strategy, conflictOn: synced ? conflictOn : null, synced: synced);
+            await _injectKeys(items, written);
+            if (synced) await _keepServerTimes(txn, items);
+            FluentEngine.touch(this, FluentDbAction.save, items);
           }
         }
-      }
 
-      if (rememberAs != null) {
-        await _ensureSyncTables(txn);
-        await txn.insert(_syncStateTable, {'tbl': tableName, 'last_pull': rememberAs.millisecondsSinceEpoch}, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-      if (deletedLocally.isNotEmpty) {
-        FluentLog.debug('${deletedLocally.length} server row(s) of "$tableName" were not stored: deleted locally, the deletion is not pushed yet', tag: 'sync:$tableName');
-      }
-      return (pulled: incoming.length, conflicts: busy.length + deletedLocally.length, remoteDeleted: deleted);
-    }),
+        await store(incoming, synced: true, prepared: [for (final int i in stored) rows[i]]);
+        if (serverWins && tombstoned.isNotEmpty) await _dropTombstones(txn, rows, tombstoned);
+        await store(await _unchangedMerges(txn, resolved), synced: false);
+
+        int deleted = 0;
+        if (pull.deletedKeys.isNotEmpty && remoteDeletes != FluentRemoteDeleteBehavior.keep) {
+          final List<Object> safe = []; // stored keys
+          await _forServerKeyChunks(pull.deletedKeys, (keys) async {
+            // A local change not pushed yet wins, unless the server wins.
+            safe.addAll(await _keysWhere(txn, serverWins ? keys : keys.and(_negate(_unsynced))));
+          });
+          final bool soft = _softDeleteColumn != null;
+          if (remoteDeletes == FluentRemoteDeleteBehavior.soft && !soft) {
+            FluentLog.issue(
+              FluentIssueKind.remoteDeleteKept,
+              'The server deleted ${safe.length} row(s) of "$tableName", but $modelType has no soft delete; they are kept.',
+              table: tableName,
+              tag: '$tableName:sync',
+              hint: 'Add `with FluentSoftDeletable` to the model, or pull with remoteDeletes: FluentRemoteDeleteBehavior.auto / hard.',
+            );
+          } else if (safe.isNotEmpty) {
+            final bool useSoft = soft && remoteDeletes != FluentRemoteDeleteBehavior.hard;
+            final Object stamp = _softDeleteStamp();
+            deleted = await _forKeyChunks(safe, (keys) => useSoft ? _softDeleteWhere(txn, keys, stamp, synced: true) : _hardDeleteWhere(txn, keys, synced: true), stored: true);
+            if (useSoft && serverWins) {
+              // Rows already in the trash whose deletion was not pushed yet: the server deleted them too, nothing to send.
+              final FluentFilter trashedUnsent = FluentFilter.isNotNull(_softDeleteColumn.quotedIdentifier).and(_unsynced);
+              await _forKeyChunks(safe, (keys) => _setRows(txn, const {}, keys.and(trashedUnsent), synced: true), stored: true);
+            }
+          }
+        }
+
+        if (rememberAs != null) {
+          await _ensureSyncTables(txn);
+          await txn.insert(_syncStateTable, {'tbl': tableName, 'last_pull': rememberAs.millisecondsSinceEpoch}, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+        if (deletedLocally.isNotEmpty) {
+          FluentLog.debug('${deletedLocally.length} server row(s) of "$tableName" were not stored: deleted locally, the deletion is not pushed yet', tag: 'sync:$tableName');
+        }
+        return (pulled: incoming.length, conflicts: busy.length + deletedLocally.length, remoteDeleted: deleted);
+      });
+    },
   );
 
   /// Removes rows of [where] locally only (a cache reset): no tombstones, and rows with local changes not pushed yet
@@ -490,44 +496,50 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   @internal
   Future<void> replaceLocally(FluentFilter where, List<T> items, {FluentRelationSyncMode? relationSync}) => _run<void>(
     FluentDbAction.relationWrite,
-    data: () => _write('Replace cache', (txn) async {
-      final FluentFilter scope = _resolveRelated(_keepBusyRows(where));
-      await _flushValueLists(txn);
-      await _hardDeleteWhere(txn, scope, synced: true);
-      if (items.isEmpty) return;
-      final List<String>? conflictOn = setEquals(_serverKey.toSet(), keyColumnNames.toSet()) ? null : _serverKey;
-      List<T> fresh = items;
-      if (_syncColumns != null) {
-        final List<Map<String, dynamic>> prepared = await _prepareSqlJsons(items);
-        // Also rows deleted locally whose deletion is not pushed yet: they must not come back.
-        final Set<int> changed = await _busyRows(txn, _serverKey, prepared);
-        final Set<int> busy = {...changed, ...await _tombstonedRows(txn, prepared)};
-        if (changed.isNotEmpty) {
-          // The server has these rows: known from now on, so deleting one later tells the server.
-          final String synced = _syncColumns!.synced.quotedIdentifier;
-          final FluentFilter unknown = FluentFilter('$synced = 0');
-          final List<Object> ids = (await _existingByMatch(txn, _serverKey, [for (final int i in changed) prepared[i]], scope: unknown)).values.whereType<Object>().toList();
-          await _forKeyChunks(ids, (keys) {
-            final FluentFilter where = keys.and(unknown);
-            return txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET $synced = -1 WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
-          }, stored: true);
+    data: () async {
+      // Prepared before the transaction opens (sliced across frames for a long list), and once: the busy-row checks
+      // and the row writer use the same rows. A graph save without sync columns needs none (it prepares per level).
+      final List<Map<String, dynamic>> prepared = _syncColumns != null || _links.isEmpty ? await _prepareSqlJsons(items) : const [];
+      return _write('Replace cache', (txn) async {
+        final FluentFilter scope = _resolveRelated(_keepBusyRows(where));
+        await _flushValueLists(txn);
+        await _hardDeleteWhere(txn, scope, synced: true);
+        if (items.isEmpty) return;
+        final List<String>? conflictOn = setEquals(_serverKey.toSet(), keyColumnNames.toSet()) ? null : _serverKey;
+        List<T> fresh = items;
+        List<Map<String, dynamic>> freshRows = prepared;
+        if (_syncColumns != null) {
+          // Also rows deleted locally whose deletion is not pushed yet: they must not come back.
+          final Set<int> changed = await _busyRows(txn, _serverKey, prepared);
+          final Set<int> busy = {...changed, ...await _tombstonedRows(txn, prepared)};
+          if (changed.isNotEmpty) {
+            // The server has these rows: known from now on, so deleting one later tells the server.
+            final String synced = _syncColumns!.synced.quotedIdentifier;
+            final FluentFilter unknown = FluentFilter('$synced = 0');
+            final List<Object> ids = (await _existingByMatch(txn, _serverKey, [for (final int i in changed) prepared[i]], scope: unknown)).values.whereType<Object>().toList();
+            await _forKeyChunks(ids, (keys) {
+              final FluentFilter where = keys.and(unknown);
+              return txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET $synced = -1 WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
+            }, stored: true);
+          }
+          if (busy.isNotEmpty) {
+            fresh = [for (int i = 0; i < items.length; i++) if (!busy.contains(i)) items[i]];
+            freshRows = [for (int i = 0; i < items.length; i++) if (!busy.contains(i)) prepared[i]];
+            FluentLog.debug('${busy.length} fetched row(s) of "$tableName" kept their local version (changes not sent yet)', tag: 'sync:$tableName');
+          }
+          if (fresh.isEmpty) return;
         }
-        if (busy.isNotEmpty) {
-          fresh = [for (int i = 0; i < items.length; i++) if (!busy.contains(i)) items[i]];
-          FluentLog.debug('${busy.length} fetched row(s) of "$tableName" kept their local version (changes not sent yet)', tag: 'sync:$tableName');
+        final FluentTask task = FluentTask(action: FluentDbAction.save, table: tableName, dbName: dbName, helper: TableHelper(syncWrite: true, syncMode: relationSync));
+        if (_links.isNotEmpty) {
+          await _saveGraph(txn, fresh, task, FluentRelationSaveContext(keepMissingOverride: _keepMissingOverride(task)), conflictOn: conflictOn);
+          await _keepServerTimes(txn, fresh);
+        } else {
+          await _injectKeys(fresh, await _writeRows(txn, freshRows, FluentSaveStrategy.upsert, conflictOn: conflictOn, synced: true));
+          await _keepServerTimes(txn, fresh);
+          FluentEngine.touch(this, FluentDbAction.save, fresh);
         }
-        if (fresh.isEmpty) return;
-      }
-      final FluentTask task = FluentTask(action: FluentDbAction.save, table: tableName, dbName: dbName, helper: TableHelper(syncWrite: true, syncMode: relationSync));
-      if (_links.isNotEmpty) {
-        await _saveGraph(txn, fresh, task, FluentRelationSaveContext(keepMissingOverride: _keepMissingOverride(task)), conflictOn: conflictOn);
-        await _keepServerTimes(txn, fresh);
-      } else {
-        await _injectKeys(fresh, await _writeRows(txn, await _prepareSqlJsons(fresh), FluentSaveStrategy.upsert, conflictOn: conflictOn, synced: true));
-        await _keepServerTimes(txn, fresh);
-        FluentEngine.touch(this, FluentDbAction.save, fresh);
-      }
-    }),
+      });
+    },
   );
 
   static FluentFilter _negate(FluentFilter f) => FluentFilter('NOT (${f.whereClause})', f.whereArgs);

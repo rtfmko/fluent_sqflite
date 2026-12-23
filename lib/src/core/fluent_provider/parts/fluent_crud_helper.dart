@@ -487,6 +487,9 @@ class _SlicedBatch {
   int _sliceBytes = 0;
   late int _byteLimit = FluentProviderInternals.sliceBytes;
   late Batch batch = _ex.batch();
+
+  /// Operations added to [batch] since it was last sent (a slice that closed on the last operation leaves none).
+  int _pending = 0;
   final List<Object?> _results = [];
 
   /// Call after adding an operation with the arguments [args] to [batch]: sends the operations so far and lets the event
@@ -494,9 +497,10 @@ class _SlicedBatch {
   /// (the hand-over to sqflite grows with the bytes: wide rows are a long block although building them took no time).
   /// A slice that took longer than three budgets to send halves the byte limit of the rest of this batch (down to 16 KB).
   Future<void> step(List<Object?> args) async {
+    _pending++;
     if (!_sliced) return;
     for (final Object? a in args) {
-      _sliceBytes += a is String ? a.length : (a is List<int> ? a.length : 8);
+      _sliceBytes += a is String ? _utf8Bytes(a) : (a is List<int> ? a.length : 8);
     }
     if (_work.elapsedMicroseconds - _sliceStart < _budget && _sliceBytes < _byteLimit) return;
     final int sent = _work.elapsedMicroseconds;
@@ -506,17 +510,36 @@ class _SlicedBatch {
     _sliceStart = _work.elapsedMicroseconds;
   }
 
+  /// About the UTF-8 bytes of [text] (what the hand-over to SQLite carries), without encoding it. The first
+  /// [_sampledUnits] UTF-16 code units are counted (ASCII 1 byte, up to U+07FF 2, any other unit 3, so a surrogate
+  /// pair is 6 instead of 4: an upper bound); a longer text is extrapolated from them. Exact for short values,
+  /// a cheap estimate for long ones: Cyrillic text counts twice its length, CJK three times, ASCII once.
+  static int _utf8Bytes(String text) {
+    final int sampled = math.min(text.length, _sampledUnits);
+    int bytes = sampled;
+    for (int i = 0; i < sampled; i++) {
+      final int unit = text.codeUnitAt(i);
+      if (unit >= 0x80) bytes += unit >= 0x800 ? 2 : 1;
+    }
+    return sampled == text.length ? bytes : text.length * bytes ~/ sampled;
+  }
+
+  /// The code units [_utf8Bytes] counts before it extrapolates.
+  static const int _sampledUnits = 64;
+
   Future<void> _flush() async {
     final List<Object?> done = await batch.commit(noResult: !keepResults);
     FluentProviderInternals.batchSlices++;
     _sliceBytes = 0;
+    _pending = 0;
     if (keepResults) _results.addAll(done);
     batch = _ex.batch();
   }
 
-  /// Sends the rest; the results of all operations in order (empty when [keepResults] is false).
+  /// Sends the rest (nothing when the last slice already sent every operation); the results of all operations in
+  /// order (empty when [keepResults] is false).
   Future<List<Object?>> commit() async {
-    await _flush();
+    if (_pending > 0) await _flush();
     return _results;
   }
 }

@@ -274,7 +274,9 @@ void main() {
       ]);
 
       expect(File('${dir.path}${Platform.pathSeparator}custom_dir.db').existsSync(), isTrue);
-      expect((await provider.db.rawQuery('PRAGMA busy_timeout')).single.values.first, 1234);
+      // The native wait stays short (FluentBusyWait.nativeTimeout); the 1234 ms are the total wait of one call, in Dart.
+      expect((await provider.db.rawQuery('PRAGMA busy_timeout')).single.values.first, FluentBusyWait.nativeTimeout.inMilliseconds);
+      expect(FluentEngine().dbConfig('custom_dir')?.busyTimeout, const Duration(milliseconds: 1234));
 
       await FluentDb.close();
       FluentDbInternals.reset();

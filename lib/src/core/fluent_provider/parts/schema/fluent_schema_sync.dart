@@ -374,7 +374,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
         'v$_schemaSyncVersion',
         ctx.removal.name,
         for (final MapEntry<String, String> c in desired.definitions.entries) '${c.key}=${c.value}',
-        for (final FluentDbColumn c in desired.columns) if (c.backfill != null) '${c.name}:backfill=${fluentSqlLiteral(c.backfill)}', // a backfill fills the rows of a later rebuild
+        for (final FluentDbColumn c in desired.columns) if (c.backfill != null) '${c.name}:backfill=${fluentSqlLiteral(c.backfill, enumsAsNames: _tableConfig.storeEnumsAsNames)}', // a backfill fills the rows of a later rebuild
         // An oldName onto a column of the model itself (a swap) changes nothing in the definitions, but it is a change.
         '#renames',
         for (final FluentDbColumn c in desired.columns) if (c.oldName != null && c.oldName != c.name && desired.definitions.containsKey(c.oldName)) '${c.name}<${c.oldName}',
@@ -432,7 +432,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     final bool composite = keyColumns.length > 1;
     return _DesiredSchema(
       columns,
-      {for (final FluentDbColumn c in columns) c.name: c.sqlDefinitionWith(inlinePrimaryKey: !composite)},
+      {for (final FluentDbColumn c in columns) c.name: c.sqlDefinitionWith(inlinePrimaryKey: !composite, enumsAsNames: _tableConfig.storeEnumsAsNames)},
       [for (final FluentDbColumn c in keyColumns) c.name],
       [for (final FluentCheck c in modelSample.checks) c.sql, ..._relationConstraints],
       _useWithoutRowId,
@@ -447,7 +447,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     return 'CREATE TABLE ${name.quotedIdentifier} (\n  ${parts.join(',\n  ')}\n)${desired.withoutRowId ? ' WITHOUT ROWID' : ''}';
   }
 
-  String _nullableDefinition(FluentDbColumn column) => column.withoutNotNull.sqlDefinitionWith(inlinePrimaryKey: !hasCompositeKey);
+  String _nullableDefinition(FluentDbColumn column) => column.withoutNotNull.sqlDefinitionWith(inlinePrimaryKey: !hasCompositeKey, enumsAsNames: _tableConfig.storeEnumsAsNames);
 
   Future<FluentTableSnapshot?> _readSnapshot(DatabaseExecutor executor) async {
     final List<Map<String, Object?>> rows = await executor.query(fluentSchemaTable, where: '"table_name" = ?', whereArgs: [tableName], limit: 1);

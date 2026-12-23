@@ -57,4 +57,4 @@ The skills are copied into the project's `.agents/skills/` and picked up automat
 8. Schema changes: change the model; data changes: a `FluentDbMigration` with a new `id`; never edit an applied step.
    Check a release with `FluentDb.planMigrations` (`losesData`) or guard it with `FluentGroup(onMigrationPlan:)`.
 9. Errors: catch `FluentException`, branch on `e.code`, apply `e.hint`.
-10. Big lists: a static factory in `isolateFromJson`; follow `💡` hints from the log.
+10. Big lists are sliced across frames by the library (`sliceAfterRows`, `frameBudget`); follow `💡` hints from the log.

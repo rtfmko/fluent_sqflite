@@ -29,7 +29,7 @@ logging, diagnostics and tuner settings in `diagnostics.dart`.
 - Keep the defaults (WAL, `synchronous: normal`, foreign keys on) unless there is a measured reason. Data that must
   survive a power loss: `FluentDbConfig.highIntegrity`.
 - `resetOnSchemaError: true` deletes the database when its start fails: only for caches that can be downloaded again.
-- Never copy, replace or delete the database file while it is in use: `pauseQueue` first, or `deleteDatabases`.
+- Never copy, replace or delete the database file while it is in use: `FluentDb.backup` to copy it, `deleteDatabases` to remove it.
 - Wrong settings never crash the app: the library falls back to a safe value and reports a `configFallback` warning.
 
 - Never call `FluentDb.close` / `restart` / `deleteDatabases` inside a transaction or provider callback (ignored,
@@ -74,7 +74,6 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `diagnostics` | `FluentDiagnostics.recommend` | what is measured, suggested, tuned (below) |
 | `defaultPolicy` | `ExecutionPolicy()` | policy of calls that set none |
 | `readConnections` | `null` (2, or by cores with tuning) | read-only connections per database (WAL only) |
-| `isolateMapping` | `FluentIsolateMapping.never` | `never` (UI isolate, sliced) / `always` (background isolate with `isolateFromJson`, not recommended) / `smart` (same as `never`) |
 | `sliceAfterRows`, `frameBudget` | 300, 4 ms | lists mapped on the UI isolate yield to frames |
 | `transactionWatchdog` | 2 s | a transaction idle this long (no database call: it waits for something outside it) gets the reads waiting for it (with a warning) |
 | `committedReadTimeout` | 30 s | sync reads wait this long for a transaction, then fail with `databaseBusy` (transient) |
@@ -90,7 +89,7 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `journalMode` | `FluentJournalMode.wal` | `wal` (parallel reads), `delete`, `truncate`, `persist`, `memory`, `off` |
 | `synchronous` | `FluentSynchronous.normal` | `off`, `normal` (safe with WAL), `full`, `extra` |
 | `cacheSize` | about 10 MB | `FluentCacheSize.megaBytes(20)`, `.kiloBytes(...)`, `.pages(...)` |
-| `busyTimeout` | 5 s | wait for a lock held by another connection |
+| `busyTimeout` | `null` (no limit) | total wait of one call for a file another connection holds; `databaseLocked` warning after 5 s and every 30 s; a duration fails with `databaseBusy` after it, `Duration.zero` at once; `close` / `restart` / `deleteDatabases` cancel waiters (`FluentCancelledException`) |
 | `enableForeignKeys` | `true` | relation deletes rely on it (off: the library cleans dangling references) |
 | `tempStoreInMemory` | `true` | sorting / grouping temp data in memory |
 | `readConnections`, `trashRetention`, `indexReferences`, `autoRelations`, `fullText`, `diagnostics` | `null` | override the global value |
@@ -102,11 +101,11 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `dateTimeFormat` | `FluentDateTimeFormat.timestamp` (default, epoch ms) or `iso8601` text |
 | `storeEnumsAsNames` | enums stored by name (default) or index |
 | `serverKey` | columns that match server rows (sync) |
-| `trashRetention`, `indexReferences`, `autoRelations`, `fullText`, `isolateMapping` | override the database / global value |
+| `trashRetention`, `indexReferences`, `autoRelations`, `fullText` | override the database / global value |
 
 ```dart
 @override
-FluentTableConfig get tableConfig => const FluentTableConfig(trashRetention: Duration(days: 90), isolateMapping: FluentIsolateMapping.always);
+FluentTableConfig get tableConfig => const FluentTableConfig(trashRetention: Duration(days: 90));
 ```
 
 `FluentDb.configure(FluentConfig(...))` replaces the global settings at run time (timers restart). `init(groups)` and
@@ -131,13 +130,19 @@ the UI waits), `background` (-10, prefetch), `fresh` (never answered by an ident
 timeouts: a started operation is never abandoned.
 
 ```dart
-await FluentDb.pauseQueue(dbKey: AppDb.main);   // waits for running calls, holds new ones
-try {
-  await File(path).copy(backupPath);            // the file is quiet
-} finally {
-  FluentDb.resumeQueue(dbKey: AppDb.main);      // always resume (pauseWatchdog resumes a forgotten pause)
-}
+await FluentDb.backup(backupPath, dbKey: AppDb.main);   // pause + checkpoint + copy + resume (also on errors)
+await FluentDb.checkpoint(dbKey: AppDb.main);           // merge the WAL into the .db file (true = complete)
 ```
+
+With WAL a pause alone is not enough for a file copy: the newest rows are in the `-wal` file and a copy of the `.db`
+file is empty or stale. Use `backup`. Restore: `FluentDb.close()`, `FluentDb.deleteDatabases()` (also removes
+`-wal` / `-shm`), write the backup file to the database path, `FluentDb.init` again.
+
+Known limits: backs up one database file; assumes no other writer (another isolate, background worker or process) during the copy; not a full backup of all account data; restore is a manual recipe.
+`checkpoint` returns `false` when a reader of another connection held the log back; `backup` does not check it.
+
+`execute` runs PRAGMAs and `RETURNING` statements as queries and refuses `BEGIN` / `COMMIT` / `SAVEPOINT` (use
+`FluentDb.transaction`).
 
 ## Lifecycle and maintenance
 

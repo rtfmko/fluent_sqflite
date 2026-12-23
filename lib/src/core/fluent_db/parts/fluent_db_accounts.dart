@@ -293,10 +293,32 @@ extension _FluentDbAccounts on FluentDb {
 
   /// Renames the database file [from] to [to] with its side files: the side files first, the main file last, so a main
   /// file at [to] means the database has moved (what [_finishSplits] relies on). A missing file is skipped.
+  ///
+  /// The database is closed when this runs (closing the last connection merges the `-wal` into the main file), so a
+  /// `-wal` is only left after a crash, and then it must stay with its main file. Two rules keep it so: a side file
+  /// already at [to] that has no counterpart at [from] is deleted (a stale `-wal` next to the moved main file would be
+  /// replayed into it), and when a rename fails the side files already moved go back, so no `-wal` is left detached.
   static void _renameDb(String from, String to) {
-    for (final String side in [..._sideFiles, '']) {
-      final File f = File('$from$side');
-      if (f.existsSync()) f.renameSync('$to$side');
+    final List<String> moved = [];
+    try {
+      for (final String side in [..._sideFiles, '']) {
+        final File f = File('$from$side');
+        if (f.existsSync()) {
+          f.renameSync('$to$side');
+          moved.add(side);
+        } else if (side.isNotEmpty && File('$to$side').existsSync() && File(from).existsSync()) {
+          File('$to$side').deleteSync();
+        }
+      }
+    } catch (_) {
+      for (final String side in moved.reversed) {
+        try {
+          File('$to$side').renameSync('$from$side');
+        } on FileSystemException {
+          // Left where it is: the next start finishes the move (a main file at [to] means it is done).
+        }
+      }
+      rethrow;
     }
   }
 

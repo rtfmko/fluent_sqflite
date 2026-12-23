@@ -29,8 +29,13 @@ extension FluentDbInternals on FluentDb {
   /// connection; the library never resets it.
   static int countedThroughFile = 0;
 
+  /// Test seam: how many closed-file counts of `accountStatus` are kept (see `_FluentDbAccountStatus._closedCounts`).
+  static int get closedCountsKept => _FluentDbAccountStatus._closedCounts.length;
+
   /// Forgets the registered providers, the last groups and the last soft-delete stamp without closing anything (tests).
   static void reset() {
+    FluentBusyWait.cancel(); // no wait of a database survives the reset
+    FluentBusyWait.closed();
     FluentDb._instance._reset();
     FluentDb._instance._activeAccount = null;
     FluentDb._instance._knownAccounts.clear();
@@ -38,6 +43,7 @@ extension FluentDbInternals on FluentDb {
     FluentDb._instance._accountTail = Future<void>.value();
     FluentDb._instance._forgetPool();
     FluentDb._instance._appInBackground = false;
+    _FluentDbAccountStatus._forgetClosedCounts();
     FluentDb._lastFluentConfig = const FluentConfig();
     FluentProviderInternals.forgetSoftDeleteStamp();
   }
@@ -74,8 +80,12 @@ extension FluentDbInternals on FluentDb {
   ///
   /// Completes with whether it was open (`false`: nothing to do). Called from inside a task or transaction it would
   /// wait for itself: it is ignored (an `ignoredCall` issue) and completes with `false`.
-  static Future<bool> closeDatabase(FluentDbKey dbKey, {Duration drainTimeout = const Duration(seconds: 5)}) =>
-      FluentDb._insideTask('closeDatabase') ? Future<bool>.value(false) : FluentDb._instance._serialized(() => FluentDb._instance._closeDatabase(dbKey.dbName, drainTimeout: drainTimeout));
+  static Future<bool> closeDatabase(FluentDbKey dbKey, {Duration drainTimeout = const Duration(seconds: 5)}) {
+    if (FluentDb._insideTask('closeDatabase')) return Future<bool>.value(false);
+    // Calls waiting for a busy file of it stop first (an open waiting in the lifecycle queue too): no wait outlives it.
+    FluentBusyWait.cancel(dbKey.dbName);
+    return FluentDb._instance._serialized(() => FluentDb._instance._closeDatabase(dbKey.dbName, drainTimeout: drainTimeout)).whenComplete(() => FluentBusyWait.closed(dbKey.dbName));
+  }
 
   /// The account groups of the last `init` ([FluentGroup.account]), in the order given.
   static List<FluentAccountGroup> get accountGroups => List<FluentAccountGroup>.unmodifiable(FluentDb._instance._accountGroups.values);
@@ -309,12 +319,18 @@ extension FluentDbInternals on FluentDb {
     if (FluentDb._insideTask('closeAccount')) return Future<bool>.value(false);
     return Future<bool>.sync(() async {
       FluentAccountIds.check(accountId, tag: 'FluentAccounts:close');
-      bool closed = false;
-      for (final FluentAccountGroup g in List.of(FluentDb._instance._accountGroups.values)) {
-        final String name = g.dbNameOf(accountId);
-        if (await FluentDb._instance._serialized(() => FluentDb._instance._closeDatabase(name, drainTimeout: drainTimeout))) closed = true;
+      final List<String> names = [for (final FluentAccountGroup g in List.of(FluentDb._instance._accountGroups.values)) g.dbNameOf(accountId)];
+      // Calls waiting for a busy file of the account stop first (sign-out, removal, the pool closing it).
+      names.forEach(FluentBusyWait.cancel);
+      try {
+        bool closed = false;
+        for (final String name in names) {
+          if (await FluentDb._instance._serialized(() => FluentDb._instance._closeDatabase(name, drainTimeout: drainTimeout))) closed = true;
+        }
+        return closed;
+      } finally {
+        names.forEach(FluentBusyWait.closed);
       }
-      return closed;
     });
   }
 

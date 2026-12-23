@@ -45,18 +45,6 @@ class Rows extends FluentProvider<Row> {
   Row fromJson(Map<String, dynamic> json) => rowFromJson(json);
 }
 
-/// The same table read through a background isolate (`isolateFromJson`).
-class IsoRows extends FluentProvider<Row> {
-  @override
-  String get tableName => 'rows';
-  @override
-  Row get modelSample => Row();
-  @override
-  Row fromJson(Map<String, dynamic> json) => rowFromJson(json);
-  @override
-  Row Function(Map<String, dynamic> json)? get isolateFromJson => rowFromJson;
-}
-
 class Blob extends FluentStorable {
   Blob({this.id, this.data = ''});
   final int? id;
@@ -317,20 +305,16 @@ void main() {
           await fill(rows, maxRows);
         }
         if (want('reads')) {
-          final IsoRows iso = IsoRows();
           for (final int n in [1000, 10000, maxRows]) {
             await scenario('find $n rows (fromJson on the UI isolate)', () => rows.find(limit: n, orderBy: 'id'));
           }
-          await db.restart([iso, blobs]);
-          for (final int n in [1000, 10000, maxRows]) {
-            await scenario('find $n rows (isolateFromJson)', () => iso.find(limit: n, orderBy: 'id'));
-          }
+          await db.restart([rows, blobs]);
           await scenario('findById x500', () async {
             for (int i = 1; i <= 500; i++) {
-              await iso.findById(i * 7);
+              await rows.findById(i * 7);
             }
           });
-          await scenario('count over $maxRows rows', () => iso.count());
+          await scenario('count over $maxRows rows', () => rows.count());
           await db.restart([rows, blobs]);
         }
         if (want('bigrows')) {

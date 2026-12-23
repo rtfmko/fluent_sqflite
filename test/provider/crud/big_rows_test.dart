@@ -354,12 +354,16 @@ void main() {
       counter.reset();
       expectSeed(await docs.findAll(orderBy: 'id'));
       expect(wholeRowReads(), isEmpty, reason: 'database');
-      // The table says "never chunk" (a size no value reaches): it beats the global setting, and the window error shows it.
+      // The table says "chunk nothing that fits" (a size no value reaches): it beats the global setting, so a value over
+      // the global size but within what a row may read at once (two chunks) comes whole; one too big for the window is
+      // still cut (a huge size cannot make it "small").
       TableDoc.bigFrom = 1 << 30;
       final TableDocs tableDocs = TableDocs();
       await db.open([tableDocs], fluentConfig: const FluentConfig(bigValueBytes: _chunk));
-      await tableDocs.save(TableDoc(id: 1, body: 'z' * 150000));
-      await expectLater(tableDocs.findAll(), throwsA(isA<FluentException>().having((e) => e.code, 'code', FluentErrorCode.rowTooBig)));
+      await tableDocs.saveAll([TableDoc(id: 1, body: 'y' * 12000), TableDoc(id: 3, body: 'z' * 150000)]);
+      counter.reset();
+      expect((await tableDocs.findAll(orderBy: 'id')).map((d) => d.body.length), [12000, 150000]);
+      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 74, reason: 'only the 150 KB value: ceil(150000 / 2048); the 12 KB one is over the global size, under the table one');
       TableDoc.bigFrom = _chunk; // the table config is read once per provider: a new provider
       final TableDocs chunking = TableDocs();
       await db.open([chunking]);
@@ -371,13 +375,13 @@ void main() {
     });
 
     test('only values over the size are chunked; smaller ones come with the row', () async {
-      FluentDb.configure(const FluentConfig(bigValueBytes: 40 * 1024));
+      FluentDb.configure(const FluentConfig(bigValueBytes: 12 * 1024));
       await docs.deleteWhere(FluentFilter.gt('id', 0));
-      await docs.saveAll([Doc(id: 1, body: 'a' * 30000), Doc(id: 2, body: 'b' * 50000)]);
+      await docs.saveAll([Doc(id: 1, body: 'a' * 10000), Doc(id: 2, body: 'b' * 14000)]);
       counter.reset();
       final List<Doc> rows = await docs.findAll(orderBy: 'id');
-      expect([rows[0].body, rows[1].body], ['a' * 30000, 'b' * 50000]);
-      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 25, reason: 'only the 50 KB value: ceil(50000 / (8 KB / 4)) chunks of text');
+      expect([rows[0].body, rows[1].body], ['a' * 10000, 'b' * 14000]);
+      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 7, reason: 'only the 14 KB value: ceil(14000 / (8 KB / 4)) chunks of text');
     });
 
     test('edges: empty table, one row, a transaction, a row deleted meanwhile, a composite key', () async {

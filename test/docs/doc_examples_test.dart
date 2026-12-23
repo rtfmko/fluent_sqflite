@@ -53,9 +53,6 @@ class PostProvider extends FluentProvider<Post> {
 
   @override
   Post fromJson(Map<String, dynamic> json) => Post.fromJson(json);
-
-  @override
-  Post Function(Map<String, dynamic> json)? get isolateFromJson => Post.fromJson;
 }
 
 class Todo extends FluentStorable {
@@ -596,10 +593,10 @@ void main() {
   test('settings, priorities, pause and lifecycle (setup skill)', () async {
     // The settings objects of the skill compile with these values.
     final List<Object> settings = [
-      const FluentConfig(diagnostics: FluentDiagnostics.recommend, isolateMapping: FluentIsolateMapping.smart, sliceAfterRows: 300, fullText: FluentFullText.auto),
+      const FluentConfig(diagnostics: FluentDiagnostics.recommend, sliceAfterRows: 300, fullText: FluentFullText.auto),
       FluentDbConfig.highIntegrity,
       FluentDbConfig(journalMode: FluentJournalMode.wal, synchronous: FluentSynchronous.normal, cacheSize: FluentCacheSize.megaBytes(20), busyTimeout: const Duration(seconds: 5)),
-      const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.iso8601, isolateMapping: FluentIsolateMapping.always, trashRetention: Duration(days: 90)),
+      const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.iso8601, trashRetention: Duration(days: 90)),
       FluentDiagnostics(tuning: FluentTuning.full.copyWith(indexes: false)),
       FluentGroup(dbKey: FluentDbKey('docs_setup'), providerList: [PostProvider()], removedColumns: FluentColumnRemoval.archive, onMigrationPlan: (plan) => !plan.losesData),
     ];
@@ -614,6 +611,11 @@ void main() {
       FluentDb.resumeQueue(dbKey: db.key);
     }
     expect(await posts.count(policy: ExecutionPolicy.background), 1);
+
+    // Backup recipe (setup skill): checkpoint, and backup = pause + checkpoint + copy + resume.
+    expect(await FluentDb.checkpoint(dbKey: db.key), isTrue);
+    // The docs database lives in memory: there is no file to back up (a file database is tested in test/db/backup_checkpoint_test.dart).
+    await expectLater(FluentDb.backup('unused.db', dbKey: db.key), throwsA(isA<FluentArgumentException>()));
   });
 
   test('filters, rawQuery, savepoints and library columns (reading / writing guides, queries / writes skills)', () async {

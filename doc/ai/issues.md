@@ -35,7 +35,6 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `like` | hint | medium | once per run | `LIKE '%…'` cannot use an index: full-text search can. |
 | `polling` | hint | medium | once per run | The same query polled while nothing changed: `watch` reads only after changes. |
 | `slowWrite` | hint | medium | once per run | A single write took long. |
-| `isolate` | hint | medium | once per run | Only with `isolateMapping: always`: the provider has no `isolateFromJson`, so its lists are mapped on the UI isolate. |
 | `refIndex` | hint | medium | once per run | A relation filter needs an index on the reference column (`indexReferences` is off). |
 | `enumValues` | hint | medium | once per run | An enum field without `enumValues` comes back as a String. |
 | `unordered` | hint | low | once per run | Paged reads without `orderBy` can repeat or skip rows. |
@@ -48,7 +47,6 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `unusedLinkTable` | hint | low | once per run | A link table no relation uses any more is kept with its links. |
 | `queueResumed` | autoFix | — | every time | A paused queue ran past `FluentConfig.pauseWatchdog` and was resumed. |
 | `transactionWatchdog` | autoFix | — | every time | A transaction ran long while reads waited; the waiting reads were let in (they see its uncommitted changes). |
-| `isolateFallback` | autoFix | — | every time | Rows of a table could not be sent to a background isolate; they are mapped on the UI isolate. |
 | `readPoolFallback` | autoFix | — | every time | The read connections could not be opened; reads run on the main connection. |
 | `fullTextFallback` | autoFix | — | every time | The device has no FTS5 / FTS4; searches fall back (FTS4 or `LIKE`). |
 | `databaseRecreated` | autoFix | — | every time | A database was deleted and created again after a failed start (`resetOnSchemaError`). |
@@ -104,6 +102,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `syncFailed` | warning | — | every time | A synchronization failed. |
 | `apiFailed` | warning | — | every time | `fetch` of `watchRemote` failed. |
 | `syncStoreFailed` | warning | — | every time | `watchRemote` could not store the answer of `fetch`. |
+| `databaseLocked` | warning | — | every time | A call has waited a while (5 s, then every 30 s) for the database file another connection holds (a background worker, another isolate or process); it goes on when that connection ends its transaction (`FluentDbConfig.busyTimeout` makes it fail instead). |
 | `shutdownTimeout` | warning | — | every time | The engine stopped before every queued call finished. |
 | `closeFailed` | warning | — | every time | A connection could not be closed (harmless). |
 | `clearRetried` | warning | — | every time | `FluentDb.clear` could not delete a table at first (an error other than a restricting foreign key) and emptied it in a later pass; the result is complete, but the error was real. |

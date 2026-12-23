@@ -314,15 +314,43 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
     return moved;
   }
 
-  /// The number of links copied, `null` when nothing could be moved.
+  /// The number of links copied, `null` when nothing could be moved. The old link table must match the keys it is
+  /// copied into: one owner column per key column of this table, one target column per key column of the child, each
+  /// with the type affinity of its key column (a key that changed type, e.g. INTEGER ids to TEXT uuids, would fill
+  /// references that point nowhere). Any mismatch is reported (`relationChanged`) and nothing moves.
   Future<int?> _linksToOwned(Transaction txn, FluentRelationLink link, {required String linkTable, required List<String> ownerColumns, required List<String> targetColumns}) async {
-    if (ownerColumns.length != keyColumnNames.length || targetColumns.length != link.target.keyColumnNames.length) {
-      _movable(link, [...ownerColumns, ...targetColumns], targetKey: keyColumnNames.length + link.target.keyColumnNames.length - 1); // reports the mismatch
+    final List<FluentDbColumn> ownerKey = primaryKeyColumns;
+    final List<FluentDbColumn> childKey = link.target.primaryKeyColumns;
+    if (ownerColumns.length != ownerKey.length || targetColumns.length != childKey.length) {
+      _notMoved(
+        link,
+        'the old link table "$linkTable" has ${ownerColumns.length} owner and ${targetColumns.length} target column(s) for keys of '
+        '${ownerKey.length} and ${childKey.length} column(s)',
+      );
       return null;
     }
     if (!await _tableExists(txn, linkTable)) {
       _notMoved(link, 'the old link table "$linkTable" is gone');
       return null;
+    }
+    final Map<String, String> declared = {
+      for (final Map<String, Object?> c in await txn.rawQuery('PRAGMA table_info(${linkTable.quotedIdentifier})')) c['name']! as String: '${c['type'] ?? ''}',
+    };
+    final List<(String, FluentDbColumn)> pairs = [
+      for (int i = 0; i < ownerColumns.length; i++) (ownerColumns[i], ownerKey[i]),
+      for (int i = 0; i < targetColumns.length; i++) (targetColumns[i], childKey[i]),
+    ];
+    for (final (String column, FluentDbColumn key) in pairs) {
+      final String? type = declared[column];
+      if (type == null) {
+        _notMoved(link, 'the old column "$linkTable.$column" is gone');
+        return null;
+      }
+      final String expected = key.type == FluentDbDataType.custom ? 'TEXT' : key.type.sql;
+      if (_declaredAffinity(type) != _declaredAffinity(expected)) {
+        _notMoved(link, 'the old column "$linkTable.$column" is $type, but the key "${key.name}" it is copied for is $expected');
+        return null;
+      }
     }
     final String links = linkTable.quotedIdentifier;
     final int shared = Sqflite.firstIntValue(await txn.rawQuery('SELECT COUNT(*) FROM (SELECT 1 FROM $links GROUP BY ${_list(targetColumns)} HAVING COUNT(*) > 1)')) ?? 0;
@@ -383,6 +411,16 @@ extension _FluentRelationMigration<T extends FluentStorable> on FluentProvider<T
     );
     return moved;
   }
+}
+
+/// The type affinity SQLite gives a column declared as [type] (the rules of "Determination Of Column Affinity").
+String _declaredAffinity(String type) {
+  final String t = type.toUpperCase();
+  if (t.contains('INT')) return 'INTEGER';
+  if (t.contains('CHAR') || t.contains('CLOB') || t.contains('TEXT')) return 'TEXT';
+  if (t.isEmpty || t.contains('BLOB')) return 'BLOB';
+  if (t.contains('REAL') || t.contains('FLOA') || t.contains('DOUB')) return 'REAL';
+  return 'NUMERIC';
 }
 
 /// `"a", "b"` of [columns].

@@ -1,10 +1,10 @@
 // Temporary device probe (dev.8, serialization audit): where models become rows and rows become models, and what each
 // costs the UI. Per cell: calls, per-call time, worst gap of a 1 ms timer, p95 gap, gaps over 16 / 50 ms, frames. Lines
-// start with `fluent_ser:`. READ compares the three isolateMapping modes (never = UI isolate, always = a background
-// isolate per call, smart = the library decides); WRITE splits the cost (buildJson, manual prepare, raw insert) and
+// start with `fluent_ser:`. READ measures the mapping of lists on the UI isolate (the background-isolate mapping was removed
+// in dev.8.1, see doc/device_performance_ios.md for its numbers); WRITE splits the cost (buildJson, manual prepare, raw insert) and
 // prototypes the prepare step in an isolate (inside this file only).
 //   fvm flutter test integration_test/serialization_probe_test.dart -d <device> --dart-define=FLUENT_TEST_PLATFORM=true
-//     [--dart-define=ONLY=read,write,cold,tree] [--dart-define=SHAPES=S,M,B] [--dart-define=MAXS=100000 --dart-define=MAXM=100000 --dart-define=MAXB=10000]
+//     [--dart-define=ONLY=read,write,tree] [--dart-define=SHAPES=S,M,B] [--dart-define=MAXS=100000 --dart-define=MAXM=100000 --dart-define=MAXB=10000]
 // ignore_for_file: invalid_use_of_internal_member, avoid_print
 import 'dart:async';
 import 'dart:convert';
@@ -28,12 +28,6 @@ const int maxB = int.fromEnvironment('MAXB', defaultValue: 10000);
 const int maxTree = int.fromEnvironment('MAXTREE', defaultValue: 1000);
 bool want(String g) => only.isEmpty || only.split(',').contains(g);
 
-/// The mode the next providers are built with (`tableConfig` is read once per provider, so a mode change restarts).
-FluentIsolateMapping mode = FluentIsolateMapping.never;
-const FluentTableConfig _never = FluentTableConfig(isolateMapping: FluentIsolateMapping.never);
-const FluentTableConfig _always = FluentTableConfig(isolateMapping: FluentIsolateMapping.always);
-FluentTableConfig get tableCfg => mode == FluentIsolateMapping.never ? _never : mode == FluentIsolateMapping.always ? _always : const FluentTableConfig(isolateMapping: FluentIsolateMapping.smart);
-
 enum Level { low, mid, high, top }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -47,8 +41,6 @@ class S extends FluentStorable {
   final String name;
   @override
   Map<String, dynamic> buildJson() => {'id': id, 'grp': grp, 'name': name};
-  @override
-  FluentTableConfig get tableConfig => tableCfg;
 }
 
 S sFrom(Map<String, dynamic> j) => S(id: j['id'] as int?, grp: j['grp'] as int, name: j['name'] as String);
@@ -61,8 +53,6 @@ class SP extends FluentProvider<S> {
   S get modelSample => S();
   @override
   S fromJson(Map<String, dynamic> json) => sFrom(json);
-  @override
-  S Function(Map<String, dynamic> json)? get isolateFromJson => sFrom;
 }
 
 class M extends FluentStorable {
@@ -78,8 +68,6 @@ class M extends FluentStorable {
   Map<String, dynamic> buildJson() => {'id': id, 'a': a, 'b': b, 'c': c, 'd': d, 'x': x, 'y': y, 'flag': flag, 'at': at, 'level': level, 's1': s1, 's2': s2, 's3': s3, 'note': note};
   @override
   Map<String, List<Enum>> get enumValues => {'level': Level.values};
-  @override
-  FluentTableConfig get tableConfig => tableCfg;
 }
 
 M mFrom(Map<String, dynamic> j) => M(
@@ -107,8 +95,6 @@ class MP extends FluentProvider<M> {
   M get modelSample => M();
   @override
   M fromJson(Map<String, dynamic> json) => mFrom(json);
-  @override
-  M Function(Map<String, dynamic> json)? get isolateFromJson => mFrom;
 }
 
 class B extends FluentStorable {
@@ -140,8 +126,6 @@ class B extends FluentStorable {
   };
   @override
   Map<String, List<Enum>> get enumValues => {'l0': Level.values, 'l1': Level.values};
-  @override
-  FluentTableConfig get tableConfig => tableCfg;
 }
 
 B bFrom(Map<String, dynamic> j) => B(
@@ -178,8 +162,6 @@ class BP extends FluentProvider<B> {
   B get modelSample => bMake(1);
   @override
   B fromJson(Map<String, dynamic> json) => bFrom(json);
-  @override
-  B Function(Map<String, dynamic> json)? get isolateFromJson => bFrom;
 }
 
 // A tree: Customer (small) -> 3 Orders (medium) -> 4 Lines (small) each.
@@ -190,8 +172,6 @@ class Line extends FluentStorable {
   final int qty;
   @override
   Map<String, dynamic> buildJson() => {'id': id, 'sku': sku, 'qty': qty};
-  @override
-  FluentTableConfig get tableConfig => tableCfg;
 }
 
 class Order extends FluentStorable with FluentRelations {
@@ -205,8 +185,6 @@ class Order extends FluentStorable with FluentRelations {
   Map<String, dynamic> buildJson() => {'id': id, 'total': total, 'note': note, 'placed': placed ?? DateTime.utc(2026)};
   @override
   List<FluentRelation> get relations => [FluentRelation.many<Order, Line>('lines', (o) => o.lines, orderBy: 'id')];
-  @override
-  FluentTableConfig get tableConfig => tableCfg;
 }
 
 class Customer extends FluentStorable with FluentRelations {
@@ -218,8 +196,6 @@ class Customer extends FluentStorable with FluentRelations {
   Map<String, dynamic> buildJson() => {'id': id, 'name': name};
   @override
   List<FluentRelation> get relations => [FluentRelation.many<Customer, Order>('orders', (c) => c.orders, orderBy: 'id')];
-  @override
-  FluentTableConfig get tableConfig => tableCfg;
 }
 
 Line lineFrom(Map<String, dynamic> j) => Line(id: j['id'] as int?, sku: j['sku'] as String, qty: j['qty'] as int);
@@ -233,8 +209,6 @@ class LineP extends FluentProvider<Line> {
   Line get modelSample => Line();
   @override
   Line fromJson(Map<String, dynamic> json) => lineFrom(json);
-  @override
-  Line Function(Map<String, dynamic> json)? get isolateFromJson => lineFrom;
 }
 
 class OrderP extends FluentProvider<Order> {
@@ -244,8 +218,6 @@ class OrderP extends FluentProvider<Order> {
   Order get modelSample => Order();
   @override
   Order fromJson(Map<String, dynamic> json) => orderFrom(json);
-  @override
-  Order Function(Map<String, dynamic> json)? get isolateFromJson => orderFrom;
 }
 
 class CustomerP extends FluentProvider<Customer> {
@@ -255,8 +227,6 @@ class CustomerP extends FluentProvider<Customer> {
   Customer get modelSample => Customer();
   @override
   Customer fromJson(Map<String, dynamic> json) => customerFrom(json);
-  @override
-  Customer Function(Map<String, dynamic> json)? get isolateFromJson => customerFrom;
 }
 
 Customer customerMake(int i) => Customer(id: i, name: 'customer $i', orders: [
@@ -379,34 +349,29 @@ void main() {
   testWidgets('serialization probe', (WidgetTester tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator()))));
     await tester.runAsync(() async {
-      // --- READ: db -> models, per shape, per mode ---------------------------------------------------------------------
+      // --- READ: db -> models, per shape ---------------------------------------------------------------------
       if (want('read')) {
         for (final String shape in shapesArg.split(',')) {
           final int cap = shape == 'S' ? maxS : shape == 'M' ? maxM : maxB;
           final FluentTestDb db = FluentTestDb(name: 'ser_read_$shape', persistent: true);
           List<FluentProvider<FluentStorable>> providers() => [if (shape == 'S') SP() else if (shape == 'M') MP() else BP()];
-          mode = FluentIsolateMapping.never;
           await db.open(providers());
           final Stopwatch fillClock = Stopwatch()..start();
           if (shape == 'S') await fill(FluentDb.providerOf<S>(), sMake, cap);
           if (shape == 'M') await fill(FluentDb.providerOf<M>(), mMake, cap);
           if (shape == 'B') await fill(FluentDb.providerOf<B>(), bMake, cap);
           print('fluent_ser: filled shape $shape with $cap rows in ${fillClock.elapsedMilliseconds} ms');
-          for (final FluentIsolateMapping m in [FluentIsolateMapping.never, FluentIsolateMapping.always, FluentIsolateMapping.smart]) {
-            mode = m;
-            await db.restart(providers());
-            Future<void> read(int n) async {
-              if (shape == 'S') await FluentDb.providerOf<S>().find(orderBy: 'id', limit: n);
-              if (shape == 'M') await FluentDb.providerOf<M>().find(orderBy: 'id', limit: n);
-              if (shape == 'B') await FluentDb.providerOf<B>().find(orderBy: 'id', limit: n);
-            }
-            // smart needs one measured read on the UI isolate before it decides (mapping micros per row)
-            await read(min(1000, cap));
-            await read(min(1000, cap));
-            for (final int n in sizes) {
-              if (n > cap) continue;
-              await cell('read $shape n=$n mode=${m.name}', repsFor(n), () => read(n));
-            }
+          await db.restart(providers());
+          Future<void> read(int n) async {
+            if (shape == 'S') await FluentDb.providerOf<S>().find(orderBy: 'id', limit: n);
+            if (shape == 'M') await FluentDb.providerOf<M>().find(orderBy: 'id', limit: n);
+            if (shape == 'B') await FluentDb.providerOf<B>().find(orderBy: 'id', limit: n);
+          }
+          await read(min(1000, cap));
+          await read(min(1000, cap));
+          for (final int n in sizes) {
+            if (n > cap) continue;
+            await cell('read $shape n=$n', repsFor(n), () => read(n));
           }
           await FluentDb.close();
         }
@@ -416,51 +381,11 @@ void main() {
         await cell('idle baseline (spinner only, nothing running)', 1, () => Future<void>.delayed(const Duration(seconds: 3)));
       }
 
-      // --- cold vs warm isolate: always mode, small lists ---------------------------------------------------------------
-      if (want('cold')) {
-        final FluentTestDb db = FluentTestDb(name: 'ser_cold', persistent: true);
-        mode = FluentIsolateMapping.never;
-        await db.open([SP()]);
-        await fill(FluentDb.providerOf<S>(), sMake, 2000);
-        mode = FluentIsolateMapping.always;
-        await db.restart([SP()]);
-        final Stopwatch first = Stopwatch()..start();
-        await FluentDb.providerOf<S>().find(orderBy: 'id', limit: 100);
-        print('fluent_ser: cold first always-read of 100 S rows: ${first.elapsedMicroseconds / 1000} ms');
-        for (final int n in [1, 10, 100, 1000]) {
-          final Stopwatch w = Stopwatch()..start();
-          for (int r = 0; r < 20; r++) {
-            await FluentDb.providerOf<S>().find(orderBy: 'id', limit: n);
-          }
-          print('fluent_ser: warm always-read of $n S rows: ${(w.elapsedMicroseconds / 20 / 1000).toStringAsFixed(2)} ms per call');
-        }
-        mode = FluentIsolateMapping.never;
-        await db.restart([SP()]);
-        for (final int n in [1, 10, 100, 1000]) {
-          final Stopwatch w = Stopwatch()..start();
-          for (int r = 0; r < 20; r++) {
-            await FluentDb.providerOf<S>().find(orderBy: 'id', limit: n);
-          }
-          print('fluent_ser: UI-isolate read of $n S rows: ${(w.elapsedMicroseconds / 20 / 1000).toStringAsFixed(2)} ms per call');
-        }
-        // the floor of Isolate.run itself
-        final List<int> spawn = [];
-        for (int r = 0; r < 30; r++) {
-          final Stopwatch w = Stopwatch()..start();
-          await Isolate.run(() => 1);
-          spawn.add(w.elapsedMicroseconds);
-        }
-        spawn.sort();
-        print('fluent_ser: Isolate.run(() => 1): first ${spawn.first / 1000} ms (min), median ${spawn[15] / 1000} ms, max ${spawn.last / 1000} ms');
-        await FluentDb.close();
-      }
-
       // --- WRITE: models -> db ------------------------------------------------------------------------------------------
       if (want('write')) {
         for (final String shape in shapesArg.split(',')) {
           final int cap = shape == 'S' ? maxS : shape == 'M' ? maxM : maxB;
           final FluentTestDb db = FluentTestDb(name: 'ser_write_$shape', persistent: true);
-          mode = FluentIsolateMapping.never;
           final FluentProvider<FluentStorable> p = shape == 'S' ? SP() : shape == 'M' ? MP() : BP();
           await db.open([p]);
           final String table = shape == 'S' ? 's_rows' : shape == 'M' ? 'm_rows' : 'b_rows';
@@ -528,24 +453,20 @@ void main() {
       if (want('tree')) {
         final FluentTestDb db = FluentTestDb(name: 'ser_tree', persistent: true);
         List<FluentProvider<FluentStorable>> providers() => [CustomerP(), OrderP(), LineP()];
-        mode = FluentIsolateMapping.never;
         await db.open(providers());
         for (final int n in [1, 10, 100, 1000]) {
           if (n > maxTree) continue;
           final List<Customer> tree = [for (int i = 1; i <= n; i++) customerMake(i)];
           await cell('write tree n=$n customers (x3 orders x4 lines) LIBRARY-saveAll', 1, () => FluentDb.providerOf<Customer>().saveAll(tree));
         }
-        for (final FluentIsolateMapping m in [FluentIsolateMapping.never, FluentIsolateMapping.always, FluentIsolateMapping.smart]) {
-          mode = m;
-          await db.restart(providers());
-          await FluentDb.providerOf<Customer>().find(orderBy: 'id', limit: min(maxTree, 1000));
-          for (final int n in [1, 10, 100, 1000]) {
-            if (n > maxTree) continue;
-            await cell('read tree n=$n customers mode=${m.name}', repsFor(n * 10), () async {
-              final List<Customer> got = await FluentDb.providerOf<Customer>().find(orderBy: 'id', limit: n);
-              if (got.isNotEmpty && (got.first.orders?.length ?? 0) != 3) print('fluent_ser: WARNING tree not loaded: ${got.first.orders?.length}');
-            });
-          }
+        await db.restart(providers());
+        await FluentDb.providerOf<Customer>().find(orderBy: 'id', limit: min(maxTree, 1000));
+        for (final int n in [1, 10, 100, 1000]) {
+          if (n > maxTree) continue;
+          await cell('read tree n=$n customers', repsFor(n * 10), () async {
+            final List<Customer> got = await FluentDb.providerOf<Customer>().find(orderBy: 'id', limit: n);
+            if (got.isNotEmpty && (got.first.orders?.length ?? 0) != 3) print('fluent_ser: WARNING tree not loaded: ${got.first.orders?.length}');
+          });
         }
         await FluentDb.close();
       }

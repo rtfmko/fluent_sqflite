@@ -40,6 +40,28 @@ def sites(path):
                 out.append((ln,off+m.start(),off+m.end(),r,s[:100]))
         off+=len(line)+1
     return src,out
+def kill_tree(proc):
+    """Kills the test run with all its children (flutter_tester keeps the sqlite3.dll locked on Windows, so later mutants would fail to load and count as killed)."""
+    try:
+        if os.name=='nt': subprocess.run(['taskkill','/T','/F','/PID',str(proc.pid)],capture_output=True)
+        else:
+            import signal
+            os.killpg(proc.pid,signal.SIGKILL)
+    except (ProcessLookupError,OSError): pass
+    try: proc.kill()
+    except OSError: pass
+def run_suite(env):
+    """Runs `flutter test` in the mirror (own process group, hard limit 600 s); on a timeout the whole tree is killed and a TIMEOUT marker is appended."""
+    kw=dict(start_new_session=True) if os.name!='nt' else dict(creationflags=getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0))
+    proc=subprocess.Popen('fvm flutter test --reporter json',shell=True,cwd=MIR,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=env,encoding='utf8',errors='replace',**kw)
+    try:
+        outp,_=proc.communicate(timeout=600)
+        return outp
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try: outp,_=proc.communicate(timeout=30)
+        except Exception: outp=''
+        return (outp or '')+'\n{"type":"TIMEOUT"}'
 def run(mid,path,start,end,repl,desc):
     src=open(ROOT+'/'+path,encoding='utf8',newline='').read()
     mut=src[:start]+repl+src[end:]
@@ -48,11 +70,9 @@ def run(mid,path,start,end,repl,desc):
     env=dict(os.environ,FLUENT_TEST_TMP=MIR+'/build/fluent_test_dbs')
     t=time.time()
     try:
-        p=subprocess.run('fvm flutter test --reporter json',shell=True,cwd=MIR,capture_output=True,text=True,timeout=700,env=env,encoding='utf8',errors='replace')
-        outp=p.stdout
-    except subprocess.TimeoutExpired as e:
-        outp=(e.stdout or b'').decode('utf8','replace') if isinstance(e.stdout,bytes) else (e.stdout or '')
-        outp+='\n{"type":"TIMEOUT"}'
+        outp=run_suite(env)
+    except Exception as e:   # never lose the restore below
+        outp='\n{"type":"TIMEOUT"}'
     finally:
         open(target,'w',encoding='utf8',newline='').write(src)   # restore from the checkout's version
     suites={};tests={};fails=[];total=0;loadfail=0

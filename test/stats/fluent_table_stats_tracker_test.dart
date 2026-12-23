@@ -123,9 +123,7 @@ void main() {
       tracker.record(task('', action: FluentDbAction.transaction), 5);
       tracker.record(task('"a" = ?', table: ''), 5);
       tracker.recordFailure(task('"a" = ?', table: ''));
-      tracker.recordMapping(db.name, 'users', 5);
       expect(tracker.costs(db: db.name), isEmpty);
-      expect(tracker.hasChanges, isTrue, reason: 'only the mapping row exists');
       tracker.forget();
       tracker.takeChanges(db.name);
 
@@ -148,17 +146,17 @@ void main() {
       expect(costOf(task('"never" = ?'))!.failures, 1, reason: 'a failure creates the shape');
     });
 
-    test('mapping costs average 70 / 30 per table and stay out of costs() and slowest()', () {
-      expect(tracker.mappingMicros(db.name, 'users'), isNull);
-      tracker.recordMapping(db.name, 'users', 100);
-      tracker.recordMapping(db.name, 'users', 200);
-      expect(tracker.mappingMicros(db.name, 'users'), closeTo(130, 1e-9));
-      expect(tracker.mappingMicros(db.name, 'orders'), isNull);
-      expect(tracker.costs(db: db.name), isEmpty);
-      for (int i = 0; i < 5; i++) {
-        tracker.recordMapping(db.name, 'users', 1000);
-      }
-      expect(tracker.slowest(), isEmpty);
+    test('mapping-cost rows of earlier dev versions are dropped when loaded and deleted on the next write', () {
+      final int now = FluentClock.millis;
+      tracker.load(db.name, [
+        {'key': 'users|map|', 'tbl': 'users', 'action': 'map', 'shape': '', 'avg_ms': 900.0, 'avg_rows': null, 'samples': 9, 'failures': 0, 'last_used': now},
+        {'key': 'users|find|"a" = ?', 'tbl': 'users', 'action': 'find', 'shape': '"a" = ?', 'avg_ms': 4.0, 'avg_rows': 1.0, 'samples': 9, 'failures': 0, 'last_used': now},
+      ]);
+      expect(tracker.costs(db: db.name).map((c) => c.action), ['find'], reason: 'only the query shape is kept');
+      expect(tracker.slowest(), everyElement(isNot(predicate<FluentQueryCost>((c) => c.action == 'map'))));
+      final changes = tracker.takeChanges(db.name);
+      expect(changes.deletes, ['users|map|'], reason: 'the old row leaves the stats table on the next write');
+      expect(changes.upserts, isEmpty, reason: 'loading writes nothing back');
     });
 
     test('the database setting costModel: off keeps a database out of the model', () async {
@@ -166,9 +164,7 @@ void main() {
       await open(config: const FluentDbConfig(diagnostics: FluentDiagnostics.none));
       tracker.record(task('"a" = ?'), 5);
       tracker.recordFailure(task('"a" = ?'));
-      tracker.recordMapping(db.name, 'users', 3);
       expect(tracker.costs(db: db.name), isEmpty);
-      expect(tracker.mappingMicros(db.name, 'users'), isNull);
     });
   });
 
@@ -278,11 +274,10 @@ void main() {
     test('takeChanges hands over each change once, restoreChanges puts them back for the next flush', () {
       final FluentTask t = task('"a" = ?');
       tracker.record(t, 5, rows: 3);
-      tracker.recordMapping(db.name, 'users', 7);
       tracker.record(task('"b" = ?', table: 'orders'), 5);
       expect(tracker.dirtyDatabases, {db.name});
       final changes = tracker.takeChanges(db.name);
-      expect(changes.upserts.map((r) => r['key']), unorderedEquals(['users|find|"a" = ?', 'users|map|', 'orders|find|"b" = ?']));
+      expect(changes.upserts.map((r) => r['key']), unorderedEquals(['users|find|"a" = ?', 'orders|find|"b" = ?']));
       final Map<String, Object?> row = changes.upserts.firstWhere((r) => r['action'] == 'find');
       expect(row, containsPair('avg_ms', 5.0));
       expect(row, containsPair('avg_rows', 3.0));
@@ -293,7 +288,7 @@ void main() {
 
       tracker.restoreChanges(db.name, changes);
       expect(tracker.hasChanges, isTrue);
-      expect(tracker.takeChanges(db.name).upserts, hasLength(3));
+      expect(tracker.takeChanges(db.name).upserts, hasLength(2));
     });
 
     test('a measurement forgotten and taken again keeps its delete and its upsert (the upsert wins when written)', () {

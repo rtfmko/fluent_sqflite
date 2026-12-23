@@ -5,7 +5,7 @@
 // ignore_for_file: avoid_redundant_argument_values
 
 import 'dart:async';
-import 'dart:io' show Directory, File, FileSystemException, RandomAccessFile;
+import 'dart:io' show Directory, File, FileSystemException, Platform, RandomAccessFile;
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
@@ -29,6 +29,7 @@ part 'parts/fluent_db_init.dart';
 part 'parts/fluent_db_runtime.dart';
 part 'parts/fluent_db_account_removal.dart';
 part 'parts/fluent_db_account_move.dart';
+part 'parts/fluent_db_backup.dart';
 
 /// The entry point of the library; every member is static.
 ///
@@ -1043,22 +1044,35 @@ class FluentDb {
       // runs once the transaction committed instead (dropped when it rolls back).
       if (FluentTransactionScope.of(group.dbKey.dbName) != null) {
         FluentTransactionScope.whenCommitted(group.dbKey.dbName, () {
-          _purgeQueued(db, group, olderThan).catchError((Object e, StackTrace s) => FluentLog.report(e, stackTrace: s, tag: 'FluentDb:purgeArchivedColumns'));
+          _purgeQueued(group, olderThan).catchError((Object e, StackTrace s) => FluentLog.report(e, stackTrace: s, tag: 'FluentDb:purgeArchivedColumns'));
         });
         continue;
       }
       if (_heldByTask(group.dbKey.dbName, 'purgeArchivedColumns')) continue;
-      await _purgeQueued(db, group, olderThan);
+      await _purgeQueued(group, olderThan);
     }
   }
 
   /// The purge of one database, queued as a write: it holds the database alone, so switching foreign keys off for a
-  /// rebuild affects no other call.
-  static Future<void> _purgeQueued(Database db, FluentGroup group, Duration olderThan) => FluentEngine().dispatch(
+  /// rebuild affects no other call. `close` / `restart` await it when it started (the engine drains running tasks) and
+  /// fail it with the engine's typed error when it did not. The connection is looked up when the task runs, not when it
+  /// was queued: a purge queued after a commit may start after a restart opened a new connection, and one whose
+  /// database closed meanwhile fails with a typed [FluentCancelledException] instead of a raw "database closed".
+  static Future<void> _purgeQueued(FluentGroup group, Duration olderThan) => FluentEngine().dispatch(
     FluentTask(
       action: FluentDbAction.transaction,
       dbName: group.dbKey.dbName,
       data: () async {
+        final Database? db = _instance._groupedRegistry[group.dbKey.dbName]?.all.map((p) => p.dbOrNull).whereType<Database>().firstOrNull;
+        if (db == null || !db.isOpen) {
+          throw FluentLog.raise(
+            FluentCancelledException(
+              'purgeArchivedColumns of "${group.dbKey.dbName}" did not run: the database was closed before it started.',
+              hint: 'Call FluentDb.purgeArchivedColumns again once the database is open.',
+            ),
+            tag: 'FluentDb:purgeArchivedColumns',
+          );
+        }
         try {
           await _instance._purgeArchivedColumns(db, group, olderThan);
         } on DatabaseException catch (e, s) {
@@ -1284,7 +1298,10 @@ class FluentDb {
   /// runs again.
   static Future<void> close() {
     if (_insideTask('close')) return Future<void>.value();
-    return _instance._serialized(_instance._closeAll).then((_) async {
+    // Calls waiting for a file another connection holds stop now (FluentCancelledException), before the close waits
+    // for them: no wait outlives its database.
+    FluentBusyWait.cancel();
+    return _instance._serialized(_instance._closeAll).whenComplete(FluentBusyWait.closed).then((_) async {
       // Nobody is active until the next init (its start account) or signIn; the registry file closes too.
       _instance._knownLoaded = false;
       _instance._setActive(null);
@@ -1300,8 +1317,11 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.restart(update: (groups) => [for (final g in groups) g.copyWith(historyLimit: 20)]);
   /// ```
-  static Future<void> restart({List<FluentGroup> Function(List<FluentGroup> groups)? update}) =>
-      _insideTask('restart') ? Future<void>.value() : _instance._serialized(() => _instance._restart(update)).then((_) => _instance._accountOp(_instance._reopenAccounts));
+  static Future<void> restart({List<FluentGroup> Function(List<FluentGroup> groups)? update}) {
+    if (_insideTask('restart')) return Future<void>.value();
+    FluentBusyWait.cancel(); // waits for a busy file stop before the databases close (see close)
+    return _instance._serialized(() => _instance._restart(update)).whenComplete(FluentBusyWait.closed).then((_) => _instance._accountOp(_instance._reopenAccounts));
+  }
 
   /// Deletes every row of every table of [dbKey] (of all databases without it); the files, tables and schema stay.
   /// Watchers receive an empty result right away.
@@ -1374,10 +1394,11 @@ class FluentDb {
   /// ```
   static Future<void> deleteDatabases({FluentDbKey? dbKey, bool reopen = true}) {
     if (_insideTask('deleteDatabases')) return Future<void>.value();
+    FluentBusyWait.cancel(); // every database closes: waits for a busy file stop first (see close)
     Future<void> delete() => _instance._serialized(() => _instance._deleteDatabases(dbKey?.dbName, reopen: reopen));
     // Everything: the accounts go first, outside the lifecycle queue (closing one queues there itself).
-    if (dbKey != null || !_instance._isInitialized || _instance._accountGroups.isEmpty) return delete();
-    return _instance._deleteAllAccounts().then((_) => delete());
+    if (dbKey != null || !_instance._isInitialized || _instance._accountGroups.isEmpty) return delete().whenComplete(FluentBusyWait.closed);
+    return _instance._deleteAllAccounts().then((_) => delete()).whenComplete(FluentBusyWait.closed);
   }
 
   /// Whether the caller runs inside a task or transaction of [dbName]: a queued [call] (a write of the whole database)
@@ -1437,6 +1458,11 @@ class FluentDb {
   /// another within [budget]: the last active one, then signed-out ones still sending (push only), then the others.
   /// Each opens, syncs and closes again; an account whose files are missing or were never synced is skipped. The
   /// worker deletes nothing: a drained account is deleted by the app. The report adds up all of them.
+  ///
+  /// A file another connection holds while the worker opens it (the app, a second worker) also ends the run with
+  /// `skipped: appActive`, logged at debug level only. There is no retry within the run: the next one is the worker's
+  /// next period. When it was not the app that held the file (e.g. another process keeps it locked), every run skips
+  /// until that lock goes away.
   ///
   /// ```dart
   /// @pragma('vm:entry-point')
@@ -1604,16 +1630,12 @@ class FluentDb {
           action: FluentDbAction.transaction,
           table: '',
           dbName: dbName,
-          data: () => fluentRetryBusy<Object?>(
-            database,
-            busyTimeout: FluentEngine().dbConfig(dbName)?.busyTimeout ?? Duration.zero,
-            (started) => database.transaction((txn) {
-              started();
-              final FluentTransactionScope open = scope = FluentTransactionScope(dbName, txn);
-              final Timer? watchdog = FluentEngine().watchTransaction(open);
-              return open.run(action).whenComplete(() => watchdog?.cancel());
-            }),
-          ),
+          // The connection waits for a busy file before the body starts ([FluentBusyWait]), never after.
+          data: () => database.transaction((txn) {
+            final FluentTransactionScope open = scope = FluentTransactionScope(dbName, txn);
+            final Timer? watchdog = FluentEngine().watchTransaction(open);
+            return open.run(action).whenComplete(() => watchdog?.cancel());
+          }),
         ),
       );
     } on DatabaseException catch (e, s) {
@@ -1775,17 +1797,54 @@ class FluentDb {
     );
   });
 
+  /// Merges the write-ahead log of [dbKey] (the only open database without it) into the database file and empties
+  /// it (`PRAGMA wal_checkpoint(TRUNCATE)` on the main connection). Queued like a write: it runs after every earlier
+  /// call and nothing later overtakes it.
+  ///
+  /// Returns `true` when the whole log was merged, `false` when a reader of another connection held it back (call it
+  /// again when the reads are done). A database without a log (not WAL, in memory) returns `true` and changes nothing.
+  /// Not allowed inside [transaction] or a running task (a [FluentArgumentException]).
+  ///
+  /// Needed before you copy the `.db` file yourself: with WAL the newest rows are in the `-wal` file, and a copy of the
+  /// `.db` file alone misses them. [backup] does both steps.
+  ///
+  /// ```dart
+  /// final bool complete = await FluentDb.checkpoint(dbKey: AppDb.main);
+  /// ```
+  static Future<bool> checkpoint({FluentDbKey? dbKey}) => _FluentDbBackup._checkpoint(dbKey);
+
+  /// Copies the database file of [dbKey] (the only open database without it) to the file [to]: pauses the queue
+  /// ([pauseQueue]), checkpoints the log ([checkpoint]), copies the file and resumes the queue, also when something
+  /// fails. The copy is written under another name first, so a failed backup never leaves a half-written [to].
+  /// Throws a [FluentArgumentException] for an in-memory database, for [to] equal to the database file and when called
+  /// inside [transaction] or a running task.
+  ///
+  /// **Restore:** close the database ([close]), delete it with [deleteDatabases] (this also removes the `-wal` and
+  /// `-shm` files; a stale `-wal` next to a restored `.db` file corrupts it), write the backup file to the database
+  /// path and [init] again. Never copy a backup over a file that is open.
+  ///
+  /// **Known limits:** backs up one database file; assumes no other writer (another isolate, background worker or
+  /// process) during the copy; not a full backup of all account data; restore is a manual recipe.
+  ///
+  /// The result of the checkpoint is not checked: [checkpoint] returns `false` when a reader of another connection held
+  /// the log back, and the copy then misses the newest rows without an error.
+  ///
+  /// ```dart
+  /// await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main);
+  /// ```
+  static Future<void> backup(String to, {FluentDbKey? dbKey}) => _FluentDbBackup._backup(to, dbKey);
+
   /// Pauses the task queue of [dbKey] (of every database without it): completes when the running tasks have
   /// finished; later calls wait until [resumeQueue]. Use it before copying the database file (backups).
   ///
   /// **Note:** so the app never hangs, the queue resumes by itself (with a warning) after
-  /// [FluentConfig.pauseWatchdog].
+  /// [FluentConfig.pauseWatchdog]. With WAL (the default) a pause alone is not enough for a file copy: the newest rows
+  /// are in the `-wal` file and the copy of the `.db` file is empty or stale. Use [backup], which pauses, checkpoints,
+  /// copies and resumes. ([checkpoint] is queued, so it waits while the queue is paused.)
   ///
   /// **Example:**
   /// ```dart
-  /// await FluentDb.pauseQueue(dbKey: myDbKey); // Drain active tasks and suspend
-  /// await performExternalDbBackup();           // Safe to copy the .db file
-  /// FluentDb.resumeQueue(dbKey: myDbKey);      // Resume normal operations
+  /// await FluentDb.backup(backupPath, dbKey: myDbKey); // pause, checkpoint, copy, resume
   /// ```
   static Future<void> pauseQueue({FluentDbKey? dbKey}) async => await FluentEngine().pauseQueue(dbName: dbKey?.dbName);
 

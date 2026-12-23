@@ -44,6 +44,7 @@ extension _FluentDbAccountRemoval on FluentDb {
       }
     }
     final List<String> files = await _accountFiles(accountId);
+    _FluentDbAccountStatus._forgetClosedCounts(files);
     await _registry.markDeleting(accountId, files);
     _knownAccounts.remove(accountId);
     _signalAccounts(removed: accountId); // a watch pinned to it ends
@@ -89,6 +90,29 @@ extension _FluentDbAccountRemoval on FluentDb {
     if (done) await _registry.dropPendingRemoval(accountId);
   }
 
+  /// Opens the closed database file at [path] through a connection of its own (not the pool's, not the engine's):
+  /// for the reads and the claim of files that are not open ([_fileHeldByWorker], [_claimFileFor], the closed-file
+  /// counts of the account status) and for `planMigrations`. It waits for a file a background worker holds like the
+  /// app's connections ([FluentBusyWait]): the open and each later call within [busyTimeout] when [ownTimeout] is
+  /// `false` (`null`: no limit), else like the app's account connections ([_ownBusyTimeout]); stopped when database [busyKey]
+  /// (default: the file name) closes. [wal] is passed on to [FluentLifecycleHooks.openConnection]; when `null`, a
+  /// file whose header says WAL opens as one (on Android a plain open would switch it to `truncate`).
+  Future<Database> _openOwnConnection(String path, {bool readOnly = false, String? busyKey, bool ownTimeout = true, Duration? busyTimeout, bool? wal}) async {
+    final bool? walMode = wal ?? (!readOnly && await FluentLifecycleHooks.isWalFile(path) ? true : null);
+    final String file = path.split(RegExp(r'[\\/]')).last;
+    return FluentLifecycleHooks.openConnection(
+      path,
+      readOnly: readOnly,
+      wal: walMode,
+      busyKey: busyKey ?? (file.endsWith('.db') ? file.substring(0, file.length - 3) : file),
+      busyTimeout: ownTimeout ? _ownBusyTimeout : busyTimeout,
+    );
+  }
+
+  /// The `busyTimeout` of the first account group that sets one, else `null` (no limit): what [_openOwnConnection]
+  /// waits for a lock.
+  Duration? get _ownBusyTimeout => _accountGroups.values.map((g) => g.config.busyTimeout).nonNulls.firstOrNull;
+
   /// Whether a background worker holds a live claim to sync the closed database file at [path] (the executor lease of
   /// `__fluent_sync_owner`, read through a connection of its own): a deletion left by a crash must not remove it under
   /// that worker. A missing file or one without the table is free; one that cannot be read counts as held (tried again
@@ -97,7 +121,7 @@ extension _FluentDbAccountRemoval on FluentDb {
     if (!File(path).existsSync()) return false;
     Database? raw;
     try {
-      raw = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+      raw = await _openOwnConnection(path);
       if ((await raw.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__fluent_sync_owner'")).isEmpty) return false;
       final List<Map<String, Object?>> r = await raw.rawQuery('SELECT kind, alive_until FROM __fluent_sync_owner WHERE id = 1');
       return r.isNotEmpty && r.first['kind'] == 'worker' && ((r.first['alive_until'] as int?) ?? 0) > FluentClock.millis;
@@ -226,6 +250,7 @@ extension _FluentDbAccountRemoval on FluentDb {
         FluentLog.info('${FluentAccountIds.label(pending.account.id)} is deleted at a later start: a background worker syncs its data now.', tag: _FluentDbAccounts._tag);
         continue;
       }
+      _FluentDbAccountStatus._forgetClosedCounts(pending.files);
       await _afterAccountDeleted(pending.account.id); // also when the hook missed the first try (no secrets then)
       final List<String> left = await FluentAccountRegistry.deleteFiles(pending.files);
       if (left.isEmpty) {
@@ -260,6 +285,7 @@ extension _FluentDbAccountRemoval on FluentDb {
     await FluentDbInternals.closeAccount(accountId); // the sync engine leaves its databases first
     _retiredAccounts.remove(accountId);
     final List<({String from, String to})> files = await _splitFiles(accountId, key);
+    _FluentDbAccountStatus._forgetClosedCounts([for (final f in files) ...[f.from, f.to]]);
     final List<({String from, String to})> touched = [];
     try {
       for (final ({String from, String to}) f in files) {
@@ -314,9 +340,10 @@ extension _FluentDbAccountRemoval on FluentDb {
   /// Stores [accountId] as the owner of the closed database file at [path] (`__fluent_account`, see
   /// `_claimAccountFile`), so it opens for that account. A file without the table is left as it is.
   Future<void> _claimFileFor(String path, String accountId) async {
-    final Database raw = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+    final Database raw = await _openOwnConnection(path);
     try {
       if ((await raw.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__fluent_account'")).isEmpty) return;
+      // A worker that holds the write lock: the connection waits for it like the app's own writes (FluentBusyWait).
       await raw.rawUpdate('UPDATE "__fluent_account" SET "id" = ?', [accountId]);
     } finally {
       await raw.close();
@@ -332,6 +359,7 @@ extension _FluentDbAccountRemoval on FluentDb {
       final String accountId = FluentAccountIds.publicId(key);
       try {
         final List<({String from, String to})> files = await _splitFiles(accountId, key);
+        _FluentDbAccountStatus._forgetClosedCounts([for (final f in files) ...[f.from, f.to]]);
         bool held = false;
         for (final ({String from, String to}) f in files) {
           if (!File(f.to).existsSync() && await _fileHeldByWorker(f.from)) held = true;

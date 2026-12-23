@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../helpers/fuzz.dart';
+import '../../helpers/platform.dart' show useFfiOnPlatform;
 
 class Order extends FluentStorable {
   Order({this.id, required this.status});
@@ -197,6 +198,7 @@ int workersSent = 0, workersSkipped = 0, workersKilled = 0, workerEntries = 0, d
 
 void main() {
   setUpFluentTests();
+  useFfiOnPlatform();
 
   Future<void> run(int seed) async {
     final FluentFuzz f = FluentFuzz(seed);

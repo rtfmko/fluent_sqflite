@@ -1,6 +1,6 @@
 # fluent_sqflite: roadmap
 
-State on 2026-12-19, version **2.0.0-dev.8** (not yet committed). Plan: dev.8 → Mac checks → dev.8.1 → dev.9 → dev.10 / dev.10.1 → 2.0.0. `TODO.md` holds the agreed work in detail, `KNOWN_BUGS.md` the open
+State on 2026-12-20, version **2.0.0-dev.8** plus dev.8.1 changes (not yet committed). Plan: dev.8 → Mac checks → dev.8.1 → dev.9 → dev.10 / dev.10.1 → 2.0.0. `TODO.md` holds the agreed work in detail, `KNOWN_BUGS.md` the open
 bugs (none open) and known limits, `FIXED_ISSUES.md` the history.
 
 Legend: ✅ done · 🟡 partly done · ⬜ not started.
@@ -44,8 +44,8 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started.
 ### dev.8
 
 - ✅ Limits, fixes and audits (`TODO.md`, "dev.8"), the analyzer infos among them; the owner makes one commit.
-- ⬜ Left for the Mac (see `TODO.md`, "Device checks"): iOS device suite and benchmark, a real iPhone background fetch, D6 (what a real
-  worker returns when the app holds the file), the decision on `isolateMapping: always` / `isolateFromJson`.
+- ✅ Mac checks done (2026-12-20): macOS suite, iOS simulator device suite and probes, Samsung suite, `dart doc`; D6 fixed (`skipped: appActive`); isolate removed (dev.8.1).
+- ⬜ Left for a real iPhone and real workers (see `TODO.md`, "Device checks"): background fetch, locked phone, restore, benchmark in a profile build, D6 with a real workmanager worker.
 
 ### dev.8.1
 
@@ -122,7 +122,7 @@ A review of structure, visibility, usability and architecture. Its work items ar
   fails at run time (on phones the name check now fails it before SQLite, as on the desktop).
 - U2. Ordering has two forms: `find(orderBy: 'created_at DESC')` and `findPage(orderBy: 'created_at', descending: true)`.
 - U3. A provider needs a subclass with `tableName`, `modelSample`, `fromCacheJson`, and for background mapping
-  `isolateFactory`, which repeats `fromCacheJson`.
+  `isolateFactory`, which repeats `fromCacheJson` (both gone: one `fromJson`, and no isolate since dev.8.1).
 - U4. The one-database case is verbose: `FluentDb.init([FluentGroup(dbKey: FluentDbKey('app'), providerList: [notes])])`.
 - U5. `FluentFilter` has no general `not`, no case-insensitive comparison, no column-to-column comparison, no JSON
   path. `contains` / `startsWith` / `endsWith` use `LIKE`, which folds case for ASCII only.
@@ -176,7 +176,7 @@ Read before starting any item. Most mistakes in this code base come from one of 
 | Relation graph (`_decideAuto`, legacy names) | Decisions depend on all declarations together; 1.x names must still resolve | Run the whole `test/provider/relations` folder, not one file |
 | Sync versions and tombstones | One write that skips the row writer makes a row invisible to push | Check `pendingChanges` in the test of every new write path |
 | Deferred filter conditions | Markers are renumbered by `and` / `or`; fingerprints drive read collapsing | Test the new condition combined with `related` and `search` on both sides |
-| Row plan / isolate mapping | The plan must stay sendable; a captured provider fails only with big lists | Test above `sliceAfterRows` and with `isolateFactory` |
+| Row plan | A captured provider or a closure over it breaks only with big lists (sliced mapping) | Test above `sliceAfterRows` |
 | Transaction scope | Nested calls join with a SAVEPOINT; a direct transaction deadlocks | Test the call inside `FluentDb.transaction` and inside a nested one |
 | Phones (`DQS=3`, paged reads) | A quoted name that is no column is a string; reads go through a cursor | Test with `dqs_factory.dart` and `pagedReads = true` on the desktop |
 
@@ -201,7 +201,7 @@ Nothing in later phases should start before 0.1 – 0.3.
     extensions), so the test does not get switched off the first time it is inconvenient.
 - ✅ **0.4 Repository state**: `example/` is in the repository (2.0.0-dev.5). Left: the `TODO.md` line still says
   "decided: later".
-- ✅ **0.5 Open bugs**: `KNOWN_BUGS.md` has no open bug (the 2026-12-09 iOS items are fixed or moved to known limits).
+- ✅ **0.5 Open bugs**: `KNOWN_BUGS.md` had no open bug on 2026-12-09 (the iOS items were fixed or moved to known limits); none open on 2026-12-20 (the Android open race of dev.8.1 is fixed).
 
 ### Phase 1: API before the 2.0 freeze
 

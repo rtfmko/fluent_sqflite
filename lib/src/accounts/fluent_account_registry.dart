@@ -62,9 +62,6 @@ final class FluentAccountRegistry {
   /// How long the file stays open after the last call.
   static const Duration idleClose = Duration(seconds: 30);
 
-  /// How long a call waits for another connection (a background worker) that is writing the file.
-  static const int busyTimeoutMs = 5000;
-
   /// The full path of the registry file (tests may point it elsewhere).
   static Future<String> Function() pathOf = _defaultPath;
 
@@ -126,6 +123,7 @@ final class FluentAccountRegistry {
         final List<Map<String, Object?>> row = await txn.query(table.quotedIdentifier, where: '"id" = ?', whereArgs: [id]);
         return (account: _account(row.first), created: false);
       }
+      FluentAccountIds.checkNew(id); // a known id may hold SOH (stored before it became the drain-key separator)
       final List<Map<String, Object?>> clash = await txn.query(table.quotedIdentifier, columns: ['"id"'], where: '"hash" = ?', whereArgs: [short]);
       if (clash.isNotEmpty) {
         throw FluentArgumentException(
@@ -198,10 +196,17 @@ final class FluentAccountRegistry {
   });
 
   /// The drain keys ([FluentAccountIds.drainKey]) of [id] the registry holds, in any state.
+  ///
+  /// Reads only the ids that start with [id] and a separator (NUL of dev.7 / dev.8 keys, or SOH): a range of the
+  /// primary key (`id < key < id || char(2)`, byte order), not the whole registry. Called by sign-outs that delete,
+  /// `removeAccount` and fresh sign-ins only (rare, one registry read each), so nothing is cached.
   Future<List<String>> drainKeysOf(String id) => Future.sync(() {
     FluentAccountIds.check(id);
     return _run('read', (db) async => [
-      for (final Map<String, Object?> r in await db.query(table.quotedIdentifier, columns: ['"id"']))
+      for (final Map<String, Object?> r in await db.rawQuery(
+        'SELECT "id" FROM ${table.quotedIdentifier} WHERE "id" > ? AND "id" < ? || char(2)',
+        [id, id],
+      ))
         if (FluentAccountIds.isDrainKey(r['id']! as String) && FluentAccountIds.publicId(r['id']! as String) == id) r['id']! as String,
     ]);
   });
@@ -345,7 +350,7 @@ final class FluentAccountRegistry {
     if (_db != null) return false;
     final String path = await pathOf();
     if (!await databaseFactory.databaseExists(path)) return false;
-    final Database db = await openDatabase(path, readOnly: true, singleInstance: false);
+    final Database db = await FluentLifecycleHooks.openConnection(path, readOnly: true, busyKey: 'fluent_system');
     final bool holdsAccounts;
     try {
       holdsAccounts = (await db.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [table])).isNotEmpty;
@@ -448,7 +453,9 @@ final class FluentAccountRegistry {
     final String path = await pathOf();
     // Android's default error handler deletes a damaged file and starts an empty one: refuse it first.
     await FluentLifecycleHooks.refuseDamagedFile(path, 'fluent_system');
-    final Database db = await openDatabase(path, singleInstance: false, onConfigure: (db) => db.rawQuery('PRAGMA busy_timeout = $busyTimeoutMs'));
+    // A call waits for another connection (a background worker) writing the file like every connection of the library
+    // (FluentBusyWait: without a limit, warned after a while, stopped by FluentDb.close).
+    final Database db = await FluentLifecycleHooks.openConnection(path, busyKey: 'fluent_system');
     try {
       final int version = (await db.rawQuery('PRAGMA user_version')).first.values.first! as int;
       if (version < schemaVersion) {

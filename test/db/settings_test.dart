@@ -121,7 +121,7 @@ void main() {
   });
 
   group('Query stats', () {
-    test('kept in the database, loaded again after a restart; rows and mapping cost included', () async {
+    test('kept in the database, loaded again after a restart; rows included, no mapping-cost rows', () async {
       final MemoProvider memos = MemoProvider();
       await db.open([memos]);
       await memos.saveAll([for (int i = 0; i < 60; i++) Memo(text: 'm$i')]);
@@ -131,13 +131,29 @@ void main() {
       await memos.findAll();
       final FluentQueryCost find = FluentDb.queryStats(table: 'memos').queries.firstWhere((c) => c.action == 'find' && c.shape.contains('LIKE'));
       expect(find.averageRows, 11, reason: 'm1, m10..m19');
-      expect(FluentTableStatsTracker().mappingMicros(db.name, 'memos'), isNotNull, reason: '60 rows were mapped');
 
       await db.restart([MemoProvider()]);
       final FluentQueryStats stats = FluentDb.queryStats(dbKey: FluentDbKey(db.name));
       expect(stats.queries.where((c) => c.action == 'find' && c.samples >= 3), isNotEmpty, reason: 'loaded from __fluent_stats');
-      expect(FluentTableStatsTracker().mappingMicros(db.name, 'memos'), isNotNull, reason: 'smart mapping knows the cost right after start');
       expect(stats.toString(), contains('memos find'));
+      final List<Map<String, Object?>> mapRows = await FluentDb.provider<MemoProvider>().db.rawQuery("SELECT key FROM __fluent_stats WHERE action = 'map'");
+      expect(mapRows, isEmpty, reason: 'the mapping cost of the removed isolate mapping is no longer written');
+    });
+
+    test('a mapping-cost row an earlier dev version left in __fluent_stats is dropped on load and deleted on close', () async {
+      final MemoProvider memos = MemoProvider();
+      await db.open([memos]);
+      await memos.findAll();
+      final int now = FluentClock.millis;
+      await memos.db.execute(
+        "INSERT INTO __fluent_stats (key, tbl, action, shape, avg_ms, avg_rows, samples, failures, last_used) VALUES ('memos|map|', 'memos', 'map', '', 900, NULL, 9, 0, $now)",
+      );
+      await db.restart([MemoProvider()]); // loads the old row: not kept
+      expect(FluentDb.queryStats(dbKey: FluentDbKey(db.name)).queries.where((c) => c.action == 'map'), isEmpty);
+      final MemoProvider again = MemoProvider();
+      await db.restart([again]); // the close before it wrote the deletion
+      final List<Map<String, Object?>> left = await again.db.rawQuery("SELECT key FROM __fluent_stats WHERE action = 'map'");
+      expect(left, isEmpty);
     });
 
     test('in-memory databases keep their stats in memory only', () async {

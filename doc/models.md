@@ -47,7 +47,7 @@ class PostProvider extends FluentProvider<Post> {
 
 `buildJson()` of `modelSample` decides the columns: `String` → TEXT, `int` / `bool` / `Duration` / `Color` → INTEGER,
 `double` → REAL, `DateTime` → INTEGER (epoch ms), `List` / `Map` → JSON TEXT, `Enum` → TEXT (by name), `Uri`, `BigInt`,
-`Locale`, `TimeOfDay` → TEXT. Values come back in `fromJson` with their Dart type (`json['created'] as DateTime`).
+`Locale`, `TimeOfDay` → TEXT. A `List<int>` is stored as JSON, not as a blob: use `Uint8List` for bytes. Values come back in `fromJson` with their Dart type (`json['created'] as DateTime`).
 
 A field that is `null` in the sample cannot be typed: give the sample a value, or declare the column:
 
@@ -217,7 +217,7 @@ A table that needs no own provider class is one call:
 final FluentProvider<Note> notes = FluentProvider<Note>.table('notes', sample: Note(title: ''), fromJson: Note.fromJson);
 ```
 
-An `isolateFromJson` (a static or top-level function) is used for big lists only with `FluentConfig(isolateMapping: FluentIsolateMapping.always)`; measured, not recommended for light models. One model in
+One model in
 several tables: choose with `FluentDb.providerOf<Note>(table: 'archived_notes')`. Sync (`FluentSyncable`) and other
 overrides still need a subclass.
 
@@ -240,7 +240,7 @@ Settings live on three levels; a narrower one wins:
 |---|---|---|
 | global | `FluentDb.init(groups, config: FluentConfig(...))`, later `FluentDb.configure(...)` | watchdogs, maintenance intervals, mapping of big lists, `diagnostics` (hints / tuner), `defaultPolicy`, and the defaults below |
 | database | `FluentGroup(config: FluentDbConfig(...))` | SQLite pragmas (journal, synchronous, cache, foreign keys, busy timeout), `readConnections`, `diagnostics` |
-| table | the model's `FluentTableConfig get tableConfig` | how dates and enums are stored, `isolateMapping` |
+| table | the model's `FluentTableConfig get tableConfig` | how dates and enums are stored, trash retention, full-text and more |
 
 `FluentDb.init(groups)` without `config:` keeps the settings in use (the last `configure` / `init(config:)`), not the defaults;
 the same for `planMigrations`. `trashPurgeInterval`, `optimizeInterval`, `pauseWatchdog`, `transactionWatchdog` and `committedReadTimeout`: `null`

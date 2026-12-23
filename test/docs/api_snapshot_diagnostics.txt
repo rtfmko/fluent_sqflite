@@ -82,6 +82,7 @@ enum FluentIssueKind
   FluentIssueKind get conflictOn
   FluentIssueKind get crossDatabase
   FluentIssueKind get danglingReferences
+  FluentIssueKind get databaseLocked
   FluentIssueKind get databaseRecreated
   FluentIssueKind get deepOffset
   FluentIssueKind get deletedAtIgnored
@@ -97,8 +98,6 @@ enum FluentIssueKind
   FluentIssueKind get ignoredCall
   FluentIssueKind get indexSkipped
   FluentIssueKind get initFailed
-  FluentIssueKind get isolate
-  FluentIssueKind get isolateFallback
   FluentIssueKind get largeValue
   FluentIssueKind get legacyNameAdopted
   FluentIssueKind get like

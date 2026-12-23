@@ -55,13 +55,19 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
         final FluentRoute bound = r.bindTo(FluentDbKey(dbName));
         routes.add(_Route(bound, bound.resolveProvider(), account: accountId));
       }
-      FluentOutboxCore.routedDbs.add(dbName); // known now, also when the app gave this account no route
-      if (routes.isEmpty || _stopped) return;
+      if (_stopped) return;
+      if (routes.isEmpty) {
+        _markRouted(dbName); // known now: the app gave this account no route, so a move drops its entries
+        return;
+      }
       _checkAfter(routes);
       FluentSyncEngine._checkSyncable(routes);
       await _prepareDb(routes.first.provider);
       if (_stopped) return;
       FluentSyncEngine._setCaptures(routes);
+      // Only now, with its captures set: a database marked routed without captures would make a move (moveAccount)
+      // drop every unsent entry of it, also when its routes failed to join (a wrong setup, a failing preparation).
+      _markRouted(dbName);
       _routes = [..._routes, ...routes];
       _books = {..._books, dbName: routes.first.provider};
       _tables = {..._tables, for (final _Route r in routes) '${r.db}/${r.provider.tableName}'};
@@ -98,6 +104,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
   /// end and the claim on the file is given back.
   Future<void> _leaveDb(String dbName) => _member(() async {
     final List<_Route> leaving = [for (final _Route r in _routes) if (r.db == dbName) r];
+    _routedDbs.remove(dbName);
     FluentOutboxCore.routedDbs.remove(dbName);
     final FluentProvider<FluentStorable>? book = _books[dbName];
     if (leaving.isEmpty && book == null) return;
@@ -128,6 +135,13 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
     FluentLog.debug('Database left sync', tag: 'sync:accounts', context: {'db': dbName});
     if (!_stopped) await _publish();
   });
+
+  /// Marks [dbName] as one whose routes this engine has read ([FluentOutboxCore.routedDbs]); [stop] takes back every
+  /// mark of this engine.
+  void _markRouted(String dbName) {
+    _routedDbs.add(dbName);
+    FluentOutboxCore.routedDbs.add(dbName);
+  }
 
   /// [record] as the app sees it: the database of an earlier sign-in that still drains ([FluentAccountIds.drainKey])
   /// is shown with its user's id, retired (the app picks credentials by the id).

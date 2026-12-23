@@ -220,3 +220,21 @@ text: see [Security](security.md).
 
 Every read is also a static (`FluentDb.find<Post>(...)`, `FluentDb.findPage<Post>(...)`) — `dbKey` selects the
 database when a model lives in several. `post.refresh()` reloads a model, `post.exists()` checks it.
+
+## SQLite version of the device
+
+On Android and iOS the app uses the SQLite of the operating system, so some SQL depends on the OS version
+(source: the `sqflite` notes, `doc/version.md`; run `SELECT sqlite_version()` to check a device):
+
+| Platform and OS | SQLite |
+|---|---|
+| Android API 21 / 24 / 26 / 27 | 3.8 / 3.9 / 3.18 / 3.19 |
+| iOS 11.0 / 12.1 / 13.1.3 | 3.19.3 / 3.24.0 / 3.28.0 |
+| macOS 10.14.2 | 3.24.0 |
+
+* `NULLS FIRST` / `NULLS LAST` in `orderBy` need SQLite 3.30; on an older device the read fails with `sqlError`. Sort the
+  NULLs with a column (`lower(name)` plus a flag column) or in Dart there.
+* `json_extract` and the other JSON functions need the JSON1 module (built in from 3.38; older builds may lack it).
+* `INSERT ... RETURNING` needs 3.35, upserts 3.24.
+* Android 16 (SQLite 3.44.5) has no FTS5: search uses FTS4 without ranking (see Search). Where a feature matters, add
+  `sqflite_common_ffi` (bundles a recent SQLite) or test on the lowest OS you support.

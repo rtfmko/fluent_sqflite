@@ -91,9 +91,6 @@ enum FluentIssueKind {
   /// A single write took long.
   slowWrite(FluentIssueType.hint),
 
-  /// Big lists would map faster in a background isolate (`isolateFromJson`).
-  isolate(FluentIssueType.hint),
-
   /// A relation filter needs an index on the reference column (`indexReferences` is off).
   refIndex(FluentIssueType.hint),
 
@@ -131,9 +128,6 @@ enum FluentIssueKind {
 
   /// A transaction ran long while reads waited; the waiting reads were let in (they see its uncommitted changes).
   transactionWatchdog(FluentIssueType.autoFix),
-
-  /// Rows of a table could not be sent to a background isolate; they are mapped on the UI isolate.
-  isolateFallback(FluentIssueType.autoFix),
 
   /// The read connections could not be opened; reads run on the main connection.
   readPoolFallback(FluentIssueType.autoFix),
@@ -319,6 +313,11 @@ enum FluentIssueKind {
 
   /// `watchRemote` could not store the answer of `fetch`.
   syncStoreFailed(FluentIssueType.warning, repeats: true),
+
+  /// A call has waited a while (5 s, then every 30 s) for the database file another connection holds (a background
+  /// worker, another isolate or process); it goes on when that connection ends its transaction
+  /// (`FluentDbConfig.busyTimeout` makes it fail instead).
+  databaseLocked(FluentIssueType.warning, repeats: true),
 
   /// The engine stopped before every queued call finished.
   shutdownTimeout(FluentIssueType.warning, repeats: true),

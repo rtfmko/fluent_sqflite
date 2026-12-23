@@ -96,7 +96,7 @@ void main() {
     test('changes are taken once and come back after a failed write', () {
       final FluentTableStatsTracker tracker = FluentTableStatsTracker();
       tracker.forget();
-      tracker.recordMapping('stats_db_a', 'users', 12.5);
+      tracker.record(FluentTask(table: 'users', dbName: 'stats_db_a', action: FluentDbAction.find, helper: TableHelper(shape: '"a" = ?')), 12);
       expect(tracker.dirtyDatabases, contains('stats_db_a'));
 
       final changes = tracker.takeChanges('stats_db_a');

@@ -42,6 +42,37 @@ class TableHelper {
     return text.substring(0, end);
   }
 
+  /// The constraint [e] violated, from SQLite's extended result code first (`2067` UNIQUE, `1555` PRIMARY KEY, `787`
+  /// FOREIGN KEY, `1299` NOT NULL, `275` CHECK: the same on Android, iOS and desktop), else from the message text
+  /// ([text], the platforms word it differently). `null` when it is no known constraint.
+  static FluentErrorCode? constraintCode(DatabaseException e, String text) {
+    switch (e.getResultCode()) {
+      case 2067 || 1555:
+        return FluentErrorCode.uniqueViolation;
+      case 787:
+        return FluentErrorCode.foreignKeyViolation;
+      case 1299:
+        return FluentErrorCode.notNullViolation;
+      case 275:
+        return FluentErrorCode.checkViolation;
+    }
+    if (e.isUniqueConstraintError() || text.contains('UNIQUE constraint failed')) return FluentErrorCode.uniqueViolation;
+    if (text.contains('FOREIGN KEY constraint failed')) return FluentErrorCode.foreignKeyViolation;
+    if (e.isNotNullConstraintError() || text.contains('NOT NULL constraint failed')) return FluentErrorCode.notNullViolation;
+    if (text.contains('CHECK constraint failed')) return FluentErrorCode.checkViolation;
+    return null;
+  }
+
+  /// Whether [e] is a constraint error of a kind [constraintCode] does not know (plain `SQLITE_CONSTRAINT`, code 19).
+  static bool isOtherConstraint(DatabaseException e) => e.getResultCode() == 19;
+
+  /// Whether [e] says the transaction it ran in no longer exists: SQLite ended it itself (a statement with ROLLBACK
+  /// conflict handling, a trigger's `RAISE(ROLLBACK)`) and sqflite refuses every later statement of it.
+  static bool isTransactionClosed(Object? e) => e is DatabaseException && e.toString().contains('transaction_closed');
+
+  /// Whether [e] says the database connection was closed (`FluentDb.close`, or the platform closed it).
+  static bool isDatabaseClosed(Object? e) => e is DatabaseException && e.isDatabaseClosedError();
+
   /// The most rows a read returns (`LIMIT`).
   final int? limit;
 

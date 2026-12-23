@@ -97,9 +97,10 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
     for (int i = 0; i < batch.tombstones.length; i++) ('delete', batch.tombstones[i], null, i < batch.tombstoneSince.length ? batch.tombstoneSince[i] : 0),
   ];
 
-  /// Reads on the main connection still create the tables when missing (databases opened before they existed).
+  /// Reads on the main connection still create the tables when missing (databases opened before they existed); once
+  /// per database, like the write paths ([_ensureSyncTablesOnce]): a known database costs no statement.
   Future<void> _ensureSyncTablesForRead() async {
-    if (FluentReadScope.of(dbName) == null) await FluentSyncCore._ensureSyncTables(executor);
+    if (FluentReadScope.of(dbName) == null) await _ensureSyncTablesOnce(executor);
   }
 
   Object _decodeKey(String raw) {
@@ -169,7 +170,7 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
   /// obsolete (their `sync_version` sends an upsert; a push must not also report the deletion). The server key is read
   /// from the stored rows: it may be set by the server only, or be composite.
   Future<void> _dropTombstonesOfWritten(DatabaseExecutor ex, List<Object> ids) async {
-    if (ids.isEmpty || await _countTombstones(ex) == 0) return;
+    if (ids.isEmpty || !await _hasTombstones(ex)) return;
     final List<Object> keys = [];
     final List<Object> rowIds = []; // stored keys, aligned with keys
     final List<String> columns = {..._serverKey, ...keyColumnNames}.toList();
@@ -200,7 +201,15 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
     }, stored: true);
   }
 
-  /// Number of tombstones (deletions not pushed yet) of this table.
+  /// Whether this table has any tombstone (deletion not pushed yet): one index probe (`LIMIT 1`), where a count would
+  /// walk every tombstone of the table on each save.
+  Future<bool> _hasTombstones(DatabaseExecutor ex) async {
+    await _ensureSyncTablesOnce(ex);
+    return (await ex.rawQuery('SELECT 1 FROM $_tombstoneTable WHERE tbl = ? LIMIT 1', [tableName])).isNotEmpty;
+  }
+
+  /// Number of tombstones (deletions not pushed yet) of this table (the report of `clearTable`; [_hasTombstones]
+  /// answers "any?").
   Future<int> _countTombstones(DatabaseExecutor ex) async {
     await _ensureSyncTablesOnce(ex);
     return Sqflite.firstIntValue(await ex.rawQuery('SELECT COUNT(*) FROM $_tombstoneTable WHERE tbl = ?', [tableName])) ?? 0;
@@ -308,7 +317,10 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Records the answer to [batch]: every row and deletion the server took is `sent` (with the time it waited), the
-  /// [refused] keys are `failed`. A row edited while the push ran counts as sent too: its newer change is a new send.
+  /// [refused] keys are `failed`. A row edited while the push ran counts as sent too: the version that was pushed
+  /// arrived, its newer change is a new send. Only records still in flight change (`status = 'sending'`): one an
+  /// attempt already ended (put back to `pending` by a cancel, `failed`) keeps its state. Pushes of one table never
+  /// overlap (one sync per provider, one executor per file), so a record in flight is this attempt's.
   Future<void> _recordPushed(DatabaseExecutor ex, FluentSyncBatch<T> batch, Set<String> refused) async {
     final List<(String, String, int?, int)> sent = _recordsOf(batch);
     if (sent.isEmpty) return;
@@ -325,20 +337,17 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
         if (k != kind) continue;
         (kind == 'row' && refusedKeys.contains(key) ? rejected : accepted).add(key);
       }
+      String where(int keys) => "tbl = ? AND kind = '$kind' AND kind <> 'event' AND route = 'state' AND status = 'sending' AND row_key IN (${List.filled(keys, '?').join(', ')})";
       for (int i = 0; i < accepted.length; i += perChunk) {
         final List<String> keys = accepted.sublist(i, math.min(i + perChunk, accepted.length));
         writes.rawUpdate(
-          "UPDATE $_outboxTable SET status = 'sent', sent_at = ?, waited_ms = CASE WHEN created_at > 0 THEN MAX(0, ? - created_at) END, last_error = NULL "
-          "WHERE tbl = ? AND kind = '$kind' AND kind <> 'event' AND route = 'state' AND row_key IN (${List.filled(keys.length, '?').join(', ')})",
+          "UPDATE $_outboxTable SET status = 'sent', sent_at = ?, waited_ms = CASE WHEN created_at > 0 THEN MAX(0, ? - created_at) END, last_error = NULL WHERE ${where(keys.length)}",
           [now, now, tableName, ...keys],
         );
       }
       for (int i = 0; i < rejected.length; i += perChunk) {
         final List<String> keys = rejected.sublist(i, math.min(i + perChunk, rejected.length));
-        writes.rawUpdate(
-          "UPDATE $_outboxTable SET status = 'failed', last_error = ? WHERE tbl = ? AND kind = '$kind' AND kind <> 'event' AND route = 'state' AND row_key IN (${List.filled(keys.length, '?').join(', ')})",
-          ['rejected by the server', tableName, ...keys],
-        );
+        writes.rawUpdate("UPDATE $_outboxTable SET status = 'failed', last_error = ? WHERE ${where(keys.length)}", ['rejected by the server', tableName, ...keys]);
       }
     }
     await writes.commit(noResult: true);

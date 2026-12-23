@@ -28,5 +28,5 @@ paths:
   and tuner hooks are wrapped (`_observe`): they can never stop a task from starting or completing.
   A write that changes other tables (relations, cascades) must call `FluentEngine.touch(provider, action)` so those
   tables publish events. Telemetry (`FluentTableStatsTracker`) is a cost model keyed by query shape (`TableHelper.shape`),
-  plus rows returned and per-table mapping cost; kept per database in `__fluent_stats` (written when changed and idle,
+  plus rows returned; kept per database in `__fluent_stats` (written when changed and idle,
   at most every 5 min and on close; in-memory / read-only: memory only).

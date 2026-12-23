@@ -4,15 +4,15 @@
 
 part of '../fluent_db.dart';
 
+/// `sqlite_version()` of a connection, asked once (see `_schemaContext`).
+final Expando<String> _sqliteVersions = Expando<String>('sqlite version');
+
 /// Schema synchronization of a whole database group.
 ///
 /// When every table's fingerprint matches its snapshot in `__fluent_schema` (`fluentSchemaUpToDate`) the sync is
 /// skipped. Otherwise every table is compared with its snapshot (see [FluentSchemaSync.syncTable]) and the changes are
 /// applied in a single transaction with foreign keys switched off (so table rebuilds never cascade); every applied
 /// change or failure is written to `__fluent_schema_history`.
-/// `sqlite_version()` of a connection, asked once (see `_schemaContext`).
-final Expando<String> _sqliteVersions = Expando<String>('sqlite version');
-
 extension _FluentDbSchema on FluentDb {
   /// Synchronizes all tables of [group] with their models.
   ///
@@ -97,7 +97,10 @@ extension _FluentDbSchema on FluentDb {
         } on FluentException catch (e) {
           failure = e; // rolled back as well; the plan says why the start would fail
         } on DatabaseException catch (e, st) {
-          failure = FluentSchemaException(
+          // A file another connection held past busyTimeout says nothing about the model.
+          failure = fluentIsBusy(e)
+              ? FluentBusyWait.busyError(group.dbKey.dbName, e, st, what: 'planMigrations')
+              : FluentSchemaException(
             'The schema of "${group.dbKey.dbName}" cannot be applied: ${FluentLog.redact('$e')}',
             hint: 'Fix the model (a constraint the data violates, an invalid CHECK or default); the database is unchanged.',
             cause: e,

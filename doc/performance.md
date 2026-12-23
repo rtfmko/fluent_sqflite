@@ -37,26 +37,13 @@ same time. Reads inside a transaction use the transaction. In-memory and non-WAL
 
 ## Smooth UI with big lists
 
-Turning thousands of rows into models takes time on the UI isolate. Two mechanisms keep frames flowing:
+Turning thousands of rows into models takes time on the UI isolate. Slicing keeps frames flowing:
 
 * **Slicing** (always on): lists of `FluentConfig.sliceAfterRows` rows or more (300) are mapped in slices of
   `frameBudget` (4 ms), letting a frame render in between.
-* **Background isolate (off by default, not recommended):** with a static factory `isolateMapping: always` maps big lists in a background
-  isolate. Measured on a phone and on the emulator it is slower than the slices for light models (see the measurements below).
-
-```dart
-@override
-Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson; // static, no provider access
-```
-
-`FluentConfig.isolateMapping` (per table `FluentTableConfig.isolateMapping`): `never` (default) maps on the UI isolate in slices; `always`
-uses the isolate for providers with an `isolateFromJson` (a hint with this code appears when the factory is missing); `smart` is kept for old
-code and is the same as `never` (the library no longer picks the isolate by itself: the measurements below show it never won on the phone).
-If a factory cannot be sent to an isolate the library warns once and maps on the UI isolate.
-
-If the isolate itself fails (an unsendable factory, a resource problem), the next 2 batches of that table are mapped
-on the UI isolate, then the isolate is tried again; each repeated failure doubles the pause (up to 64 batches). Both
-steps are reported as `isolateFallback`.
+* **No background isolate (removed in dev.8.1):** `isolateMapping`, `isolateFromJson` and the `isolate` / `isolateFallback` issue kinds are gone.
+  A background isolate never beat the slices (Samsung SM-S908B, iOS simulator, Windows desktop): the rows and the models are copied between
+  isolates, which costs more than the mapping. The measurements stay below as history.
 
 **Big results on phones:** sqflite on Android and iOS sends a query result to Dart as one platform message (on
 Android built in the Java heap, which a result of about 100 MB overflows). There a read that may return many rows is
@@ -104,7 +91,6 @@ Reads are judged by their average over 3 runs, never by one spike.
 | `unordered` | `limit` / `offset` without `orderBy` | an `orderBy`, or `findPage` |
 | `like` | a slow `LIKE '%…'` (`contains` / `endsWith`), by its average | `startsWith` with an index on a NOCASE column |
 | `relations` | reads loading nested relations take ≥ 100 ms on average | `maxDepth: 1`, `relations: FluentLoad.none`, `lazy: true` |
-| `isolate` | big lists are mapped on the UI isolate | an `isolateFromJson` |
 | `saveLoop` | ≥ 50 awaited single saves of one table within 2 s | `saveAll` |
 | `lookupLoop` | ≥ 30 awaited `findById` calls of one table within 2 s (N+1) | `findByIds(ids)` |
 | `flood` | ≥ 1000 calls queued at once | `saveAll`, awaiting the calls |
@@ -150,7 +136,7 @@ debugPrint('${FluentDb.queryStats()}');                                  // ever
 final FluentQueryStats notes = FluentDb.queryStats(dbKey: AppDb.main, table: 'notes');
 ```
 
-## Serialization: UI isolate or background isolate (measured)
+## Serialization: UI isolate or background isolate (measured; history, the isolate was removed in dev.8.1)
 
 Where rows become models, and models become rows (`example/integration_test/serialization_probe_test.dart`, measured on the
 Android emulator (Android 17, software rendering) and on Windows desktop, 2026-12-17; a 1 ms timer measures the gaps, a spinner
@@ -162,9 +148,9 @@ under about 35 ms there are noise; the desktop baseline is 4 ms / 2 ms.
 | Step | Where | Notes |
 |---|---|---|
 | SQL execution, result rows | sqflite's own thread (Android) / its FFI isolate (desktop) | not the UI isolate; the rows reach it as maps |
-| Rows → models (`fromJson`, codecs, JSON / date / enum decoding) | the UI isolate, in slices of `frameBudget` (4 ms) from `sliceAfterRows` (300) rows; or a background isolate | background only with `isolateFromJson` and `isolateMapping` `always`, or `smart` when the table has 100 or more rows in the list and the measured mapping would take 8 ms or more |
+| Rows → models (`fromJson`, codecs, JSON / date / enum decoding) | the UI isolate, in slices of `frameBudget` (4 ms) from `sliceAfterRows` (300) rows | until dev.8 also a background isolate (`isolateMapping`), removed |
 | Models → rows (`buildJson`, codecs, `jsonEncode` of JSON columns, checks) | always the UI isolate, in slices from `sliceAfterRows` | no isolate path; relation trees are walked on the UI isolate |
-| The isolate of a read | spawned per call (`Isolate.run`), not reused | rows are copied in, models copied back |
+| The isolate of a read (history) | spawned per call (`Isolate.run`), not reused | rows were copied in, models copied back |
 
 **Read, emulator, per call (UI isolate / background isolate / smart), S = 3 columns, M = 14, B = 46 with JSON, list, blob columns.**
 
@@ -214,6 +200,8 @@ under about 35 ms there are noise; the desktop baseline is 4 ms / 2 ms.
 * `saveAll` of 100 000 small rows takes 14 s on the emulator against 6.4 s for a raw batch of prepared rows: the library's checks, row
   writer (an UPDATE-or-INSERT pass, statement cache) and sliced batches cost the other 8 s, spread over frames (182 gaps over 16 ms, one
   over 50).
+
+**iOS simulator (iPhone 17, 2026-12-20):** the same probes, tables and the read-pool numbers are in `doc/device_performance_ios.md`; the UI isolate beat the background isolate in every read case there too (a simulator, so only the order of the options counts).
 
 **Samsung SM-S908B (physical phone, 2026-12-17; the idle baseline is a worst gap of 16 ms, p95 4 ms, frames 7 ms).**
 

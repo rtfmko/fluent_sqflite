@@ -5,7 +5,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
@@ -97,8 +96,7 @@ part 'parts/sync/fluent_sync_rows.dart';
 /// * [FluentDb], for initialization, transactions and the static call variants.
 abstract class FluentProvider<T extends FluentStorable> {
   /// A provider without a subclass: the table [table] of the model [sample] (its schema, as [modelSample]), with
-  /// [fromJson] building models from rows — also in a background isolate, so it should be a constructor or a static
-  /// function (a closure that holds other objects cannot be sent there; the rows are then mapped on the UI isolate).
+  /// [fromJson] building models from rows (a constructor such as `Note.fromJson`, or a function).
   ///
   /// ```dart
   /// final FluentProvider<Note> notes = FluentProvider<Note>.table('notes', sample: Note(title: ''), fromJson: Note.fromJson);
@@ -178,31 +176,8 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// How rows of this table become models (built from the schema, reset when it changes).
   _FluentRowPlan<T>? _rowPlan;
 
-  /// Batches still to be mapped on the UI isolate before background mapping is tried again (set after the isolate
-  /// itself failed); 0 while background mapping is on.
-  int _isolateSkipBatches = 0;
-
   /// The size of this table's rows as far as known, for reads in pages on phones (`_FluentPagedReads`).
   final _FluentRowSizes _rowSizes = _FluentRowSizes();
-
-  /// The length of the last such pause in batches: doubles with every failure up to a cap, back to 0 after a success.
-  int _isolateBackoff = 0;
-
-  /// A static (or top-level) function that builds [T] from a row — the same as [fromJson], but without access
-  /// to the provider, so big lists can be turned into models in a background isolate and the UI stays smooth
-  /// (see `FluentConfig.isolateMapping`, `FluentTableConfig.isolateMapping`). `null` (default): always on the UI
-  /// isolate (big lists are sliced).
-  ///
-  /// ```dart
-  /// @override
-  /// Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson;
-  /// ```
-  // ignore: deprecated_member_use_from_same_package
-  T Function(Map<String, dynamic> json)? get isolateFromJson => isolateFactory;
-
-  /// The old name of [isolateFromJson]; an override of it still works.
-  @Deprecated('Use isolateFromJson instead')
-  T Function(Map<String, dynamic> json)? get isolateFactory => null;
 
   // Built here (not in an extension): the plan needs the provider's real model type, extensions only see the static one.
   _FluentRowPlan<T> get _plan => _rowPlan ??= _FluentRowPlan<T>(
@@ -221,9 +196,6 @@ abstract class FluentProvider<T extends FluentStorable> {
     final ({String version, String synced, String changed})? sync = _syncColumns;
     return {_expiryColumn, if (sync != null) ...[sync.version, sync.synced, sync.changed]};
   }
-
-  /// The plan with [isolateFromJson], for a background isolate (call only when it is set).
-  _FluentRowPlan<T> get _isolatePlan => _plan.withFactory(isolateFromJson!);
 
   /// A sample instance of the model [T]: its schema, settings, relations and mixins describe the table. Read once
   /// per fact (it may build a new instance on every access); the values of its fields do not matter.
@@ -421,7 +393,7 @@ abstract class FluentProvider<T extends FluentStorable> {
   /// Builds a model from [json]: one stored row with its values already restored to Dart values (`DateTime`, `bool`,
   /// enums with `enumValues`, converted values, as `buildJson` returned them) and the loaded relations under their names. Internal
   /// columns are left out. `deletedAt` and the timestamps are set by the library after it returns. Runs on the UI
-  /// isolate; see [isolateFromJson] for big lists. A `TypeError` here becomes a [FluentSchemaException] listing the
+  /// isolate. A `TypeError` here becomes a [FluentSchemaException] listing the
   /// received types.
   ///
   /// Every provider overrides it (a missing override fails at the first row read).
@@ -547,7 +519,8 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
   /// How many slices of row writes were sent since the process started (tests and diagnostics).
   static int batchSlices = 0;
 
-  /// How many pauses the sliced loops of saves (`_FluentSlicer`) gave the event loop since the process started (tests).
+  /// How many pauses the sliced loops (`_FluentSlicer`: preparation and phases of saves, the mapping of reads) gave the
+  /// event loop since the process started (tests).
   @visibleForTesting
   static int slicerPauses = 0;
 
@@ -897,9 +870,6 @@ final class _FluentTableProvider<T extends FluentStorable> extends FluentProvide
 
   @override
   final ExecutionPolicy policy;
-
-  @override
-  T Function(Map<String, dynamic> json) get isolateFromJson => _fromJson;
 
   @override
   T fromJson(Map<String, dynamic> json) => _fromJson(json);

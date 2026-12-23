@@ -34,9 +34,11 @@ int tick() {
 }
 
 Future<void> main(List<String> args) async {
+  // `sync_server.dart [port] [any]`: `any` listens on every interface (a real phone reaches the Mac by its address, not by 127.0.0.1).
   final int port = args.isEmpty ? 8787 : int.parse(args.first);
-  final HttpServer server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
-  stdout.writeln('sync server on 127.0.0.1:$port');
+  final bool any = args.length > 1 && args[1] == 'any';
+  final HttpServer server = await HttpServer.bind(any ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4, port);
+  stdout.writeln('sync server on ${any ? '0.0.0.0' : '127.0.0.1'}:$port');
   await for (final HttpRequest req in server) {
     try {
       await handle(req);

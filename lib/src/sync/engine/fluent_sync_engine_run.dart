@@ -114,7 +114,9 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
     await b.commit(noResult: true);
   }, write: true);
 
-  /// The app applies the deletions a worker received (as the route's `remoteDeletes` says).
+  /// The app applies the deletions a worker received (as the route's `remoteDeletes` says). Only the keys read here
+  /// are taken off the list afterwards: one a worker keeps meanwhile (it still syncs another database, or its claim ran
+  /// out) waits for the next run instead of being dropped unapplied.
   Future<void> _applyDeferredDeletes() async {
     for (final _Route r in _routes) {
       final FluentRoute route = r.route;
@@ -122,9 +124,16 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
       try {
         final List<Map<String, Object?>> rows = await r.provider.bookkeeping((ex) => ex.rawQuery('SELECT key FROM $_deferredTable WHERE tbl = ?', [r.provider.tableName]), write: false);
         if (rows.isEmpty) continue;
-        final List<Object> keys = [for (final Map<String, Object?> row in rows) r.provider.rowKeyOf(row['key']! as String)];
+        final List<String> texts = [for (final Map<String, Object?> row in rows) row['key']! as String];
+        final List<Object> keys = [for (final String text in texts) r.provider.rowKeyOf(text)];
         await route.applyDeletes(keys);
-        await r.provider.bookkeeping((ex) => ex.rawDelete('DELETE FROM $_deferredTable WHERE tbl = ?', [r.provider.tableName]), write: true);
+        await r.provider.bookkeeping((ex) async {
+          // In chunks: old Android SQLite allows 999 bound values per statement (one more for the table).
+          for (int i = 0; i < texts.length; i += _deferredPerChunk) {
+            final List<String> chunk = texts.sublist(i, math.min(i + _deferredPerChunk, texts.length));
+            await ex.rawDelete('DELETE FROM $_deferredTable WHERE tbl = ? AND key IN (${List.filled(chunk.length, '?').join(', ')})', [r.provider.tableName, ...chunk]);
+          }
+        }, write: true);
       } catch (e, st) {
         FluentLog.report(e, stackTrace: st, tag: 'sync:${route.name}');
       }

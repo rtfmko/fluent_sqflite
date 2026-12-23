@@ -320,12 +320,20 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
       final String order = orderBy ?? (modelSample.withoutRowId ? keyColumnNames.map((c) => c.quotedIdentifier).join(', ') : 'rowid');
       final String rank = byRowId ? '"__fluent_rid"' : '"__fluent_ro"';
       final String extra = byRowId ? 'rowid AS "__fluent_rid"' : 'ROW_NUMBER() OVER (ORDER BY $order) AS "__fluent_ro"';
-      final String sql =
-          'SELECT * FROM (SELECT *, $extra, ROW_NUMBER() OVER (PARTITION BY $partition ORDER BY $order) AS "__fluent_rn" '
+      final String ranked =
+          '(SELECT *, $extra, ROW_NUMBER() OVER (PARTITION BY $partition ORDER BY $order) AS "__fluent_rn" '
           'FROM $table${where.whereClause.trim().isEmpty ? '' : ' WHERE ${where.whereClause}'}) WHERE "__fluent_rn" <= ? ORDER BY $rank';
+      final String sql = 'SELECT * FROM $ranked';
+      // The same rows by key only: a child too big for the window is read again by key (`_FluentBigRows`).
+      final String keySql = 'SELECT ${keyColumnNames.quotedAll.join(', ')} FROM $ranked';
       try {
         final List<Object?> args = [...?_sqlArgs(where.whereArgs), limit];
-        final List<Map<String, Object?>> rows = await _readRows(all: () => executor.rawQuery(sql, args), paged: (int page) => executor.rawQueryCursor(sql, args, bufferSize: page), fullRows: false);
+        final List<Map<String, Object?>> rows = await _readRows(
+          all: () => executor.rawQuery(sql, args),
+          paged: (int page) => executor.rawQueryCursor(sql, args, bufferSize: page),
+          fullRows: false,
+          keyRows: () => executor.rawQuery(keySql, args),
+        );
         _windowFunctions[dbName] = true;
         return [for (final Map<String, Object?> r in rows) Map<String, dynamic>.of(r)..remove('__fluent_rn')..remove('__fluent_ro')..remove('__fluent_rid')];
       } on DatabaseException catch (e) {
@@ -340,6 +348,7 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
     return _readRows(
       all: () => executor.query(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), orderBy: orderBy),
       paged: (int page) => executor.queryCursor(tableName.quotedIdentifier, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), orderBy: orderBy, bufferSize: page),
+      keyRows: () => executor.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), orderBy: orderBy),
     );
   }
 
@@ -392,12 +401,22 @@ extension _FluentRelationReader<T extends FluentStorable> on FluentProvider<T> {
       args.addAll(_sqlArgs(visible.whereArgs) ?? const []);
     }
     final String orderBy = link.relation.orderBy == null ? '' : ' ORDER BY ${link.relation.orderBy}';
-    final String sql =
-        'SELECT $me.*, ${[for (int k = 0; k < link.linkOwnerColumns.length; k++) 'l.${link.linkOwnerColumns[k].quotedIdentifier} AS $_linkOwnerAlias$k'].join(', ')} FROM $me '
+    final String owners = [for (int k = 0; k < link.linkOwnerColumns.length; k++) 'l.${link.linkOwnerColumns[k].quotedIdentifier} AS $_linkOwnerAlias$k'].join(', ');
+    final String from =
+        'FROM $me '
         'JOIN $linkTable l ON ${[for (int k = 0; k < myKeys.length; k++) 'l.${link.linkTargetColumns[k].quotedIdentifier} = $me.${myKeys[k].quotedIdentifier}'].join(' AND ')} '
         'WHERE ${conditions.join(' AND ')}$orderBy';
+    final String sql = 'SELECT $me.*, $owners $from';
+    // The same rows as keys and owners: a row too big for the window is read again by key, its owner columns added
+    // (`_FluentBigRows`).
+    final String keySql = 'SELECT ${[for (final String k in myKeys) '$me.${k.quotedIdentifier}'].join(', ')}, $owners $from';
     FluentLog.sql(sql, arguments: args, tag: '$tableName:relations');
-    final List<Map<String, dynamic>> rows = await _readRows(all: () => executor.rawQuery(sql, args), paged: (int page) => executor.rawQueryCursor(sql, args, bufferSize: page), fullRows: false);
+    final List<Map<String, dynamic>> rows = await _readRows(
+      all: () => executor.rawQuery(sql, args),
+      paged: (int page) => executor.rawQueryCursor(sql, args, bufferSize: page),
+      fullRows: false,
+      keyRows: () => executor.rawQuery(keySql, args),
+    );
     return [for (final Map<String, dynamic> r in rows) Map<String, dynamic>.from(r)];
   }
 

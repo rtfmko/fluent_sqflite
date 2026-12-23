@@ -107,16 +107,20 @@ extension _FluentDbAccountStatus on FluentDb {
 
   /// What the closed database file [path] of [group] still holds: waiting rows and deletions of its synced tables and
   /// its outbox counts. Nothing for a file that does not exist; only reads.
+  ///
+  /// A file nobody wrote since the last count is not opened again: the counts are kept by path and the synced tables
+  /// of [group] ([_closedCountsKey]), valid while the file's signature ([_fileSignature]) is the same. The signature is
+  /// taken before the read and compared after it: a write of another connection (a background worker) during the read
+  /// leaves nothing cached, so a stale count is never kept under the new signature.
   Future<({int pending, List<Map<String, Object?>> outbox})> _countFile(String path, String dbName, FluentAccountGroup group) async {
     if (!File(path).existsSync()) return (pending: 0, outbox: const <Map<String, Object?>>[]);
-    // A file nobody wrote since the last count (same size and modification time of the file and its -wal) is not
-    // opened again.
-    final String signature = _fileSignature(path);
-    final ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})? cached = _closedCounts[path];
-    if (cached != null && cached.signature == signature) return cached.counts;
+    final String key = _closedCountsKey(path, group);
+    final String before = _fileSignature(path);
+    final ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})? cached = _closedCounts[key];
+    if (cached != null && cached.signature == before) return cached.counts;
     await FluentLifecycleHooks.refuseDamagedFile(path, dbName);
     Future<({int pending, List<Map<String, Object?>> outbox})> read(bool readOnly) async {
-      final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(readOnly: readOnly, singleInstance: false));
+      final Database db = await _openOwnConnection(path, readOnly: readOnly);
       try {
         final Set<Object?> tables = {for (final r in await db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'")) r['name']};
         int pending = 0;
@@ -136,29 +140,54 @@ extension _FluentDbAccountStatus on FluentDb {
       }
     }
 
+    ({int pending, List<Map<String, Object?>> outbox}) counts;
     try {
-      final counts = await read(true);
-      _closedCounts[path] = (signature: _fileSignature(path), counts: counts); // after the read: closing a WAL file may checkpoint it
-      return counts;
+      counts = await read(true);
     } on DatabaseException {
-      final counts = await read(false); // a WAL file without its -shm does not open read-only everywhere (iOS)
-      _closedCounts[path] = (signature: _fileSignature(path), counts: counts);
-      return counts;
+      counts = await read(false); // a WAL file without its -shm does not open read-only everywhere (iOS)
     }
+    // Kept only when nothing changed the file during the read. A writable connection that checkpointed the WAL on
+    // close changes it too: then the next count reads once more and keeps that (the file is stable by then).
+    if (_fileSignature(path) == before) {
+      _closedCounts[key] = (signature: before, counts: counts);
+    } else {
+      _closedCounts.remove(key);
+    }
+    return counts;
   }
 
-  /// Size and modification time of a database file and its `-wal`: they change with every write.
+  /// The key of [path]'s counts in [_closedCounts]: the path and the synced tables of [group] (another model set counts
+  /// other tables of the same file).
+  static String _closedCountsKey(String path, FluentAccountGroup group) =>
+      '$path|${[for (final FluentProvider p in group.providerList) if (p is FluentSyncable) p.tableName].join(',')}';
+
+  /// Size and modification time of a database file and its `-wal`: they change with every write. An empty `-wal`
+  /// counts as none: the read-only connection of the count creates one (it holds no data), and a checkpoint that
+  /// empties it changes the main file instead.
   static String _fileSignature(String path) {
     String of(String p) {
       final File f = File(p);
-      return f.existsSync() ? '${f.lengthSync()}@${f.lastModifiedSync().microsecondsSinceEpoch}' : '-';
+      if (!f.existsSync()) return '-';
+      final int length = f.lengthSync();
+      return length == 0 && p != path ? '-' : '$length@${f.lastModifiedSync().microsecondsSinceEpoch}';
     }
 
     return '${of(path)}|${of('$path-wal')}';
   }
 
-  /// Counts of closed account files by path, valid while [_fileSignature] is the same (forgotten on `close`).
+  /// Counts of closed account files by [_closedCountsKey], valid while [_fileSignature] is the same. Forgotten on
+  /// `close` / reset ([_forgetClosedCounts]) and for files that are deleted or renamed.
   static final Map<String, ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})> _closedCounts = {};
+
+  /// Forgets the kept counts of the files in [paths] (all when `null`).
+  static void _forgetClosedCounts([Iterable<String>? paths]) {
+    if (paths == null) {
+      _closedCounts.clear();
+      return;
+    }
+    final Set<String> gone = paths.toSet();
+    _closedCounts.removeWhere((key, _) => gone.contains(key.substring(0, key.lastIndexOf('|'))));
+  }
 
   /// [FluentDb.accountStatusChanges]: the last map first (counted for the first listener), then every change.
   Stream<Map<String, FluentAccountStatus>> _accountStatusStream() => Stream<Map<String, FluentAccountStatus>>.multi((m) {

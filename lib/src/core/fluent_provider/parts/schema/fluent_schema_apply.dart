@@ -186,7 +186,7 @@ extension _FluentSchemaApply<T extends FluentStorable> on FluentProvider<T> {
       if (c.effectiveNotNull && !c.effectiveDefault && !c.effectivePrimaryKey) {
         final bool missingValues = source == null ? await hasRows() : await _hasNulls(txn, source);
         if (missingValues && c.backfill != null && !c.hasExpressionDefault) {
-          fills[c.name] = fluentSqlLiteral(c.backfill);
+          fills[c.name] = fluentSqlLiteral(c.backfill, enumsAsNames: _tableConfig.storeEnumsAsNames);
         } else if (missingValues) {
           definition = _nullableDefinition(c);
           pending.add(c.name);

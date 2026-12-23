@@ -465,7 +465,8 @@ abstract final class FluentSecrets {
   }
 
   static Future<SecretStoreCore> _openCore(String path, FluentKeyProvider provider) async {
-    final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+    // The store is kept in WAL mode (SecretStoreCore): Android opens it as one (no switch to `truncate` and back).
+    final Database db = await FluentLifecycleHooks.openConnection(path, wal: true);
     try {
       return await SecretStoreCore.open(db, provider, app: !_background && _opened, keepLostFor: _config.keepLostFor, onState: _states.add);
     } catch (_) {

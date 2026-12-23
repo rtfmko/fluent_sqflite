@@ -180,7 +180,8 @@ class FluentHttpResponse {
   /// The headers (only `Retry-After` is read, case-insensitive).
   final Map<String, String> headers;
 
-  /// The wait the server asked for in `Retry-After` (seconds or an HTTP date), or `null`.
+  /// The wait the server asked for in `Retry-After` (seconds or an HTTP date), or `null`; within zero and
+  /// [fluentMaxRetryDelay] (a date in the past is no wait, a wait longer than any backoff is cut to it).
   Duration? get retryAfter {
     String? value;
     for (final MapEntry<String, String> h in headers.entries) {
@@ -188,10 +189,11 @@ class FluentHttpResponse {
     }
     if (value == null) return null;
     final int? seconds = int.tryParse(value);
-    if (seconds != null) return Duration(seconds: seconds < 0 ? 0 : seconds);
+    // Compared as seconds before a Duration is made: a huge number would overflow its microseconds.
+    if (seconds != null) return seconds <= 0 ? Duration.zero : (seconds >= fluentMaxRetryDelay.inSeconds ? fluentMaxRetryDelay : Duration(seconds: seconds));
     try {
       final Duration d = HttpDate.parse(value).difference(FluentClock.now());
-      return d.isNegative ? Duration.zero : d;
+      return d.isNegative ? Duration.zero : (d > fluentMaxRetryDelay ? fluentMaxRetryDelay : d);
     } catch (_) {
       return null;
     }

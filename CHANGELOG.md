@@ -1,5 +1,74 @@
+## 2.0.0-dev.8.1 (in work)
+
+* Changed: requires `sqflite ^2.4.8` (`sqflite_common` 2.5.19, `sqflite_android` 2.4.8) and `sqflite_common_ffi ^2.4.8`; `fluent_sqflite_background` no longer pins `sqflite` 2.4.6 exactly.
+* Fixed: `FluentDb.transaction`: when SQLite ends the transaction itself (`INSERT OR ROLLBACK`, `ON CONFLICT ROLLBACK`, trigger `RAISE(ROLLBACK)`) and the body catches the error, the call returned normally with the writes lost; it now throws `FluentQueryException(transactionRolledBack)`, and `whenCommitted` / change events do not run.
+* Changed: SQLite errors are mapped by the extended result code first (2067 / 1555 unique, 787 foreign key, 1299 not null, 275 check); an unknown constraint gives `FluentConstraintException(sqlError)`; a closed database gives `databaseNotOpen`; a closed transaction gives `transactionRolledBack`. New `FluentErrorCode.transactionRolledBack`.
+* Added: `FluentDb.checkpoint({dbKey})` merges the WAL into the database file (`wal_checkpoint(TRUNCATE)`, queued as a write) and returns whether it completed. `FluentDb.backup(to, {dbKey})` pauses, checkpoints, copies and resumes (keeps a pause the caller already holds). With WAL, `pauseQueue` plus a file copy gave an empty or stale copy.
+* Fixed: `execute` of a `PRAGMA` (and of `INSERT ... RETURNING`) failed on Android; both run as a query now (0 for a PRAGMA, the row count for `RETURNING`).
+* Fixed: account moves no longer leave a stale `-wal` / `-shm` next to a moved file; a failed rename puts the side files back.
+* Changed: `execute` refuses `BEGIN` / `COMMIT` / `END` / `ROLLBACK` / `SAVEPOINT` / `RELEASE` with `FluentArgumentException` (use `FluentDb.transaction`).
+* Fixed: a background worker (`FluentDb.runSync`) in another isolate of the app's process opens its own connection (`singleInstance: false`); before, the plugin handed it the app's native connection and the worker's close closed it, so the app's next save / transaction failed with `database_closed`.
+* Fixed: every library connection passes `rollbackActiveTransactionOnOpen: false` (debug builds rolled back another isolate's transaction on the shared connection when one more connection opened), except the app's main single-instance connection outside worker mode, which keeps sqflite's debug default (hot-restart recovery).
+* Fixed: Android: WAL databases open with `androidWalEnabled` (non-WAL ones with `false`; helper connections follow the file's mode); before, every plain open switched a WAL file to truncate before `onConfigure` and deleted `-wal`. `synchronous` / `busy_timeout` / `foreign_keys` still apply.
+* Fixed: `user_version` is stamped 1 only when it is 0.
+* Fixed (sync): `runSync`: `open_failed` (iOS before the first unlock) ends the run with `retryLater: true` and a hint, logged as info (was an error and `initFailed` on every run).
+* Changed: `FluentDbConfig.busyTimeout` defaults to `null` and is the total wait of one call for a file another connection holds. `null` waits as long as it takes, with a `databaseLocked` warning after 5 s and every 30 s; a duration fails with `databaseBusy`; zero fails at once. SQLite waits 100 ms at a time; the rest runs in Dart. `close` / `restart` / `deleteDatabases` / account sign-out cancel waiting calls with `FluentCancelledException`. The layered retries (4 x 5 s, 250 ms / 5 s open budget) are gone. A background worker never waits past its run budget, and at most 3 s when `busyTimeout` is `null`.
+* Fixed: Android / desktop: a write waiting for a lock held by a worker isolate of the same process always waited the full `busy_timeout` and failed (the holder's `COMMIT` was stuck behind the native wait). A native open that fails busy is retried. `planMigrations` waits for a file another connection writes to and reports a busy file as `databaseBusy`.
+* Added: `FluentIssueKind.databaseLocked`.
+
+* Fixed: opening a database that another connection holds busy (a worker or isolate switching a new file to WAL; seen on Android as `database is locked` at `PRAGMA synchronous`) is tried again within `busyTimeout`, for every pragma of the open, not only the journal mode. Other open errors are not retried; a lock that outlasts `busyTimeout` still ends the open (a worker maps it to `skipped: appActive`).
+* Tests: injected `SQLITE_BUSY` faults no longer wait the real `busy_timeout` between retries (`FaultyDatabaseFactory` swaps `fluentBusySleep`), which made `FLUENT_FUZZ=500` chaos seeds 80364 / 180054 / 180086 time out. No library change.
+* Fixed: macOS (sqflite plugin, FFI stays off): the NUL-cut `precisionLost` warning is reported there too.
+* Fixed: an enum backfill / `defaultValue` is written as the index when `storeEnumsAsNames: false` (it wrote the name text); `fluentSqlLiteral` and `FluentDbColumn.sqlDefinitionWith` take an optional `enumsAsNames`.
+* Fixed: `FluentStatementCounter`: uninstall, `txn.database`, `WHERE` null, `BEGIN` and `execute` are classified correctly.
+* Fixed (sync): an account whose `accountRoutes` failed to join (wrong `after`, a state route on a non-syncable provider, a failing preparation) or whose engine stopped made `FluentDb.moveAccount` drop all its unsent event entries. A database counts as routed only once its routes joined; `stop()` takes back every database it marked.
+* Fixed (sync): a worker meeting a locked database while opening it recognizes it by the SQLite result code (busy / locked), not by the error text.
+* Fixed (sync): `FluentReachability.stream` was no longer listened to after auto sync stopped or a worker run ended, and a single-subscription stream reused on restart gave a `configFallback` warning. Pass a broadcast stream.
+* Fixed (sync): `stableFor` waits in `FluentClock` time; `stop()` ends the wait at once.
+* Fixed (sync): `Retry-After` / `retryLater(after:)` stay within `[0, fluentMaxRetryDelay]` (no overflow).
+* Fixed (sync): the app removes from the deferred-deletion list only the keys it applied.
+* Changed: `FluentHttpResponse.retryAfter` is capped at `fluentMaxRetryDelay`.
+* Fixed: saves without relations, pulls (`applyPull`) and cache refreshes (`replaceLocally`) prepare their rows before the write transaction opens; pulls and refreshes prepare each row once instead of twice.
+* Fixed: long batches of row writes no longer send an empty last slice; the slice byte budget counts UTF-8 bytes.
+* Fixed: reads on the main connection no longer look up the sync bookkeeping tables on every call.
+* Fixed: the "any tombstone?" probe on every synced save is one `LIMIT 1` query instead of `COUNT(*)`.
+* Fixed (sync): a push answer only updates outbox records still in flight (`sending`).
+* Fixed: a graph save with an owner listed twice no longer reads the stored children once per owner.
+* Fixed: a many-to-many relation that became owned reports `relationChanged` when the old link columns do not match the keys (count or affinity) instead of skipping or moving silently.
+* Fixed: unclosed parenthesis in the `fromJson` failure hint.
+* Changed: the per-table mapping cost is no longer measured or written to `__fluent_stats` (`recordMapping` / `mappingMicros` are internal and gone); old `map` rows are dropped on load.
+* Fixed: `accountStatus` no longer reports a stale pending count for a closed account: a closed-file cache keyed by file and model set, verified around the read, forgotten on close / restart / removal.
+* Fixed: opening a busy database file waits at most `busyTimeout` in total (one deadline for all PRAGMAs, no hidden 60-try cap; `Duration.zero` still retries briefly, 250 ms). Read-only and read-pool connections, the file version stamp and the library's own connections to closed account files (deletion checks, fresh sign-in claim, status counts) wait for locks too.
+* Fixed: a background worker that finds the file held by the app skips without an `initFailed` warning.
+* Fixed: accounts whose id contains U+0001 (stored before it became the drain-key separator) can be signed out, removed and deleted by `deleteDatabases` again; new ids with U+0001 are refused.
+* Fixed: `purgeArchivedColumns` queued after a commit uses the connection that is open when it runs, and fails with `FluentCancelledException` if the database was closed.
+* Fixed: big-row fallback (`rowTooBig`): many medium text / blob values too big together, or a `bigValueBytes` above the window, no longer fail the by-key read again; the largest values are chunked until the rest of the row fits 2 × chunkBytes (1 MB).
+* Fixed: big-row fallback: a row that changed while its chunks were read is read again (up to 3 times, then the typed `rowTooBig`) instead of silently missing.
+* Fixed: big-row fallback: a commit on the same connection between two chunks (main connection, `readConnections: 0`) is noticed (`total_changes()` next to `PRAGMA data_version`), so a value is never assembled from two versions.
+* Fixed: relation reads (owned lists, limited lists, many-to-many) read a child too big for the Android `CursorWindow` by key in chunks, like `find`, instead of failing with `rowTooBig`.
+* Changed: the big-row fallback reads per chunk of up to 900 keys: one size probe, one query for rows without big values (one per set of big columns otherwise), chunks only for big values (was 4+ statements per row).
+* Changed: a new database file gets `user_version = 1` from `FluentDb`'s own open step instead of sqflite's version transaction (one transaction fewer).
+
+* **Breaking (pre-release): the background isolate for mapping rows is removed.** Gone: `FluentProvider.isolateFromJson` (and the old `isolateFactory`),
+  `FluentConfig.isolateMapping`, `FluentTableConfig.isolateMapping`, the enum `FluentIsolateMapping` (`never` / `smart` / `always`), the issue kinds
+  `FluentIssueKind.isolate` and `isolateFallback`, and the isolate path with its retry / back-off in the row mapping. Big lists are still turned into
+  models in slices across frames (`sliceAfterRows`, `frameBudget`). Why: in every measurement (Samsung SM-S908B, iOS simulator, Windows desktop,
+  Android emulator) the isolate never beat the slices, because rows and models are copied between isolates. The numbers stay in `doc/performance.md`,
+  `doc/device_performance_android.md` and `doc/device_performance_ios.md` as history. Not affected: the isolates of the sync worker and of the
+  background package. Migration rows in `doc/ai/migrations.md`. Tests of the removed feature are deleted (see the report of this change).
+
 ## 2.0.0-dev.8 (in work)
 
+* Fixed: `FluentDb.runSync` of a background worker reported an error (`invalidConfiguration`, "could not be opened ... database is locked", `retryLater`) when
+  the app held the database file and the lock already failed the worker's open (seen on Android: `PRAGMA journal_mode`); the desktop and iOS meet the lock
+  at the first write and returned `skipped: appActive`. A locked open now gives `skipped: appActive`, no error, on every platform; any other failure of
+  the open stays an error. Tests: `sync_engine_audit_test.dart` (an injected `SQLITE_BUSY` at the open: `appActive`, nothing lost, the next run sends;
+  `ioError` / `full` / `readOnly` at the open stay errors). Confirmed on the Samsung SM-S908B (the former device-only skip of the test is gone).
+* Fixed: `signIn(id, fresh: true)` of a retired account failed on iOS with `engineError` ("The account registry could not split: UNIQUE constraint
+  failed: __fluent_accounts.id"): the key of the copy set aside (`<id>\u0000drain<N>`) held a NUL, and sqflite on iOS cuts a text at the NUL, so the
+  key read as the plain id. The key now uses `\u0001` as the separator; keys with a NUL written by dev.7 / dev.8 on desktop or Android are still
+  recognised. A user id may not hold NUL or SOH (`\u0001`) (`invalidArgument`). Tests: `test/accounts/account_ids_test.dart`. The NUL tests of
+  `provider/mapping` follow the platform (iOS reports the NUL and stores the cut text).
 * Tests: more merged files, no test changed (`fluent_identifier` into `sql_building`, `row_flags_other_connection` into `row_flags`, `page_seek` into
   `pagination`, `errors_logging` into `diagnostics`; `schema_round3` is `schema_rebuild_checks`, `mapping_round3` is `mapping_policy_precision`). Not merged:
   `auto_relations` into `relations_test` (both define models of the same names; the expected texts follow the type names). Two test seams

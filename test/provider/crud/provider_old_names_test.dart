@@ -1,5 +1,5 @@
-// The deprecated provider names fromCacheJson / isolateFactory still work as overrides; a provider with neither
-// name fails with a typed error.
+// The deprecated provider names fromCacheJson still works as an override; a provider without it and
+// without fromJson fails with a typed error.
 // ignore_for_file: deprecated_member_use
 @Timeout(Duration(seconds: 20))
 library;
@@ -29,9 +29,6 @@ class OldNamesProvider extends FluentProvider<Item> {
 
   @override
   Item fromCacheJson(Map<String, dynamic> json) => Item.fromJson(json);
-
-  @override
-  Item Function(Map<String, dynamic> json)? get isolateFactory => Item.fromJson;
 }
 
 class NoNamesProvider extends FluentProvider<Item> {
@@ -45,7 +42,7 @@ class NoNamesProvider extends FluentProvider<Item> {
 void main() {
   setUpFluentTests();
 
-  test('overrides of the old names build the models', () async {
+  test('an override of the old name builds the models', () async {
     final OldNamesProvider items = OldNamesProvider();
     final FluentTestDb db = FluentTestDb();
     await db.open([items]);
@@ -53,7 +50,6 @@ void main() {
     await items.save(Item(name: 'a'));
 
     expect((await items.find()).single.name, 'a');
-    expect(items.isolateFromJson, same(Item.fromJson));
   });
 
   test('a provider with neither name fails with a typed error', () async {

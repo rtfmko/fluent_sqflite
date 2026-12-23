@@ -347,8 +347,9 @@ class FluentDbColumn {
   static final RegExp _expressionDefaultRule = RegExp(r'\bDEFAULT\s*(\(|CURRENT_)', caseSensitive: false);
 
   /// Builds the column definition. With [inlinePrimaryKey] set to `false` the `PRIMARY KEY`
-  /// clause is left out — used for composite keys, which are declared at table level.
-  String sqlDefinitionWith({bool inlinePrimaryKey = true}) {
+  /// clause is left out — used for composite keys, which are declared at table level. An [Enum] default is written by
+  /// name, or by index with [enumsAsNames] `false` (the table's `FluentTableConfig.storeEnumsAsNames`), like the rows.
+  String sqlDefinitionWith({bool inlinePrimaryKey = true, bool enumsAsNames = true}) {
     final List<String> parts = [name.quotedIdentifier];
     final String? trimmedCustom = customSql?.trim();
     final String upperCustom = trimmedCustom?.toUpperCase() ?? '';
@@ -399,7 +400,7 @@ class FluentDbColumn {
       );
     }
     if (defaultValue != null && !hasCustomDefault) {
-      parts.add('DEFAULT ${fluentSqlLiteral(defaultValue)}');
+      parts.add('DEFAULT ${fluentSqlLiteral(defaultValue, enumsAsNames: enumsAsNames)}');
     }
 
     if (checkConstraint != null && !hasCustomCheck) {

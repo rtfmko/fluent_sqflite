@@ -4,11 +4,11 @@
 
 part of '../fluent_provider.dart';
 
-/// A warning found while building a model (logged on the UI isolate, also when the work ran in a background one).
+/// A warning found while building a model (logged when the mapping of a list ends).
 typedef _MappingWarning = ({String message, String hint});
 
-/// Everything needed to turn stored rows of one table into models — without the provider, so it can be sent to a
-/// background isolate. The UI isolate uses the same plan, so both paths behave exactly alike.
+/// Everything needed to turn stored rows of one table into models — without the provider (a plain value that holds
+/// no database handle).
 class _FluentRowPlan<T extends FluentStorable> {
   _FluentRowPlan({
     required this.table,
@@ -38,18 +38,6 @@ class _FluentRowPlan<T extends FluentStorable> {
   /// Column → the tag the last intact `_fs_metadata` gave it (that is where a `DateTime`'s UTC flag lives): a row
   /// whose metadata is damaged takes the tags of its columns from here before falling back to the column kinds.
   final Map<String, String> _seenTags;
-
-  _FluentRowPlan<T> withFactory(T Function(Map<String, dynamic> json) other) => _FluentRowPlan<T>(
-    table: table,
-    modelName: modelName,
-    kinds: kinds,
-    converters: converters,
-    enumValues: enumValues,
-    linkNames: linkNames,
-    factory: other,
-    hidden: hidden,
-    seenTags: _seenTags,
-  );
 
   /// Columns already reported for short ISO text (once per plan).
   final Set<String> _shortIsoReported = {};
@@ -92,7 +80,7 @@ class _FluentRowPlan<T extends FluentStorable> {
         hint: e is TypeError
             ? 'Read values with the types listed above. JSON lists/maps arrive as List<dynamic> / Map<String, dynamic>: use '
                   '(json["tags"] as List?)?.cast<String>(). Enums without enumValues arrive as their stored value (String, or int with storeEnumsAsNames: false). Nullable columns need `as T?`.'
-            : 'fromJson of the provider (or its isolateFromJson) threw for this row; the values it received are listed above.',
+            : 'Check fromJson of the provider (it threw for this row; the values it received are listed above).',
         cause: e,
         stackTrace: st,
       );
@@ -287,8 +275,8 @@ class _FluentRowPlan<T extends FluentStorable> {
   }
 }
 
-/// Turning query results into models without blocking the UI: big lists are sliced across frames on the UI isolate,
-/// or mapped in a background isolate (see `FluentConfig.isolateMapping` and [FluentProvider.isolateFromJson]).
+/// Turning query results into models without blocking the UI: big lists are sliced across frames (see
+/// `FluentConfig.sliceAfterRows`).
 extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
   /// Pads ISO-8601 text written by earlier versions (three-digit fraction, `...:00.123Z`) to the six digits the library
   /// writes now, in every column that holds library ISO text (columns of a `FluentIsoDateTimeConverter`; date columns
@@ -324,12 +312,6 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
     );
   }
 
-  /// Batches mapped on the UI isolate after the first failure of the isolate (doubled by every further failure).
-  static const int _isolateRetryFirst = 2;
-
-  /// The longest pause in batches.
-  static const int _isolateRetryMax = 64;
-
   /// The key of a stored [row] as Dart values (its columns decoded like the mapping does: converter, codec): the plain
   /// value, or a [FluentKey] for a composite key. `null` when a key column is `null` or missing. Keys of rows that go
   /// back into a filter stay as they are ([idFromRow]); this one is for comparing with keys of models.
@@ -351,134 +333,23 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
     }
   }
 
-  /// Builds models from loaded [rows] (relations already loaded), choosing where the work runs.
+  /// Builds models from loaded [rows] (relations already loaded), in slices across frames for big lists (the same
+  /// [_FluentSlicer] as the preparation of a save: one frame budget of work, then a pause for the event loop).
   Future<List<T>> _mapRows(List<Map<String, dynamic>> rows) async {
     if (rows.isEmpty) return <T>[];
-    final FluentConfig config = FluentEngine().config;
-    if (_useIsolate(rows.length, config)) {
-      if (_isolateSkipBatches > 0) {
-        _isolateSkipBatches--; // paused after a failure of the isolate: this batch is mapped here, a later one tries again
-      } else {
-        final List<T>? done = await _mapInIsolate(rows);
-        if (done != null) return done;
-      }
-    }
-    return _mapOnUiIsolate(rows, config);
-  }
-
-  /// Where big lists of this table are mapped: table → global setting.
-  FluentIsolateMapping _isolateMapping(FluentConfig config) => _tableConfig.isolateMapping ?? config.isolateMapping;
-
-  bool _useIsolate(int rows, FluentConfig config) {
-    final FluentIsolateMapping mode = _isolateMapping(config);
-    if (mode == FluentIsolateMapping.never) return false;
-    final T Function(Map<String, dynamic> json)? factory = isolateFromJson;
-    if (mode == FluentIsolateMapping.always) {
-      if (factory == null) _suggestIsolateFactory(null, rows);
-      return factory != null;
-    }
-    return false; // smart: measured on a phone, the isolate never beat the sliced UI isolate, so it is not chosen
-  }
-
-  Future<List<T>> _mapOnUiIsolate(List<Map<String, dynamic>> rows, FluentConfig config) async {
-    final bool slice = config.sliceAfterRows > 0 && rows.length >= config.sliceAfterRows;
-    final int budget = FluentTuner().frameBudget(config).inMicroseconds;
+    final _FluentSlicer slicer = _FluentSlicer(rows.length);
     final List<FluentStorable> models = [];
     final List<_MappingWarning> warnings = [];
-    final Stopwatch work = Stopwatch()..start();
-    int sliceStart = 0;
     try {
       for (final Map<String, dynamic> row in rows) {
         models.add(_plan.build(_castReadyRelations(row), warnings));
-        if (slice && work.elapsedMicroseconds - sliceStart >= budget) {
-          work.stop();
-          await Future<void>.delayed(Duration.zero); // let the UI render a frame
-          work.start();
-          sliceStart = work.elapsedMicroseconds;
-        }
+        await slicer.tick();
       }
     } on FluentException catch (e) {
       throw FluentLog.raise(e, tag: '$tableName:hydration');
     } finally {
       _logWarnings(warnings);
     }
-    if (rows.length >= 50) {
-      FluentTableStatsTracker().recordMapping(dbName, tableName, work.elapsedMicroseconds / rows.length);
-    }
     return _createTypedList(models);
-  }
-
-  /// Maps [rows] in a background isolate; `null` when that is not possible (the caller maps on the UI isolate).
-  Future<List<T>?> _mapInIsolate(List<Map<String, dynamic>> rows) async {
-    final _FluentRowPlan<FluentStorable> plan = _isolatePlan;
-    final List<Map<String, dynamic>> input = [for (final Map<String, dynamic> row in rows) _castReadyRelations(row)];
-    try {
-      // A row the factory cannot build comes back as text (always sendable): only failures of the isolate itself
-      // (a closure or a value that cannot be sent) switch background mapping off.
-      final ({List<FluentStorable> models, List<_MappingWarning> warnings, String? failure, String? hint, String? column}) result = await Isolate.run(() {
-        final List<_MappingWarning> warnings = [];
-        try {
-          return (models: [for (final Map<String, dynamic> row in input) plan.build(row, warnings)], warnings: warnings, failure: null, hint: null, column: null);
-        } on FluentException catch (e) {
-          return (models: const <FluentStorable>[], warnings: warnings, failure: e.message, hint: e.hint, column: e is FluentSchemaException ? e.columnName : null);
-        }
-      }, debugName: 'fluent_sqflite:$tableName');
-      _logWarnings(result.warnings);
-      if (result.failure != null) {
-        throw FluentLog.raise(FluentSchemaException(result.failure!, modelName: '$modelType', columnName: result.column, hint: result.hint), tag: '$tableName:hydration');
-      }
-      if (_isolateBackoff > 0) {
-        _isolateBackoff = 0;
-        FluentLog.issue(
-          FluentIssueKind.isolateFallback,
-          'Rows of "$tableName" are mapped in a background isolate again.',
-          table: tableName,
-          tag: '$tableName:isolate',
-          hint: 'A background isolate failed earlier; the retry worked, so mapping is back off the UI isolate.',
-        );
-      }
-      return _createTypedList(result.models);
-    } on FluentException catch (e) {
-      throw FluentLog.raise(e, tag: '$tableName:hydration');
-    } catch (e, s) {
-      // Not for good: a failure can be temporary (low memory, a closed isolate), so mapping goes back to the UI isolate
-      // for a growing number of batches and then tries again.
-      _isolateBackoff = _isolateBackoff == 0 ? _isolateRetryFirst : math.min(_isolateBackoff * 2, _isolateRetryMax);
-      _isolateSkipBatches = _isolateBackoff;
-      FluentLog.issue(
-        FluentIssueKind.isolateFallback,
-        'Rows of "$tableName" cannot be mapped in a background isolate; the next $_isolateBackoff batch(es) are mapped on the UI isolate, then it is tried again.',
-        table: tableName,
-        tag: '$tableName:isolate',
-        hint: 'isolateFromJson must be a static or top-level function (e.g. $modelType.fromJson), not a closure over the provider, and '
-            'converters must not hold non-sendable objects (database handles, streams, ports).',
-        error: e,
-        stackTrace: s,
-      );
-      return null;
-    }
-  }
-
-  void _suggestIsolateFactory(double? millis, int rows) {
-    final String model = modelType.toString();
-    FluentLog.publish(
-      FluentIssue(
-        kind: FluentIssueKind.isolate,
-        database: dbName,
-        table: tableName,
-        title: 'Map big lists of "$tableName" in the background',
-        details: millis == null
-            ? 'isolateMapping is "always", but $runtimeType has no isolateFromJson, so its lists are mapped on the UI isolate.'
-            : 'Turning $rows rows into $model takes ~${millis.round()} ms on the UI isolate (sliced across frames). '
-                'With an isolateFromJson the library maps such lists in a background isolate.',
-        fix: 'Give $runtimeType an isolateFromJson (a static function of $model, no access to the provider).',
-        code: 'class $runtimeType extends FluentProvider<$model> {\n'
-            '  @override\n'
-            '  $model Function(Map<String, dynamic> json)? get isolateFromJson => $model.fromJson;\n'
-            '}\n'
-            '// In $model: a static factory with the body of fromJson (no access to the provider):\n'
-            '// static $model fromJson(Map<String, dynamic> json) => $model(...);',
-      ),
-    );
   }
 }

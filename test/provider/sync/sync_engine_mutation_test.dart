@@ -267,6 +267,10 @@ void main() {
       probes.clear();
       script.addAll([true, false]); // the first probe says online, the second (after stableFor) offline again
       await sync!.handleLifecycle(AppLifecycleState.resumed);
+      await eventually(() => probes.isNotEmpty, 'probed once');
+      await quiet();
+      expect(probes, hasLength(1), reason: 'stableFor is library time: the second probe waits for the clock');
+      db.clock.advance(const Duration(milliseconds: 30));
       await eventually(() => probes.length >= 2, 'probed twice');
       await quiet();
       expect((await sync!.entries()).single.status, FluentOutboxStatus.pending);
@@ -276,6 +280,8 @@ void main() {
       script.addAll([true, true]);
       await sync!.handleLifecycle(AppLifecycleState.paused);
       await sync!.handleLifecycle(AppLifecycleState.resumed);
+      await eventually(() => probes.isNotEmpty, 'probed once again');
+      db.clock.advance(const Duration(milliseconds: 30));
       await eventually(() => sync!.current.online == true, 'online again');
       await eventually(() => probes.length >= 2, 'probed twice again');
     });

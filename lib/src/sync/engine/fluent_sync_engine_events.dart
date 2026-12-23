@@ -329,7 +329,8 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
         );
         failed++;
       } else {
-        final Duration wait = res?.after ?? fluentRetryDelay(const Duration(seconds: 5), attempts - 1);
+        final Duration? asked = res?.after;
+        final Duration wait = asked != null ? _serverWait(asked) : fluentRetryDelay(const Duration(seconds: 5), attempts - 1);
         b.rawUpdate(
           "UPDATE $_outbox SET status = 'failed', last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?",
           [text ?? 'the server asked to try later', at + wait.inMilliseconds, id],

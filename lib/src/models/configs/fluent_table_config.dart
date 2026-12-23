@@ -11,7 +11,7 @@ import '../../utils/fluent_enum.dart';
 ///
 /// ```dart
 /// @override
-/// FluentTableConfig get tableConfig => const FluentTableConfig(trashRetention: Duration(days: 90), isolateMapping: FluentIsolateMapping.always);
+/// FluentTableConfig get tableConfig => const FluentTableConfig(trashRetention: Duration(days: 90));
 /// ```
 class FluentTableConfig {
   /// How `DateTime` values are stored (default [FluentDateTimeFormat.timestamp]: milliseconds since epoch, fast to
@@ -35,9 +35,6 @@ class FluentTableConfig {
   /// How this table's full-text index is kept; `null` follows the database / global setting.
   final FluentFullText? fullText;
 
-  /// Whether big lists of this table are mapped in a background isolate; `null` follows `FluentConfig.isolateMapping`.
-  final FluentIsolateMapping? isolateMapping;
-
   /// Columns that identify a row on the server, when they are not the local primary key (e.g. `['server_id']` next to
   /// a local auto-increment `id`). Sync and `watchRemote` match server rows and deletions by them; they should be
   /// unique (`isUnique: true`). `null`: the primary key.
@@ -59,7 +56,6 @@ class FluentTableConfig {
     this.indexReferences,
     this.autoRelations,
     this.fullText,
-    this.isolateMapping,
     this.serverKey,
     this.batchKeys,
     this.bigValueBytes,

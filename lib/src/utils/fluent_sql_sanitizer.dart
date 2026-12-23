@@ -156,18 +156,19 @@ mixin FluentSqlSanitizer {
     return false;
   }
 
-  /// Whether the platform's sqflite cuts a text at an embedded NUL when it is written (iOS: `'a\u0000b'` is stored as
-  /// `'a'`); `null` (default): true on iOS only. Tests set it.
+  /// Whether the platform's sqflite cuts a text at an embedded NUL when it is written (iOS and macOS, which share
+  /// `sqflite_darwin`: `'a\u0000b'` is stored as `'a'`); `null` (default): true on iOS / macOS while the sqflite plugin
+  /// is the database factory (`sqflite_common_ffi`, used by desktop tests, keeps the NUL). Tests set it.
   static bool? nulCuts;
 
-  /// [nulCuts] resolved: the checked default is the platform.
-  static bool get nulCutsText => nulCuts ?? Platform.isIOS;
+  /// [nulCuts] resolved: the checked default is the platform and the factory in use.
+  static bool get nulCutsText => nulCuts ?? ((Platform.isIOS || Platform.isMacOS) && (databaseFactoryOrNull == null || identical(databaseFactoryOrNull, databaseFactorySqflitePlugin)));
 
   /// Reports once per column that a saved text holds a NUL, which this platform cuts off (the rest of the text is lost).
   static void _reportNul(String? tableName, String key) {
     FluentLog.issue(
       FluentIssueKind.precisionLost,
-      'A text of "$key"${tableName == null ? '' : ' in "$tableName"'} holds a NUL character (\\u0000): sqflite on iOS stores the text only up to it, the rest is lost.',
+      'A text of "$key"${tableName == null ? '' : ' in "$tableName"'} holds a NUL character (\\u0000): sqflite on iOS / macOS stores the text only up to it, the rest is lost.',
       table: tableName,
       subject: '$key:nul',
       tag: 'FluentSqlSanitizer',

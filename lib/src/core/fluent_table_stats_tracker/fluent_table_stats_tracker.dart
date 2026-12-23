@@ -4,11 +4,13 @@
 
 part of '../fluent_sqflite_internal.dart';
 
-/// The stats table of every writable database file: one row per measured query shape (and per mapped table).
+/// The stats table of every writable database file: one row per measured query shape.
 const String _statsTable = '__fluent_stats';
 
-/// The `action` of the rows holding the cost of turning one row into a model (`avg_ms` = microseconds per row).
-const String _mappingAction = 'map';
+/// The `action` of the rows earlier dev versions wrote for the cost of turning one row into a model (it fed the
+/// background-isolate mapping, removed in dev.8.1). Such rows are no longer written; [FluentTableStatsTracker.load]
+/// drops them and deletes them on the next write.
+const String _legacyMappingAction = 'map';
 
 /// One measured query shape.
 class _QueryCost {
@@ -31,8 +33,6 @@ class _QueryCost {
   /// The key inside the database's own stats table.
   String get rowKey => '$table|$action|$shape';
 
-  bool get isMapping => action == _mappingAction;
-
   FluentQueryCost get public => FluentQueryCost(database: db, table: table, action: action, shape: shape, averageMs: averageMs, averageRows: averageRows, samples: samples, failures: failures);
 
   Map<String, Object?> get row => {'key': rowKey, 'tbl': table, 'action': action, 'shape': shape, 'avg_ms': averageMs, 'avg_rows': averageRows, 'samples': samples, 'failures': failures, 'last_used': lastUsed};
@@ -42,9 +42,8 @@ class _QueryCost {
 ///
 /// * A shape is table + operation + condition without values (+ order, limit, relation depth), so measurements of
 ///   the same query with different values add up, and different queries of one table do not mix.
-/// * Also kept: the rows a read returned (moving average) and, per table, the cost of turning one row into a model
-///   (`isolateMapping: smart` decides with it right after a restart).
-/// * Forgetting: a moving average (a new run weighs 20 %, 30 % for mapping costs) follows changes of the data; shapes unused for [retention]
+/// * Also kept: the rows a read returned (moving average).
+/// * Forgetting: a moving average (a new run weighs 20 %) follows changes of the data; shapes unused for [retention]
 ///   are dropped; at most [capacity] shapes are kept (least recently used go).
 /// * Persisted in each database's own `__fluent_stats` table: only changed shapes, when that database is idle, at
 ///   most every few minutes, and on close. So weights are accurate right after a restart, and the numbers go away
@@ -156,19 +155,6 @@ class FluentTableStatsTracker {
     _changed.add(cost.key);
   }
 
-  /// Records that turning one row of [table] into a model took [microsPerRow] on the UI isolate (moving average).
-  void recordMapping(String db, String table, double microsPerRow) {
-    if (!_measures(db)) return;
-    final _QueryCost cost = _costs['$db|$table|$_mappingAction|'] ??= _QueryCost(db, table, _mappingAction, '');
-    cost.averageMs = cost.samples == 0 ? microsPerRow : cost.averageMs * 0.7 + microsPerRow * 0.3;
-    cost.samples++;
-    cost.lastUsed = FluentClock.millis;
-    _changed.add(cost.key);
-  }
-
-  /// The measured cost (microseconds) of turning one row of [table] into a model, `null` before it was measured.
-  double? mappingMicros(String db, String table) => _costs['$db|$table|$_mappingAction|']?.averageMs;
-
   /// The trusted average duration (ms) of [task]'s shape, or `null` before [minSamples] runs.
   double? averageMs(FluentTask task) {
     final _QueryCost? cost = _costs[task.costKey];
@@ -181,8 +167,8 @@ class FluentTableStatsTracker {
     byAge.take(_costs.length - capacity).forEach(_remove);
   }
 
-  /// Loads the persisted shapes of [db] (rows of its stats table); those unused for longer than [retention] are
-  /// dropped (and deleted on the next write).
+  /// Loads the persisted shapes of [db] (rows of its stats table); those unused for longer than [retention] and the
+  /// mapping-cost rows of earlier dev versions ([_legacyMappingAction]) are dropped (and deleted on the next write).
   void load(String db, List<Map<String, Object?>> rows) {
     final int cutoff = FluentClock.now().subtract(retention).millisecondsSinceEpoch;
     for (final Map<String, Object?> r in rows) {
@@ -197,7 +183,7 @@ class FluentTableStatsTracker {
         failures: (r['failures'] as int?) ?? 0,
         lastUsed: (r['last_used'] as int?) ?? 0,
       );
-      if (cost.lastUsed < cutoff) {
+      if (cost.lastUsed < cutoff || cost.action == _legacyMappingAction) {
         (_removed[db] ??= {}).add(cost.rowKey);
       } else {
         _costs[cost.key] = cost;
@@ -234,14 +220,14 @@ class FluentTableStatsTracker {
 
   /// The measured query shapes of [db] and / or [table] (all when `null`), slowest first.
   List<FluentQueryCost> costs({String? db, String? table}) {
-    final List<_QueryCost> picked = _costs.values.where((c) => !c.isMapping && (db == null || c.db == db) && (table == null || c.table == table)).toList()
+    final List<_QueryCost> picked = _costs.values.where((c) => (db == null || c.db == db) && (table == null || c.table == table)).toList()
       ..sort((a, b) => b.averageMs.compareTo(a.averageMs));
     return [for (final _QueryCost c in picked) c.public];
   }
 
   /// The [count] slowest read shapes (trusted averages only).
   List<FluentQueryCost> slowest([int count = 5]) {
-    final List<_QueryCost> reads = _costs.values.where((c) => c.samples >= minSamples && !c.isMapping && !_isWrite(c.action)).toList()
+    final List<_QueryCost> reads = _costs.values.where((c) => c.samples >= minSamples && !_isWrite(c.action)).toList()
       ..sort((a, b) => b.averageMs.compareTo(a.averageMs));
     return [for (final _QueryCost c in reads.take(count)) c.public];
   }
@@ -284,7 +270,7 @@ class FluentTableStatsTracker {
     final List<FluentIssue> hints = [];
     final List<_QueryCost> measured = _costs.values.where((c) => c.samples >= minSamples).toList()..sort((a, b) => (b.averageMs * b.samples).compareTo(a.averageMs * a.samples));
     for (final _QueryCost c in measured) {
-      if (c.isMapping || _isWrite(c.action) || c.averageMs < FluentAnalyzer.slowReadMs) continue;
+      if (_isWrite(c.action) || c.averageMs < FluentAnalyzer.slowReadMs) continue;
       final String model = _providerOf(c)?.modelType.toString() ?? c.table;
       final List<String> columns = _unindexedColumns(c);
       if (columns.isNotEmpty) {

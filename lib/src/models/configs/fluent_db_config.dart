@@ -34,9 +34,14 @@ class FluentDbConfig {
   /// Keeps temporary tables and indexes of sorting / grouping in memory (`PRAGMA temp_store = MEMORY`, default `true`).
   final bool tempStoreInMemory;
 
-  /// How long SQLite waits for a lock held by another connection before failing with `database is locked`
-  /// (`PRAGMA busy_timeout`, default 5 s). `null` keeps the SQLite default (fail at once). On a SQLite build whose
-  /// busy handler does not sleep (some Linux builds) a write waits the rest of this time itself before it tries again.
+  /// The longest time one call waits for the database file while another connection (a background worker, another
+  /// isolate or process) holds it: the open of the database, a transaction (the wait is before it starts, never in
+  /// the middle), a statement outside a transaction. `null` (the default) waits as long as it takes, with a
+  /// `databaseLocked` warning after 5 s and every 30 s after; a duration is the total wait of one call, after which it
+  /// fails with `databaseBusy` (nothing written, try again); `Duration.zero` fails at once. `FluentDb.close`,
+  /// `restart`, `deleteDatabases` and closing an account's database stop every waiting call with a
+  /// `FluentCancelledException`. A background worker never waits past its run budget (and 3 s when this is `null`):
+  /// it gives way to the app.
   final Duration? busyTimeout;
 
   /// Extra read-only connections of this database (0–4); `null` follows `FluentConfig.readConnections`. Only used
@@ -73,7 +78,7 @@ class FluentDbConfig {
     this.synchronous = FluentSynchronous.normal,
     this.cacheSize = FluentCacheSize.defaultSize,
     this.tempStoreInMemory = true,
-    this.busyTimeout = const Duration(seconds: 5),
+    this.busyTimeout,
     this.readConnections,
     this.trashRetention,
     this.indexReferences,

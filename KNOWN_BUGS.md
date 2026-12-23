@@ -6,18 +6,7 @@ When a bug here is fixed, add a regression test and move the item to
 
 ## Open
 
-- Device suite on Android (Samsung SM-S908B), tests left out of the device suite or skipped ON THE DEVICE ONLY (they run on the desktop), found in dev.8:
-  - `sync_isolates_fuzz_test.dart` (seeds 710001..710004; left out of the device suite by `tool/device_suite.py`, runs on the desktop): the test's worker isolates and the app share one process, and the platform sqflite hands
-    them the same native connection, so a worker's close closes the app's (`database_closed`); with sqflite FFI in the worker, two SQLite builds
-    work on one file and the worker's open fails with `database is locked`. Same on dev.7. A real background worker is another process.
-  - `sync_engine_audit_test.dart` "a worker that cannot get the write lock gives way (skipped: appActive)": on Android a file locked by another
-    connection fails the worker's OPEN (`database is locked`, `PRAGMA journal_mode`), which `runSync` reports as an error (`invalidConfiguration`),
-    not as `skipped: appActive` (the desktop skips at the first write). Open question: should `runSync` map a locked open to `appActive`? It is a
-    behaviour change, not made; check on the Mac / a real worker first.
-  - `sync_worker_test.dart` "two isolates starting at once on a new schema migrate it once": the same two-SQLite-builds mix (`database is locked` at the
-    worker's open, one run in a full device run, green alone); skipped on devices only.
-  Fixed in dev.8 (no longer red): `sync_crash_test` (the 30 s default timeout of the device wrapper; `tool/device_suite.py` now sets 5 minutes),
-  `sync_worker_test`, the `account_pool` flake (it waited a fixed time).
+None.
 
 ## Known limits (decided, not bugs)
 
@@ -33,12 +22,12 @@ When a bug here is fixed, add a regression test and move the item to
   next run on the iOS simulator.
 
 - iOS (sqflite_darwin): a string with an embedded NUL is cut at the NUL when it is written (`'a\u0000b'` is stored
-  as `'a'`); FFI and Android keep it. `input_guarantees_test.dart` G22 fails on iOS for this. Since dev.8 the save reports it
+  as `'a'`); FFI and Android keep it. Since dev.8 the save reports it
   (`precisionLost`, subject `<column>:nul`, `nul_warning_test.dart`), so the loss is no longer silent.
 - Android: a row over ~2 MB can fail with `rowTooBig` on a platform that has the `CursorWindow` limit. Whole-row reads
   (`find*`, `findById`, `findMaps` without `columns`) re-read such a row in chunks; a raw query, search, aggregate or
-  projection that returns the big column cannot, and keeps the typed error. Not seen on a Samsung S22 Ultra (Android
-  16) or the Android 17 emulator, which read 10–12 MB rows at once; the chunk path is tested with a simulated window.
+  projection that returns the big column cannot, and keeps the typed error. Measured: the window is 2 MB on the Android 16 / 17
+  emulators and 3–4 MB on a Samsung S22 Ultra (Android 16); the chunk path is also tested with a simulated window.
   The save reports `largeValue` from 1 MB (a value, or a row of several values).
 - Only triggers recreated by a rebuild are checked (`brokenTrigger`); a SQLite build that compiles triggers only when
   they fire reports nothing.

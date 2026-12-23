@@ -165,7 +165,15 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
 
   Future<int> _executeSql(FluentTask task) async {
     final String sql = task.helper!.sql!;
-    final int result = await executor.rawUpdate(sql, task.helper?.whereArgs);
+    // A statement that returns rows fails through rawUpdate on Android ("Queries can be performed using ... rawQuery");
+    // it runs as a query there: 0 for a PRAGMA, the number of returned rows for RETURNING (= the changed rows).
+    final int result;
+    if (_FluentReadOnlySql.returnsRows(sql)) {
+      final List<Map<String, Object?>> rows = await executor.rawQuery(sql, task.helper?.whereArgs);
+      result = _FluentReadOnlySql._tokens(sql).first == 'PRAGMA' ? 0 : rows.length;
+    } else {
+      result = await executor.rawUpdate(sql, task.helper?.whereArgs);
+    }
     if (_vacuum.hasMatch(sql)) await _rebuildFullTextAfterVacuum();
     return result;
   }
@@ -191,11 +199,16 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
 
   /// `save` / `update`: writes the models (with their relations when the table has any and the call asks for them)
   /// and returns one outcome per model.
-  Future<List<FluentRowOutcome>> _executeSave(FluentTask task) {
+  ///
+  /// Without relations the rows are prepared (`buildJson`, codecs, checks; sliced across frames for a long list)
+  /// before the transaction opens, so the write lock is held only while the statements run. A graph save prepares
+  /// each level inside it: a child's reference columns come from the keys its owners get there.
+  Future<List<FluentRowOutcome>> _executeSave(FluentTask task) async {
     final List<T> items = _createTypedList(task.data! as List);
     final FluentSaveStrategy strategy = task.helper?.saveStrategy ?? FluentSaveStrategy.upsert;
     final List<String>? conflictOn = task.helper?.conflictOn;
     final bool withRelations = _links.isNotEmpty && (task.action == FluentDbAction.save || task.helper?.syncMode != null);
+    final List<Map<String, dynamic>>? rows = withRelations ? null : await _prepareSqlJsons(items);
 
     return _write(task.action == FluentDbAction.save ? 'Save' : 'Update', (txn) async {
       final List<FluentRowOutcome> outcomes;
@@ -206,7 +219,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
       } else {
         final List<_WrittenRow> written = await _writeRows(
           txn,
-          await _prepareSqlJsons(items),
+          rows!,
           strategy,
           conflictOn: conflictOn,
           synced: task.helper?.syncWrite ?? false,

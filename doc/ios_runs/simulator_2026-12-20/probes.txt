@@ -1,0 +1,189 @@
+fluent_ser: filled shape S with 100000 rows in 2219 ms
+fluent_ser: read S n=1 | reps 100 | per call 0.34 ms | wall 33 ms | worst gap 4 ms (ended at 4 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.1 ms >16 7 >33 0
+fluent_ser: read S n=10 | reps 60 | per call 0.29 ms | wall 17 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: read S n=100 | reps 20 | per call 0.36 ms | wall 7 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: read S n=1000 | reps 5 | per call 1.67 ms | wall 8 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.3 ms >16 7 >33 0
+fluent_ser: read S n=10000 | reps 2 | per call 31.11 ms | wall 62 ms | worst gap 5 ms (ended at 33 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.2 ms >16 7 >33 0
+fluent_ser: read S n=100000 | reps 1 | per call 327 ms | wall 327 ms | worst gap 6 ms (ended at 48 ms) | p95 4 ms | gaps>16 0 | gaps>50 0 | frames 19 worst 21.0 ms >16 19 >33 0
+fluent_ser: filled shape M with 100000 rows in 2611 ms
+fluent_ser: read M n=1 | reps 100 | per call 0.31 ms | wall 31 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.2 ms >16 7 >33 0
+fluent_ser: read M n=10 | reps 60 | per call 0.42 ms | wall 24 ms | worst gap 4 ms (ended at 4 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: read M n=100 | reps 20 | per call 1.36 ms | wall 27 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 19.2 ms >16 6 >33 0
+fluent_ser: read M n=1000 | reps 5 | per call 8.69 ms | wall 43 ms | worst gap 6 ms (ended at 13 ms) | p95 4 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_ser: read M n=10000 | reps 2 | per call 80.35 ms | wall 160 ms | worst gap 8 ms (ended at 70 ms) | p95 5 ms | gaps>16 0 | gaps>50 0 | frames 13 worst 24.0 ms >16 13 >33 0
+fluent_ser: read M n=100000 | reps 1 | per call 712 ms | wall 711 ms | worst gap 6 ms (ended at 10 ms) | p95 4 ms | gaps>16 0 | gaps>50 0 | frames 46 worst 23.0 ms >16 44 >33 0
+fluent_ser: filled shape B with 10000 rows in 949 ms
+fluent_ser: read B n=1 | reps 100 | per call 0.32 ms | wall 32 ms | worst gap 4 ms (ended at 4 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: read B n=10 | reps 60 | per call 0.66 ms | wall 39 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.1 ms >16 7 >33 0
+fluent_ser: read B n=100 | reps 20 | per call 3.28 ms | wall 65 ms | worst gap 8 ms (ended at 8 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.7 ms >16 7 >33 0
+fluent_ser: read B n=1000 | reps 5 | per call 33.58 ms | wall 167 ms | worst gap 8 ms (ended at 65 ms) | p95 6 ms | gaps>16 0 | gaps>50 0 | frames 13 worst 28.8 ms >16 13 >33 0
+fluent_ser: read B n=10000 | reps 2 | per call 309.23 ms | wall 618 ms | worst gap 15 ms (ended at 575 ms) | p95 5 ms | gaps>16 0 | gaps>50 0 | frames 36 worst 27.5 ms >16 34 >33 0
+fluent_ser: idle baseline (spinner only, nothing running) | reps 1 | per call 3002 ms | wall 3001 ms | worst gap 8 ms (ended at 818 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 185 worst 20.7 ms >16 185 >33 0
+fluent_ser: write S n=1 part=buildJson-only | reps 100 | per call 0.01 ms | wall 0 ms | worst gap 3 ms (ended at 17 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 19.9 ms >16 6 >33 0
+fluent_ser: write S n=1 part=buildJson+manual-prepare | reps 100 | per call 0.01 ms | wall 1 ms | worst gap 3 ms (ended at 9 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write S n=1 part=raw-batch-insert(prepared) | reps 100 | per call 0.42 ms | wall 42 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.8 ms >16 7 >33 0
+fluent_ser: write S n=1 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 100 | per call 0.63 ms | wall 63 ms | worst gap 6 ms (ended at 6 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_ser: write S n=1 part=LIBRARY-saveAll(new) phasePauses=3 | reps 100 | per call 0.77 ms | wall 76 ms | worst gap 4 ms (ended at 48 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_ser: write S n=1 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write S n=10 part=buildJson-only | reps 60 | per call 0.01 ms | wall 0 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.7 ms >16 7 >33 0
+fluent_ser: write S n=10 part=buildJson+manual-prepare | reps 60 | per call 0.02 ms | wall 0 ms | worst gap 4 ms (ended at 8 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write S n=10 part=raw-batch-insert(prepared) | reps 60 | per call 0.55 ms | wall 32 ms | worst gap 3 ms (ended at 15 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write S n=10 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 60 | per call 0.72 ms | wall 43 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_ser: write S n=10 part=LIBRARY-saveAll(new) phasePauses=3 | reps 60 | per call 1.06 ms | wall 63 ms | worst gap 3 ms (ended at 8 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_ser: write S n=10 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write S n=100 part=buildJson-only | reps 20 | per call 0.01 ms | wall 0 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.6 ms >16 7 >33 0
+fluent_ser: write S n=100 part=buildJson+manual-prepare | reps 20 | per call 0.04 ms | wall 0 ms | worst gap 3 ms (ended at 13 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write S n=100 part=raw-batch-insert(prepared) | reps 20 | per call 1.51 ms | wall 30 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.9 ms >16 7 >33 0
+fluent_ser: write S n=100 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 20 | per call 1.73 ms | wall 34 ms | worst gap 3 ms (ended at 15 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.2 ms >16 7 >33 0
+fluent_ser: write S n=100 part=LIBRARY-saveAll(new) phasePauses=3 | reps 20 | per call 3.27 ms | wall 65 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 19.4 ms >16 6 >33 0
+fluent_ser: write S n=100 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write S n=1000 part=buildJson-only | reps 5 | per call 0.15 ms | wall 0 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_ser: write S n=1000 part=buildJson+manual-prepare | reps 5 | per call 0.32 ms | wall 1 ms | worst gap 4 ms (ended at 46 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write S n=1000 part=raw-batch-insert(prepared) | reps 5 | per call 4.77 ms | wall 23 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.6 ms >16 7 >33 0
+fluent_ser: write S n=1000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 5 | per call 7.79 ms | wall 38 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.7 ms >16 7 >33 0
+fluent_ser: write S n=1000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 5 | per call 21.27 ms | wall 106 ms | worst gap 8 ms (ended at 38 ms) | p95 6 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 22.6 ms >16 6 >33 0
+fluent_ser: write S n=1000 saveAll pauses of the sliced loops 5, paused 2 ms
+fluent_ser: write S n=10000 part=buildJson-only | reps 2 | per call 1.41 ms | wall 2 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 18.5 ms >16 6 >33 0
+fluent_ser: write S n=10000 part=buildJson+manual-prepare | reps 2 | per call 4.93 ms | wall 9 ms | worst gap 11 ms (ended at 11 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write S n=10000 part=raw-batch-insert(prepared) | reps 2 | per call 60.90 ms | wall 121 ms | worst gap 22 ms (ended at 22 ms) | p95 2 ms | gaps>16 2 | gaps>50 0 | frames 7 worst 26.0 ms >16 7 >33 0
+fluent_ser: write S n=10000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 2 | per call 59.32 ms | wall 118 ms | worst gap 17 ms (ended at 30 ms) | p95 2 ms | gaps>16 1 | gaps>50 0 | frames 14 worst 27.4 ms >16 14 >33 0
+fluent_ser: write S n=10000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 2 | per call 172.12 ms | wall 344 ms | worst gap 20 ms (ended at 163 ms) | p95 9 ms | gaps>16 3 | gaps>50 0 | frames 16 worst 36.5 ms >16 14 >33 1
+fluent_ser: write S n=10000 saveAll pauses of the sliced loops 23, paused 10 ms
+fluent_ser: write S n=100000 part=buildJson-only | reps 1 | per call 12.92 ms | wall 12 ms | worst gap 14 ms (ended at 14 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 18.5 ms >16 6 >33 0
+fluent_ser: write S n=100000 part=buildJson+manual-prepare | reps 1 | per call 26 ms | wall 25 ms | worst gap 27 ms (ended at 27 ms) | p95 11 ms | gaps>16 1 | gaps>50 0 | frames 6 worst 35.3 ms >16 5 >33 1
+fluent_ser: write S n=100000 part=raw-batch-insert(prepared) | reps 1 | per call 479 ms | wall 478 ms | worst gap 137 ms (ended at 137 ms) | p95 2 ms | gaps>16 2 | gaps>50 1 | frames 23 worst 140.8 ms >16 22 >33 1
+fluent_ser: write S n=100000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 1 | per call 554 ms | wall 553 ms | worst gap 141 ms (ended at 222 ms) | p95 2 ms | gaps>16 3 | gaps>50 1 | frames 25 worst 146.8 ms >16 24 >33 2
+fluent_ser: write S n=100000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 1 | per call 1594 ms | wall 1594 ms | worst gap 22 ms (ended at 1390 ms) | p95 12 ms | gaps>16 2 | gaps>50 0 | frames 80 worst 33.2 ms >16 73 >33 0
+fluent_ser: write S n=100000 saveAll pauses of the sliced loops 111, paused 41 ms
+fluent_ser: write M n=1 part=buildJson-only | reps 100 | per call 0.00 ms | wall 0 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.6 ms >16 7 >33 0
+fluent_ser: write M n=1 part=buildJson+manual-prepare | reps 100 | per call 0.02 ms | wall 1 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write M n=1 part=raw-batch-insert(prepared) | reps 100 | per call 0.46 ms | wall 46 ms | worst gap 3 ms (ended at 6 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.7 ms >16 7 >33 0
+fluent_ser: write M n=1 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 100 | per call 0.58 ms | wall 57 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.7 ms >16 7 >33 0
+fluent_ser: write M n=1 part=LIBRARY-saveAll(new) phasePauses=3 | reps 100 | per call 0.73 ms | wall 73 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 13 worst 19.9 ms >16 13 >33 0
+fluent_ser: write M n=1 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write M n=10 part=buildJson-only | reps 60 | per call 0.01 ms | wall 0 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write M n=10 part=buildJson+manual-prepare | reps 60 | per call 0.05 ms | wall 3 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.1 ms >16 7 >33 0
+fluent_ser: write M n=10 part=raw-batch-insert(prepared) | reps 60 | per call 0.63 ms | wall 37 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.7 ms >16 7 >33 0
+fluent_ser: write M n=10 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 60 | per call 0.79 ms | wall 47 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write M n=10 part=LIBRARY-saveAll(new) phasePauses=3 | reps 60 | per call 1.20 ms | wall 72 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.2 ms >16 7 >33 0
+fluent_ser: write M n=10 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write M n=100 part=buildJson-only | reps 20 | per call 0.10 ms | wall 1 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write M n=100 part=buildJson+manual-prepare | reps 20 | per call 0.34 ms | wall 6 ms | worst gap 7 ms (ended at 7 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.0 ms >16 7 >33 0
+fluent_ser: write M n=100 part=raw-batch-insert(prepared) | reps 20 | per call 2.49 ms | wall 49 ms | worst gap 5 ms (ended at 9 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.7 ms >16 7 >33 0
+fluent_ser: write M n=100 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 20 | per call 2.44 ms | wall 48 ms | worst gap 3 ms (ended at 16 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.7 ms >16 7 >33 0
+fluent_ser: write M n=100 part=LIBRARY-saveAll(new) phasePauses=3 | reps 20 | per call 3.67 ms | wall 73 ms | worst gap 3 ms (ended at 11 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.8 ms >16 7 >33 0
+fluent_ser: write M n=100 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write M n=1000 part=buildJson-only | reps 5 | per call 0.93 ms | wall 4 ms | worst gap 5 ms (ended at 5 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_ser: write M n=1000 part=buildJson+manual-prepare | reps 5 | per call 3.44 ms | wall 17 ms | worst gap 19 ms (ended at 19 ms) | p95 7 ms | gaps>16 1 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write M n=1000 part=raw-batch-insert(prepared) | reps 5 | per call 14.62 ms | wall 73 ms | worst gap 8 ms (ended at 8 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 13 worst 24.3 ms >16 13 >33 0
+fluent_ser: write M n=1000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 5 | per call 16.67 ms | wall 83 ms | worst gap 6 ms (ended at 8 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_ser: write M n=1000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 5 | per call 26.59 ms | wall 132 ms | worst gap 8 ms (ended at 13 ms) | p95 6 ms | gaps>16 0 | gaps>50 0 | frames 13 worst 22.6 ms >16 13 >33 0
+fluent_ser: write M n=1000 saveAll pauses of the sliced loops 10, paused 1 ms
+fluent_ser: write M n=10000 part=buildJson-only | reps 2 | per call 11.62 ms | wall 23 ms | worst gap 25 ms (ended at 25 ms) | p95 2 ms | gaps>16 1 | gaps>50 0 | frames 7 worst 27.4 ms >16 7 >33 0
+fluent_ser: write M n=10000 part=buildJson+manual-prepare | reps 2 | per call 16.25 ms | wall 32 ms | worst gap 34 ms (ended at 34 ms) | p95 2 ms | gaps>16 1 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write M n=10000 part=raw-batch-insert(prepared) | reps 2 | per call 114.69 ms | wall 229 ms | worst gap 37 ms (ended at 37 ms) | p95 2 ms | gaps>16 2 | gaps>50 0 | frames 12 worst 46.2 ms >16 11 >33 2
+fluent_ser: write M n=10000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 2 | per call 143.58 ms | wall 287 ms | worst gap 43 ms (ended at 74 ms) | p95 2 ms | gaps>16 2 | gaps>50 0 | frames 16 worst 54.7 ms >16 15 >33 1
+fluent_ser: write M n=10000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 2 | per call 246.13 ms | wall 492 ms | worst gap 19 ms (ended at 231 ms) | p95 5 ms | gaps>16 4 | gaps>50 0 | frames 30 worst 33.7 ms >16 30 >33 2
+fluent_ser: write M n=10000 saveAll pauses of the sliced loops 33, paused 12 ms
+fluent_ser: write M n=100000 part=buildJson-only | reps 1 | per call 58 ms | wall 57 ms | worst gap 58 ms (ended at 58 ms) | p95 14 ms | gaps>16 1 | gaps>50 1 | frames 5 worst 18.5 ms >16 5 >33 0
+fluent_ser: write M n=100000 part=buildJson+manual-prepare | reps 1 | per call 128 ms | wall 128 ms | worst gap 130 ms (ended at 130 ms) | p95 2 ms | gaps>16 1 | gaps>50 1 | frames 3 worst 18.5 ms >16 3 >33 0
+fluent_ser: write M n=100000 part=raw-batch-insert(prepared) | reps 1 | per call 1134 ms | wall 1133 ms | worst gap 321 ms (ended at 321 ms) | p95 2 ms | gaps>16 2 | gaps>50 1 | frames 48 worst 326.5 ms >16 46 >33 1
+fluent_ser: write M n=100000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 1 | per call 1418 ms | wall 1417 ms | worst gap 359 ms (ended at 627 ms) | p95 2 ms | gaps>16 2 | gaps>50 2 | frames 63 worst 362.3 ms >16 61 >33 1
+fluent_ser: write M n=100000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 1 | per call 2385 ms | wall 2384 ms | worst gap 22 ms (ended at 515 ms) | p95 8 ms | gaps>16 4 | gaps>50 0 | frames 122 worst 38.5 ms >16 113 >33 1
+fluent_ser: write M n=100000 saveAll pauses of the sliced loops 167, paused 58 ms
+fluent_ser: write B n=1 part=buildJson-only | reps 100 | per call 0.01 ms | wall 0 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_ser: write B n=1 part=buildJson+manual-prepare | reps 100 | per call 0.16 ms | wall 16 ms | worst gap 18 ms (ended at 18 ms) | p95 3 ms | gaps>16 1 | gaps>50 0 | frames 6 worst 19.8 ms >16 5 >33 0
+fluent_ser: write B n=1 part=raw-batch-insert(prepared) | reps 100 | per call 0.38 ms | wall 37 ms | worst gap 3 ms (ended at 3 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.7 ms >16 7 >33 0
+fluent_ser: write B n=1 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 100 | per call 0.73 ms | wall 72 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.5 ms >16 7 >33 0
+fluent_ser: write B n=1 part=LIBRARY-saveAll(new) phasePauses=3 | reps 100 | per call 0.77 ms | wall 76 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_ser: write B n=1 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write B n=10 part=buildJson-only | reps 60 | per call 0.06 ms | wall 3 ms | worst gap 4 ms (ended at 4 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write B n=10 part=buildJson+manual-prepare | reps 60 | per call 0.94 ms | wall 56 ms | worst gap 58 ms (ended at 58 ms) | p95 2 ms | gaps>16 1 | gaps>50 1 | frames 6 worst 18.8 ms >16 6 >33 0
+fluent_ser: write B n=10 part=raw-batch-insert(prepared) | reps 60 | per call 0.98 ms | wall 58 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.4 ms >16 7 >33 0
+fluent_ser: write B n=10 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 60 | per call 1.80 ms | wall 107 ms | worst gap 4 ms (ended at 4 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 14 worst 18.7 ms >16 14 >33 0
+fluent_ser: write B n=10 part=LIBRARY-saveAll(new) phasePauses=3 | reps 60 | per call 1.60 ms | wall 96 ms | worst gap 3 ms (ended at 17 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.7 ms >16 7 >33 0
+fluent_ser: write B n=10 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write B n=100 part=buildJson-only | reps 20 | per call 0.47 ms | wall 9 ms | worst gap 9 ms (ended at 9 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.4 ms >16 7 >33 0
+fluent_ser: write B n=100 part=buildJson+manual-prepare | reps 20 | per call 6.78 ms | wall 135 ms | worst gap 137 ms (ended at 137 ms) | p95 3 ms | gaps>16 1 | gaps>50 1 | frames 3 worst 18.7 ms >16 3 >33 0
+fluent_ser: write B n=100 part=raw-batch-insert(prepared) | reps 20 | per call 6.82 ms | wall 136 ms | worst gap 11 ms (ended at 111 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.1 ms >16 7 >33 0
+fluent_ser: write B n=100 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 20 | per call 14.24 ms | wall 284 ms | worst gap 7 ms (ended at 126 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 20 worst 24.3 ms >16 20 >33 0
+fluent_ser: write B n=100 part=LIBRARY-saveAll(new) phasePauses=3 | reps 20 | per call 8.09 ms | wall 161 ms | worst gap 12 ms (ended at 132 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.1 ms >16 7 >33 0
+fluent_ser: write B n=100 saveAll pauses of the sliced loops 0, paused 0 ms
+fluent_ser: write B n=1000 part=buildJson-only | reps 5 | per call 3.58 ms | wall 17 ms | worst gap 19 ms (ended at 19 ms) | p95 2 ms | gaps>16 1 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write B n=1000 part=buildJson+manual-prepare | reps 5 | per call 62.24 ms | wall 311 ms | worst gap 312 ms (ended at 312 ms) | p95 2 ms | gaps>16 1 | gaps>50 1 | frames 6 worst 18.6 ms >16 6 >33 0
+fluent_ser: write B n=1000 part=raw-batch-insert(prepared) | reps 5 | per call 59.25 ms | wall 296 ms | worst gap 32 ms (ended at 148 ms) | p95 2 ms | gaps>16 2 | gaps>50 0 | frames 19 worst 44.3 ms >16 19 >33 1
+fluent_ser: write B n=1000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 5 | per call 135.56 ms | wall 677 ms | worst gap 30 ms (ended at 253 ms) | p95 2 ms | gaps>16 1 | gaps>50 0 | frames 40 worst 43.8 ms >16 40 >33 1
+fluent_ser: write B n=1000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 5 | per call 73.80 ms | wall 369 ms | worst gap 11 ms (ended at 133 ms) | p95 5 ms | gaps>16 0 | gaps>50 0 | frames 27 worst 24.7 ms >16 27 >33 0
+fluent_ser: write B n=1000 saveAll pauses of the sliced loops 27, paused 6 ms
+fluent_ser: write B n=10000 part=buildJson-only | reps 2 | per call 29.01 ms | wall 58 ms | worst gap 59 ms (ended at 59 ms) | p95 28 ms | gaps>16 2 | gaps>50 1 | frames 3 worst 70.5 ms >16 2 >33 1
+fluent_ser: write B n=10000 part=buildJson+manual-prepare | reps 2 | per call 592.66 ms | wall 1185 ms | worst gap 1186 ms (ended at 1186 ms) | p95 2 ms | gaps>16 1 | gaps>50 1 | frames 1 worst 18.3 ms >16 1 >33 0
+fluent_ser: write B n=10000 part=raw-batch-insert(prepared) | reps 2 | per call 659.99 ms | wall 1319 ms | worst gap 250 ms (ended at 250 ms) | p95 2 ms | gaps>16 2 | gaps>50 2 | frames 51 worst 258.6 ms >16 49 >33 2
+fluent_ser: write B n=10000 part=PROTOTYPE-isolate(prepare)+raw-insert | reps 2 | per call 1403.65 ms | wall 2807 ms | worst gap 186 ms (ended at 945 ms) | p95 2 ms | gaps>16 8 | gaps>50 5 | frames 132 worst 249.5 ms >16 126 >33 5
+fluent_ser: write B n=10000 part=LIBRARY-saveAll(new) phasePauses=3 | reps 2 | per call 683.68 ms | wall 1367 ms | worst gap 37 ms (ended at 1035 ms) | p95 5 ms | gaps>16 4 | gaps>50 0 | frames 79 worst 43.3 ms >16 78 >33 1
+fluent_ser: write B n=10000 saveAll pauses of the sliced loops 107, paused 36 ms
+fluent_ser: write tree n=1 customers (x3 orders x4 lines) LIBRARY-saveAll | reps 1 | per call 11.51 ms | wall 11 ms | worst gap 4 ms (ended at 4 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.6 ms >16 7 >33 0
+fluent_ser: write tree n=10 customers (x3 orders x4 lines) LIBRARY-saveAll | reps 1 | per call 13.68 ms | wall 13 ms | worst gap 3 ms (ended at 7 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: write tree n=100 customers (x3 orders x4 lines) LIBRARY-saveAll | reps 1 | per call 67 ms | wall 67 ms | worst gap 11 ms (ended at 16 ms) | p95 7 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 22.8 ms >16 7 >33 0
+fluent_ser: write tree n=1000 customers (x3 orders x4 lines) LIBRARY-saveAll | reps 1 | per call 433 ms | wall 433 ms | worst gap 23 ms (ended at 121 ms) | p95 13 ms | gaps>16 2 | gaps>50 0 | frames 22 worst 38.9 ms >16 19 >33 1
+fluent_ser: read tree n=1 customers | reps 60 | per call 0.46 ms | wall 27 ms | worst gap 3 ms (ended at 22 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.6 ms >16 7 >33 0
+fluent_ser: read tree n=10 customers | reps 20 | per call 1.10 ms | wall 21 ms | worst gap 2 ms (ended at 2 ms) | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.9 ms >16 7 >33 0
+fluent_ser: read tree n=100 customers | reps 5 | per call 5.00 ms | wall 24 ms | worst gap 5 ms (ended at 13 ms) | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_ser: read tree n=1000 customers | reps 2 | per call 33.61 ms | wall 67 ms | worst gap 9 ms (ended at 33 ms) | p95 5 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.7 ms >16 7 >33 0
+fluent_freeze: init: first open, 6 tables, empty file | wall 91 ms | worst gap 28 ms | p95 3 ms | gaps>16 1 | gaps>50 0 | frames 11 worst 37.5 ms >16 10 >33 1
+fluent_freeze: close (20k rows, read pool open) | wall 11 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_freeze: reopen unchanged schema (20k rows) | wall 13 ms | worst gap 4 ms | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 21.3 ms >16 7 >33 0
+fluent_freeze: migration: add column + index on 50k rows | wall 37 ms | worst gap 5 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.0 ms >16 7 >33 0
+fluent_freeze: v2 columns a,b,_fs_metadata,expiry_date,id,c
+fluent_freeze: migration: NOT NULL + backfill (table rebuild) on 50k rows | wall 30 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.5 ms >16 7 >33 0
+fluent_freeze: v3 columns a!,b,c,_fs_metadata,expiry_date,id, rows 50000
+fluent_freeze: save: 200 single saves in a row | wall 167 ms | worst gap 5 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 14 worst 19.0 ms >16 14 >33 0
+fluent_freeze: saveAll 1 000 rows | wall 20 ms | worst gap 7 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_freeze: saveAll 10 000 rows | wall 175 ms | worst gap 20 ms | p95 8 ms | gaps>16 1 | gaps>50 0 | frames 12 worst 33.9 ms >16 12 >33 1
+fluent_freeze: saveAll 100 000 rows in one call | wall 1736 ms | worst gap 48 ms | p95 12 ms | gaps>16 1 | gaps>50 0 | frames 66 worst 54.5 ms >16 55 >33 3
+fluent_freeze: updateWhere over 100 000 rows | wall 68 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_freeze: deleteWhere over 100 000 rows | wall 42 ms | worst gap 5 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.0 ms >16 7 >33 0
+fluent_freeze: find 1000 rows (fromJson on the UI isolate) | wall 9 ms | worst gap 6 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_freeze: find 10000 rows (fromJson on the UI isolate) | wall 63 ms | worst gap 6 ms | p95 4 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 22.1 ms >16 7 >33 0
+fluent_freeze: find 100000 rows (fromJson on the UI isolate) | wall 373 ms | worst gap 7 ms | p95 4 ms | gaps>16 0 | gaps>50 0 | frames 25 worst 21.2 ms >16 25 >33 0
+fluent_freeze: findById x500 | wall 125 ms | worst gap 4 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 18.8 ms >16 7 >33 0
+fluent_freeze: count over 100000 rows | wall 7 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_freeze: find 200 rows of 200 KB (40 MB) | wall 53 ms | worst gap 7 ms | p95 4 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 20.6 ms >16 6 >33 0
+fluent_freeze: find 20 rows of 200 KB | wall 7 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_freeze: save 20 rows of 200 KB | wall 28 ms | worst gap 13 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 6 worst 18.5 ms >16 6 >33 0
+fluent_freeze: watch: 10 000-row watch + 200-row watch, 30 writes to watched rows | wall 462 ms | worst gap 25 ms | p95 5 ms | gaps>16 2 | gaps>50 0 | frames 31 worst 34.4 ms >16 30 >33 1
+fluent_freeze: watch: one saveAll of 2 000 watched rows | wall 155 ms | worst gap 23 ms | p95 5 ms | gaps>16 1 | gaps>50 0 | frames 12 worst 39.2 ms >16 11 >33 1
+fluent_freeze: watch emits 22
+fluent_freeze: relations: save 500 article trees (10 comments each) | wall 170 ms | worst gap 29 ms | p95 10 ms | gaps>16 4 | gaps>50 0 | frames 11 worst 31.5 ms >16 10 >33 0
+fluent_freeze: relations: findAll 5 000 articles with 50 000 comments (eager) | wall 248 ms | worst gap 23 ms | p95 5 ms | gaps>16 2 | gaps>50 0 | frames 13 worst 23.9 ms >16 13 >33 0
+fluent_freeze: relations: findById x300 (eager) | wall 136 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.1 ms >16 7 >33 0
+fluent_freeze: sync pull: apply 10 000 server rows | wall 243 ms | worst gap 19 ms | p95 7 ms | gaps>16 1 | gaps>50 0 | frames 13 worst 24.8 ms >16 13 >33 0
+fluent_freeze: sync push: 10 000 changed rows (batches of 500) | wall 260 ms | worst gap 7 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 14 worst 21.4 ms >16 14 >33 0
+fluent_freeze: accounts: init (account group) | wall 12 ms | worst gap 4 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_freeze: accounts: signIn x4 (new account files) | wall 255 ms | worst gap 18 ms | p95 9 ms | gaps>16 1 | gaps>50 0 | frames 19 worst 33.1 ms >16 18 >33 0
+fluent_freeze: accounts: switchTo x20 (open and over the limit) | wall 14 ms | worst gap 4 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.4 ms >16 7 >33 0
+fluent_freeze: accounts: memory pressure | wall 13 ms | worst gap 3 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 19.3 ms >16 7 >33 0
+fluent_freeze: accounts: moveAccount 2000 rows | wall 79 ms | worst gap 5 ms | p95 3 ms | gaps>16 0 | gaps>50 0 | frames 7 worst 20.9 ms >16 7 >33 0
+fluent_freeze: accounts: signOut (delete data) | wall 20 ms | worst gap 4 ms | p95 2 ms | gaps>16 0 | gaps>50 0 | frames 0 worst 0.0 ms >16 0 >33 0
+fluent_stall: n=10000 write rows with entries (500 per batch): 454 ms, longest UI stall 15 ms (265 ticks)
+fluent_stall: n=10000 stats() full queue: 4 ms, longest UI stall 2 ms (2 ticks)
+fluent_stall: n=10000 syncNow() sends the queue: 494 ms, longest UI stall 12 ms (245 ticks)
+fluent_stall: n=10000 stats() after: 3 ms, longest UI stall 3 ms (1 ticks)
+fluent_stall: n=10000 pending 0, server 10000, duplicates 0
+fluent_stall: n=50000 write rows with entries (500 per batch): 1664 ms, longest UI stall 3 ms (1476 ticks)
+fluent_stall: n=50000 stats() full queue: 14 ms, longest UI stall 2 ms (14 ticks)
+fluent_stall: n=50000 syncNow() sends the queue: 2341 ms, longest UI stall 8 ms (1095 ticks)
+fluent_stall: n=50000 stats() after: 15 ms, longest UI stall 2 ms (13 ticks)
+fluent_stall: n=50000 pending 0, server 50000, duplicates 0
+fluent_pool: idle readConnections=0 readers=0 openMs=60 rssMB=405.1 fds=-1
+fluent_pool: idle readConnections=1 readers=1 openMs=9 rssMB=405.9 fds=-1
+fluent_pool: idle readConnections=2 readers=2 openMs=8 rssMB=408.1 fds=-1
+fluent_pool: idle readConnections=4 readers=4 openMs=9 rssMB=407.5 fds=-1
+fluent_pool: {load: read-heavy, pool: 1, ops: 1500, wallMs: 1695, opsPerSec: 885, p50ms: 17.959, p95ms: 19.082, peakBusy: 1, avgBusy: 1.00}
+fluent_pool: {load: mixed, pool: 1, ops: 1500, wallMs: 1775, opsPerSec: 845, p50ms: 18.962, p95ms: 19.704, peakBusy: 1, avgBusy: 0.97, writes: 79}
+fluent_pool: {load: watch-heavy (20 watches, a write refreshes all), pool: 1, ops: 100, wallMs: 4519, opsPerSec: 22, p50ms: 44.747, p95ms: 46.227, peakBusy: 1, avgBusy: 0.57, writes: 100}
+fluent_pool: {load: read-heavy, pool: 2, ops: 1500, wallMs: 854, opsPerSec: 1756, p50ms: 9.025, p95ms: 9.472, peakBusy: 2, avgBusy: 2.00}
+fluent_pool: {load: mixed, pool: 2, ops: 1500, wallMs: 1110, opsPerSec: 1351, p50ms: 11.966, p95ms: 16.003, peakBusy: 2, avgBusy: 1.83, writes: 77}
+fluent_pool: {load: watch-heavy (20 watches, a write refreshes all), pool: 2, ops: 100, wallMs: 3655, opsPerSec: 27, p50ms: 36.389, p95ms: 38.588, peakBusy: 2, avgBusy: 0.93, writes: 100}
+fluent_pool: {load: read-heavy, pool: 4, ops: 1500, wallMs: 445, opsPerSec: 3371, p50ms: 4.639, p95ms: 5.082, peakBusy: 4, avgBusy: 4.00}
+fluent_pool: {load: mixed, pool: 4, ops: 1500, wallMs: 800, opsPerSec: 1875, p50ms: 7.33, p95ms: 13.407, peakBusy: 4, avgBusy: 3.55, writes: 75}
+fluent_pool: {load: watch-heavy (20 watches, a write refreshes all), pool: 4, ops: 100, wallMs: 3380, opsPerSec: 30, p50ms: 33.689, p95ms: 34.995, peakBusy: 4, avgBusy: 1.59, writes: 100}

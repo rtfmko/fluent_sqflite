@@ -14,7 +14,7 @@ import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-import '../../helpers/platform.dart' show desktopOnly;
+import '../../helpers/platform.dart' show useFfiOnPlatform;
 import '../../helpers/query_counter.dart';
 
 class Order extends FluentStorable {
@@ -146,6 +146,7 @@ Future<void> initMain(WorkerArgs a) async {
 
 void main() {
   setUpFluentTests();
+  useFfiOnPlatform();
 
   late FluentTestDb db;
   late OrderProvider orders;
@@ -375,7 +376,7 @@ void main() {
     expect(appSent, [key], reason: 'at least once, with the same idempotency key');
   });
 
-  test('two isolates starting at once on a new schema migrate it once (several rounds: the race is timing)', skip: desktopOnly('the isolates open the file with sqflite FFI, a second SQLite build next to the platform one: `database is locked` at the open, timing dependent (KNOWN_BUGS.md)'), () async {
+  test('two isolates starting at once on a new schema migrate it once (several rounds: the race is timing)', () async {
     await db.close();
     for (int round = 0; round < 4; round++) {
       final String name = 'race_${round}_${DateTime.now().microsecondsSinceEpoch}';

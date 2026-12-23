@@ -47,41 +47,55 @@ extension _FluentCrudErrors<T extends FluentStorable> on FluentProvider<T> {
         stackTrace: stackTrace,
       );
     }
-    if (e.isUniqueConstraintError() || text.contains('UNIQUE constraint failed')) {
-      return FluentConstraintException(
-        '$operation on "$tableName" violates a UNIQUE constraint: ${_FluentCrudHelper._constraintDetail(text)}',
-        code: FluentErrorCode.uniqueViolation,
-        hint: 'Another row already has this value. Load and update that row, or save with conflictOn: [<unique columns>] to update it by those columns.',
+    if (TableHelper.isTransactionClosed(e)) return FluentTransactionScope.rolledBackError('$operation on "$tableName"', cause: e, stackTrace: stackTrace);
+    // Another connection held the file past FluentDbConfig.busyTimeout (or a write inside a started transaction).
+    if (fluentIsBusy(e)) return FluentBusyWait.busyError(dbName, e, stackTrace, what: '$operation on "$tableName"');
+    if (TableHelper.isDatabaseClosed(e)) {
+      return FluentConfigException(
+        '$operation on "$tableName" failed: the database is closed',
+        code: FluentErrorCode.databaseNotOpen,
+        hint: 'The database was closed (FluentDb.close, or the platform closed it) before or while the call ran; nothing of it was written. '
+            'Open it again with FluentDb.init / FluentDb.restart before using it.',
         cause: e,
         stackTrace: stackTrace,
       );
     }
-    if (text.contains('FOREIGN KEY constraint failed')) {
-      return FluentConstraintException(
-        '$operation on "$tableName" violates a FOREIGN KEY constraint',
-        code: FluentErrorCode.foreignKeyViolation,
-        hint: 'The referenced row does not exist. Save the referenced model first (or in the same save through a relation).',
-        cause: e,
-        stackTrace: stackTrace,
-      );
-    }
-    if (e.isNotNullConstraintError() || text.contains('NOT NULL constraint failed')) {
-      return FluentConstraintException(
-        '$operation on "$tableName" leaves a NOT NULL column empty: ${_FluentCrudHelper._constraintDetail(text)}',
-        code: FluentErrorCode.notNullViolation,
-        hint: 'Give the field a value in buildJson, or a defaultValue in the column definition.',
-        cause: e,
-        stackTrace: stackTrace,
-      );
-    }
-    if (text.contains('CHECK constraint failed')) {
-      return FluentConstraintException(
-        '$operation on "$tableName" violates a CHECK constraint: ${_FluentCrudHelper._constraintDetail(text)}',
-        code: FluentErrorCode.checkViolation,
-        hint: 'The value is outside the range allowed by the model\'s checks.',
-        cause: e,
-        stackTrace: stackTrace,
-      );
+    // Constraint errors by SQLite's extended result code (the same on every platform), else by the message text.
+    switch (TableHelper.constraintCode(e, text)) {
+      case FluentErrorCode.uniqueViolation:
+        return FluentConstraintException(
+          '$operation on "$tableName" violates a UNIQUE constraint: ${_FluentCrudHelper._constraintDetail(text)}',
+          code: FluentErrorCode.uniqueViolation,
+          hint: 'Another row already has this value. Load and update that row, or save with conflictOn: [<unique columns>] to update it by those columns.',
+          cause: e,
+          stackTrace: stackTrace,
+        );
+      case FluentErrorCode.foreignKeyViolation:
+        return FluentConstraintException(
+          '$operation on "$tableName" violates a FOREIGN KEY constraint',
+          code: FluentErrorCode.foreignKeyViolation,
+          hint: 'The referenced row does not exist. Save the referenced model first (or in the same save through a relation).',
+          cause: e,
+          stackTrace: stackTrace,
+        );
+      case FluentErrorCode.notNullViolation:
+        return FluentConstraintException(
+          '$operation on "$tableName" leaves a NOT NULL column empty: ${_FluentCrudHelper._constraintDetail(text)}',
+          code: FluentErrorCode.notNullViolation,
+          hint: 'Give the field a value in buildJson, or a defaultValue in the column definition.',
+          cause: e,
+          stackTrace: stackTrace,
+        );
+      case FluentErrorCode.checkViolation:
+        return FluentConstraintException(
+          '$operation on "$tableName" violates a CHECK constraint: ${_FluentCrudHelper._constraintDetail(text)}',
+          code: FluentErrorCode.checkViolation,
+          hint: 'The value is outside the range allowed by the model\'s checks.',
+          cause: e,
+          stackTrace: stackTrace,
+        );
+      default:
+        break;
     }
     // Names stop at a quote too: the iOS plugin quotes the SQLite text inside its own (`... "no such table: x" UserInfo=...`).
     final String? missing = RegExp(r'no such table: "?([^\s,)"]+)').firstMatch(text)?.group(1);
@@ -99,7 +113,16 @@ extension _FluentCrudErrors<T extends FluentStorable> on FluentProvider<T> {
     final RegExpMatch? m = RegExp(r'no such column: (?:"([^"]+)"|([^\s,)"]+))').firstMatch(text); // iOS wraps the text in quotes
     final String? column = m?.group(1) ?? m?.group(2);
     if (column != null) return _noSuchColumn(operation, column, cause: e, stackTrace: stackTrace);
-    final bool syntax = text.contains('syntax error');
+    if (TableHelper.isOtherConstraint(e)) {
+      return FluentConstraintException(
+        '$operation on "$tableName" violates a constraint of the table',
+        code: FluentErrorCode.sqlError,
+        hint: 'SQLite refused the write because of a constraint the library does not tell apart (a trigger, a collation, a custom check). The SQLite message is the cause.',
+        cause: e,
+        stackTrace: stackTrace,
+      );
+    }
+    final bool syntax = e.isSyntaxError() || text.contains('syntax error');
     return FluentQueryException(
       '$operation on "$tableName" failed: SQLite rejected the statement',
       hint: syntax

@@ -149,7 +149,7 @@ network / 5xx / 408 / 429 back off (the entry; three in a row: the route; no ans
 `dead` (`retry` / `discard`). Windows: `maxItems`, `quiet`, `maxWait`. `sync.syncNow()`, `sync.status`,
 `sync.stats()`, `sync.entries()`, `sync.backgroundRuns()`. The app holds a claim (renewed every 2 min for 5 min, only
 while auto sync runs in the foreground): a worker then does nothing; a worker never deletes (the app applies server
-deletions). Reachability: `FluentReachability.host / check / stream` (no plugin in the core).
+deletions). Reachability: `FluentReachability.host / check / stream` (no plugin in the core; `stream` is listened to again after a restart and for each worker run: pass a broadcast stream). A worker that finds the file locked at open ends the run with `skipped: appActive` (no retry inside the run).
 
 Types: `FluentAutoSync` (the handle), `FluentAutoSyncStatus`, `FluentSyncStats` / `FluentRouteStats`, `FluentOutboxEntry`
 (`FluentOutboxStatus`: pending, sending, sent, failed, dead, discarded; `FluentOutboxKind`: row, delete, event),

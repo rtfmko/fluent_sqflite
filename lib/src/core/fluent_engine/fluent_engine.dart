@@ -714,6 +714,10 @@ class FluentEngine {
     }
   }
 
+  /// Whether the queue of [dbName] is paused (by [pauseQueue] for that database or for every database).
+  @internal
+  bool isQueuePaused(String dbName) => _isGlobalPaused || _pausedDbs.contains(dbName);
+
   /// Ends the pause of [dbName] and starts its queued tasks. Without [dbName] it ends every pause, the global one and
   /// those of single databases (callers still waiting in [pauseQueue] stop waiting); the watchdogs are cancelled.
   void resumeQueue({String? dbName}) {

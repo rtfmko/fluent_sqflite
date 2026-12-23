@@ -17,7 +17,7 @@ final List<Article> top = await articles.find(where: FluentFilter.gte('likes', 1
   sides and tells you what it decided. Or declare `one`, `oneOwned`, `many`, `manyToMany`, `through` (data on the
   link) and `oneOf` (one of several types): saved as a graph, loaded in batches (no N+1), deleted with the right cascade.
 * **Smooth UI.** Reads run on a pool of read-only connections; big lists are turned into models in slices across
-  frames (a background isolate is optional and not recommended).
+  frames.
 * **Offline first.** `watch` streams, `watchRemote` (cache → server → cache), full push / pull sync with conflicts,
   tombstones and incremental pulls.
 * **Errors that explain themselves.** Every error says what happened, why, and how to fix it — with a stable
@@ -77,9 +77,6 @@ class NoteProvider extends FluentProvider<Note> {
 
   @override
   Note fromJson(Map<String, dynamic> json) => Note.fromJson(json);
-
-  @override
-  Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson; // optional: big lists in the background
 }
 ```
 

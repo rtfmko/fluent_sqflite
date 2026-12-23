@@ -39,6 +39,9 @@ No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedE
 | `fromCacheJson` | `fromJson` | 2.0.0-dev.7 | — | `fromCacheJson` | `Note fromCacheJson(json)` → `Note fromJson(json)` in the provider (a call of a same-named static needs its class: `Note.fromJson(json)`) |
 | `isolateFactory` | `isolateFromJson` | 2.0.0-dev.7 | — | `isolateFactory` | `get isolateFactory => Note.fromJson` → `get isolateFromJson => Note.fromJson` |
 | `FluentConfig.isolateMapping` default `smart` | default `never`; `smart` is now the same as `never` | — | 2.0.0-dev.8 | `FluentConfig()` mapped big lists of a provider with `isolateFromJson` in a background isolate after one measurement | measured on a phone: the isolate never beat the sliced UI isolate; to keep it: `FluentConfig(isolateMapping: FluentIsolateMapping.always)` |
+| `FluentProvider.isolateFromJson` (and the old `isolateFactory`) | removed (no replacement: big lists are sliced on the UI isolate) | 2.0.0-dev.7 (`isolateFactory`) | 2.0.0-dev.8.1 | `isolateFromJson`, `isolateFactory` | delete the override: `Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson;` → nothing |
+| `FluentConfig.isolateMapping`, `FluentTableConfig.isolateMapping`, `FluentIsolateMapping` | removed | — | 2.0.0-dev.8.1 | `isolateMapping`, `FluentIsolateMapping` | `FluentConfig(isolateMapping: FluentIsolateMapping.always)` → `FluentConfig()`; the isolate never beat the sliced UI isolate (Samsung, iOS simulator, Windows) |
+| `FluentIssueKind.isolate`, `FluentIssueKind.isolateFallback` | removed (nothing reports them any more) | — | 2.0.0-dev.8.1 | `FluentIssueKind.isolate`, `isolateFallback` | delete the `case` / comparison; `isolate:` hint keys no longer appear |
 
 ## Reading
 
@@ -138,6 +141,7 @@ No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedE
 | `cleanOrphans(group)`, `resetPerformanceStats(dbKey:, tableName:)` | `FluentDb.cleanOrphans({dbKey})`, `FluentDb.forgetQueryStats({dbKey, table})` | — | 2.0.0 | `resetPerformanceStats(` | `FluentDb().resetPerformanceStats(dbKey: k, tableName: 't')` → `FluentDb.forgetQueryStats(dbKey: k, table: 't')` |
 | `FluentDb.executeTask`, `FluentProvider.db` / `executor` / `dbOrNull` / `modelType` / `relationLinks` / `defaultForeignKey` / `setTableName` / `refreshSchema` / `getFullSchema` / `createTable` / `generateCreateTableSql` / `mapToModel*` / `transformResponseAsync` | — | — | 2.0.0 | `.db.` | internal, no longer exported: use the provider API, `rawQuery` / `execute` for own SQL |
 | `FluentIndex.nameFor` / `createSql`, `FluentCheck.sql`, `FluentStorable.clearSchemaCache` | — | — | 2.0.0 | `createSql(` | internal: indexes and checks are created from the model |
+| Account ids with U+0001 or U+0000 | — | — | 2.0.0-dev.8.1 | `signIn(` with an id that holds `\u0001` | `signIn` of a new id containing U+0001 or U+0000 fails with `invalidArgument`; existing accounts with U+0001 keep working (sign in, sign out, remove). An old plain id ending in `\u0001drain<N>` is now read as an internal drain key: rename such users before upgrading. |
 
 ## Sync
 
@@ -470,3 +474,14 @@ These compile unchanged but act differently; check the code that depends on them
   (2.0.0-dev.4).
 * `syncWithServer` pushes in key order and goes on after the last key of each batch (2.0.0-dev.4): a row edited while
   the push runs, already passed, is sent by the next sync instead of again in the same one (as documented).
+* `FluentDbConfig.busyTimeout` defaults to `null` (was 5 s) and is the total wait of one call for a database file
+  another connection holds (the open, a transaction before it starts, a statement), no longer a native wait per try:
+  `null` waits as long as it takes, with a `databaseLocked` warning after 5 s and every 30 s after; a duration fails
+  with `databaseBusy` after that total; `Duration.zero` fails at once. `PRAGMA busy_timeout` of every connection is
+  now 100 ms (or the shorter `busyTimeout`): the long wait runs in Dart, so a lock holder in the same process (a
+  worker isolate on Android, the FFI isolate) can commit. `FluentDb.close`, `restart`, `deleteDatabases` and closing an
+  account's databases stop waiting calls with `FluentCancelledException`. A background worker never waits past its run
+  budget, and at most 3 s when `busyTimeout` is `null`. To keep the old behaviour pass `FluentDbConfig(busyTimeout: Duration(seconds: 20))` (the
+  old worst case: 4 tries of 5 s). A negative `busyTimeout` now falls back to `null`. The app's own main connection
+  keeps sqflite's `rollbackActiveTransactionOnOpen` default (debug builds roll back a transaction a hot restart left
+  open); every other connection still opens with `false` (2.0.0-dev.8).

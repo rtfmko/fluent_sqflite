@@ -110,7 +110,7 @@ const Set<String> _staticsOnly = {
   // Schema and maintenance of a whole database.
   'planMigrations', 'schemaReport', 'purgeArchivedColumns', 'cleanOrphans',
   // Process-wide events, statistics and the queue.
-  'onEvent', 'onIssue', 'report', 'engineStats', 'queryStats', 'forgetQueryStats', 'pauseQueue', 'resumeQueue',
+  'onEvent', 'onIssue', 'report', 'engineStats', 'queryStats', 'forgetQueryStats', 'pauseQueue', 'resumeQueue', 'checkpoint', 'backup',
   // Account management (dev.6): the accounts themselves, not a table call.
   'signIn', 'signOut', 'switchTo', 'accounts', 'of',
   // Account-level call with no provider counterpart (dev.6 A10).

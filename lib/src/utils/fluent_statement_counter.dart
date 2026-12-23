@@ -30,6 +30,9 @@ class FluentStatementCounter {
 
   static FluentStatementCounter? _installed;
 
+  /// `false` after [uninstall]: connections that are already wrapped stay usable but no longer record.
+  bool _active = true;
+
   /// Statements counted since the last [reset] (reads and writes).
   int get count => statements.length;
 
@@ -57,19 +60,50 @@ class FluentStatementCounter {
     statements.clear();
   }
 
-  /// Stops counting new connections (the ones already wrapped keep counting into this object).
+  /// Stops counting: new connections are no longer wrapped and the ones already wrapped stop recording into this
+  /// object (the numbers and [statements] stay as they were). Calling it again does nothing.
   void uninstall() {
+    _active = false;
     if (identical(_installed, this)) _installed = null;
   }
 
   void _read(String what) {
+    if (!_active) return;
     reads++;
     statements.add('query: $what');
   }
 
   void _write(String kind, String what) {
+    if (!_active) return;
     writes++;
     statements.add('$kind: $what');
+  }
+
+  /// A raw statement of `execute` (or a batch): counted as a read when it only reads (`SELECT`, `EXPLAIN`, `VALUES`,
+  /// a `PRAGMA` that sets nothing, a `WITH` without a write), else as a write; recorded as `[kind]: sql` either way.
+  void _raw(String kind, String sql) {
+    if (!_isRead(sql)) {
+      _write(kind, sql);
+      return;
+    }
+    if (!_active) return;
+    reads++;
+    statements.add('$kind: $sql');
+  }
+
+  static final RegExp _leading = RegExp(r'^(?:\s+|--[^\n]*(?:\n|$)|/\*[\s\S]*?\*/)*', caseSensitive: false);
+  static final RegExp _firstWord = RegExp(r'^[a-z]+', caseSensitive: false);
+  static final RegExp _writeWord = RegExp(r'\b(INSERT|UPDATE|DELETE|REPLACE)\b', caseSensitive: false);
+
+  static bool _isRead(String sql) {
+    final String body = sql.substring(_leading.firstMatch(sql)?.end ?? 0);
+    final String word = (_firstWord.firstMatch(body)?.group(0) ?? '').toUpperCase();
+    return switch (word) {
+      'SELECT' || 'EXPLAIN' || 'VALUES' => true,
+      'PRAGMA' => !body.contains('='),
+      'WITH' => !_writeWord.hasMatch(body),
+      _ => false,
+    };
   }
 }
 
@@ -80,7 +114,7 @@ mixin _CountingExecutor implements DatabaseExecutor {
 
   @override
   Future<void> execute(String sql, [List<Object?>? arguments]) {
-    counter._write('execute', sql);
+    counter._raw('execute', sql);
     return inner.execute(sql, arguments);
   }
 
@@ -98,7 +132,7 @@ mixin _CountingExecutor implements DatabaseExecutor {
 
   @override
   Future<List<Map<String, Object?>>> query(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset}) {
-    counter._read('$table WHERE $where');
+    counter._read(where == null ? table : '$table WHERE $where');
     return inner.query(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset);
   }
 
@@ -116,7 +150,7 @@ mixin _CountingExecutor implements DatabaseExecutor {
 
   @override
   Future<QueryCursor> queryCursor(String table, {bool? distinct, List<String>? columns, String? where, List<Object?>? whereArgs, String? groupBy, String? having, String? orderBy, int? limit, int? offset, int? bufferSize}) {
-    counter._read('$table WHERE $where');
+    counter._read(where == null ? table : '$table WHERE $where');
     return inner.queryCursor(table, distinct: distinct, columns: columns, where: where, whereArgs: whereArgs, groupBy: groupBy, having: having, orderBy: orderBy, limit: limit, offset: offset, bufferSize: bufferSize);
   }
 
@@ -149,15 +183,17 @@ mixin _CountingExecutor implements DatabaseExecutor {
 }
 
 class _CountingTransaction with _CountingExecutor implements Transaction {
-  _CountingTransaction(this.inner, this.counter);
+  _CountingTransaction(this.inner, this.counter, this._database);
 
   @override
   final Transaction inner;
   @override
   final FluentStatementCounter counter;
+  final Database _database;
 
+  /// The counting connection, so statements sent through `txn.database` are counted too.
   @override
-  Database get database => inner.database;
+  Database get database => _database;
 }
 
 class _CountingDatabase with _CountingExecutor implements Database {
@@ -181,23 +217,39 @@ class _CountingDatabase with _CountingExecutor implements Database {
   Future<void> close() => inner.close();
 
   /// sqflite sends BEGIN and COMMIT / ROLLBACK itself: they are statements too (a merged save is cheaper by them).
-  Future<T> _counted<T>(Future<T> Function() run) async {
-    counter._write('execute', 'BEGIN');
+  /// BEGIN counts when it has succeeded (the action starts); a transaction that never began counts nothing.
+  Future<T> _counted<T>(Future<T> Function(void Function() began) run) async {
+    bool begun = false;
+    void began() {
+      begun = true;
+      counter._write('execute', 'BEGIN');
+    }
+
     try {
-      final T result = await run();
-      counter._write('execute', 'COMMIT');
+      final T result = await run(began);
+      if (begun) counter._write('execute', 'COMMIT');
       return result;
     } catch (_) {
-      counter._write('execute', 'ROLLBACK');
+      if (begun) counter._write('execute', 'ROLLBACK');
       rethrow;
     }
   }
 
   @override
-  Future<T> transaction<T>(Future<T> Function(Transaction txn) action, {bool? exclusive}) => _counted(() => inner.transaction((Transaction txn) => action(_CountingTransaction(txn, counter)), exclusive: exclusive));
+  Future<T> transaction<T>(Future<T> Function(Transaction txn) action, {bool? exclusive}) => _counted(
+    (void Function() began) => inner.transaction((Transaction txn) {
+      began();
+      return action(_CountingTransaction(txn, counter, this));
+    }, exclusive: exclusive),
+  );
 
   @override
-  Future<T> readTransaction<T>(Future<T> Function(Transaction txn) action) => _counted(() => inner.readTransaction((Transaction txn) => action(_CountingTransaction(txn, counter))));
+  Future<T> readTransaction<T>(Future<T> Function(Transaction txn) action) => _counted(
+    (void Function() began) => inner.readTransaction((Transaction txn) {
+      began();
+      return action(_CountingTransaction(txn, counter, this));
+    }),
+  );
 
   @override
   // ignore: deprecated_member_use
@@ -263,7 +315,7 @@ class _CountingBatch implements Batch {
 
   @override
   void execute(String sql, [List<Object?>? arguments]) {
-    _counter._write('batch', sql);
+    _counter._raw('batch', sql);
     _inner.execute(sql, arguments);
   }
 

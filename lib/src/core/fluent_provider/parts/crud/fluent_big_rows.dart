@@ -18,18 +18,29 @@ class _SimulatedWindowError extends DatabaseException {
 
 /// Reads of rows that do not fit into Android's 2 MB `CursorWindow` (`rowTooBig`).
 ///
-/// A read of whole rows that fails with `rowTooBig` is run again in two steps: the same query selecting only the key
-/// columns (same filter, order, limit and offset, so the rows come in the same order), then each row by its key: its
-/// small columns in one query and each big text / blob column in chunks of [FluentProviderInternals.chunkBytes] bytes
-/// (`SUBSTR`; text is cut by characters, at a quarter of that count, so a chunk stays under the limit even when every
-/// character takes four bytes). The chunks of a row are read one after the other on the same connection; outside a
-/// transaction the row is read again when the database changed meanwhile (`PRAGMA data_version`), so a value is never
-/// torn between two versions. Reads that cannot be repeated by key (a raw query, a search, a projection) keep the typed
-/// `rowTooBig` error with its hint.
+/// A read of whole rows that fails with `rowTooBig` is run again by key: the same query selecting only the key columns
+/// (same filter, order, limit and offset, so the rows come in the same order; extra columns of that query, such as the
+/// owner of a linked relation row, are added to each row), then the rows by key, [_maxParamsPerChunk] keys at a time.
+/// Per chunk of keys one statement measures every value (numbers only), the rows without big values come in one `IN`
+/// query, the rows with big values in one `IN` query per set of big columns (the other columns), and each big text /
+/// blob value in pieces of [FluentProviderInternals.chunkBytes] bytes (`SUBSTR`; text is cut by characters, at a quarter
+/// of that count, so a piece stays under the limit even when every character takes four bytes).
+///
+/// Which values are big: those over the threshold (`bigValueBytes`, or the chunk size after a failed read), then the
+/// biggest other text / blob values of the row until the rest fits [_smallBytes]: many medium values are no row too
+/// big either, and a huge `bigValueBytes` cannot make a value too big for the window "small". Key columns are never cut
+/// (rows are found by them).
+///
+/// No value is torn between two versions: outside a transaction each chunk of keys is read again when the database
+/// changed while it was read ([_changeMark]: `PRAGMA data_version` for commits of other connections, `total_changes()`
+/// for those of the same connection, which `data_version` does not show); a row that changed under the reader (gone
+/// between the measuring and the reading, a value of another type) is read again too, never left out. After
+/// [_chunkAttempts] readings the read fails with a typed `rowTooBig` error. Reads that cannot be repeated by key (a raw
+/// query, a search, a projection) keep the typed `rowTooBig` error with its hint.
 ///
 /// A table that is known to hold big values can skip the failing first attempt: with `bigValueBytes` set
 /// (`FluentTableConfig` ?? `FluentDbConfig` ?? `FluentConfig`) a read of whole rows goes by key at once and only the
-/// text / blob values over that size are cut into chunks. Default `null`: the whole row first.
+/// text / blob values over that size (or too big together) are cut into chunks. Default `null`: the whole row first.
 extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
   /// Whether [e] is the error of a row that does not fit into the window.
   static bool isRowTooBig(Object e) {
@@ -55,11 +66,14 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
     return null;
   }
 
-  /// How often the same row is read again when the database changed while its chunks were read.
+  /// How often a chunk of keys is read again when the database changed while it was read.
   static const int _chunkAttempts = 3;
 
-  /// The rows of a read ([_readPagedRows]); a read of whole rows ([fullRows]) that is too big for the window is
-  /// repeated by key when [keyRows] (the same query selecting only the key columns) is given.
+  /// The bytes the values of a row read in one piece may take together (two chunks: 1 MB by default, half the window).
+  static int get _smallBytes => 2 * FluentProviderInternals.chunkBytes;
+
+  /// The rows of a read ([_readPagedRows]); a read of whole rows that is too big for the window is repeated by key when
+  /// [keyRows] (the same query selecting the key columns, and the extra columns of [all] if any) is given.
   Future<List<Map<String, dynamic>>> _readRows({
     required Future<List<Map<String, dynamic>>> Function() all,
     required Future<QueryCursor> Function(int pageRows) paged,
@@ -67,14 +81,14 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
     bool fullRows = true,
     Future<List<Map<String, dynamic>>> Function()? keyRows,
   }) async {
-    final int? bigFrom = fullRows && keyRows != null ? _bigValueBytes : null;
+    final int? bigFrom = keyRows != null ? _bigValueBytes : null;
     if (bigFrom != null) return _readByKeys(keyRows!, null, bigFrom); // known big values: no failing first attempt
     try {
       final List<Map<String, dynamic>> rows = await _readPagedRows(all: all, paged: paged, limit: limit, fullRows: fullRows);
       _simulateWindow(rows);
       return rows;
     } on DatabaseException catch (e) {
-      if (!isRowTooBig(e) || !fullRows || keyRows == null) rethrow;
+      if (!isRowTooBig(e) || keyRows == null) rethrow;
       return _readByKeys(keyRows, e, null);
     }
   }
@@ -98,74 +112,157 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
     return rows;
   }
 
-  /// The rows of [keyRows] (the keys, in the order of the original read) read one by one; [original] is the window
-  /// error that made the read go this way (`null` when `bigValueBytes` chose it), values over [bigFrom] bytes (default
-  /// [FluentProviderInternals.chunkBytes]) are read in chunks.
+  /// The rows of [keyRows] (the keys, in the order of the original read) read by key; [original] is the window error
+  /// that made the read go this way (`null` when `bigValueBytes` chose it), [bigFrom] the threshold of big values
+  /// (default [FluentProviderInternals.chunkBytes]). Columns of a key row that are no key columns are added to its row.
+  /// A key that appears more than once is read once.
   Future<List<Map<String, dynamic>>> _readByKeys(Future<List<Map<String, dynamic>>> Function() keyRows, DatabaseException? original, int? bigFrom) async {
-    final List<Map<String, dynamic>> keys = await keyRows();
-    final List<Map<String, dynamic>> rows = [];
-    for (final Map<String, dynamic> keyRow in keys) {
+    final List<Map<String, dynamic>> keyed = await keyRows();
+    final List<String> keyColumns = keyColumnNames.toList();
+    final Map<String, FluentKey> keys = {}; // distinct keys by their match text, in order
+    final List<String> order = [];
+    for (final Map<String, dynamic> keyRow in keyed) {
       final FluentKey? key = keyFromRow(keyRow);
       if (key == null) {
         // a row without a key cannot be found again
         throw original ?? FluentQueryException('reading "$tableName" in chunks failed: a row has no key', code: FluentErrorCode.rowTooBig, hint: 'Give the table a primary key, or leave bigValueBytes unset for it.');
       }
-      final Map<String, dynamic>? row = await _readRowInChunks(_keyFilterOf(key, stored: true), bigFrom);
-      if (row != null) rows.add(row); // deleted since the key was read: it is not there any more
+      final String match = _rowMatch(keyRow, keyColumns);
+      keys.putIfAbsent(match, () => key);
+      order.add(match);
+    }
+    final Map<String, Map<String, dynamic>> found = {};
+    final List<String> distinct = keys.keys.toList();
+    final int step = keysPerChunk(_maxParamsPerChunk);
+    for (int i = 0; i < distinct.length; i += step) {
+      final List<FluentKey> part = [for (final String m in distinct.sublist(i, math.min(i + step, distinct.length))) keys[m]!];
+      found.addAll(await _readKeyChunk(part, keyColumns, bigFrom));
+    }
+    final List<Map<String, dynamic>> rows = [];
+    final Set<String> used = {};
+    for (int r = 0; r < keyed.length; r++) {
+      final Map<String, dynamic>? row = found[order[r]];
+      if (row == null) continue; // deleted since the keys were read: it is not there any more
+      final Map<String, dynamic> extras = {for (final MapEntry<String, dynamic> e in keyed[r].entries) if (!keyColumnNames.contains(e.key)) e.key: e.value};
+      // the same row twice (a linked row of two owners) gets its own map each time
+      rows.add(extras.isEmpty && used.add(order[r]) ? row : {...row, ...extras});
     }
     FluentProviderInternals.chunkedRows += rows.length;
     return rows;
   }
 
-  /// The row matching [where] with its big columns read in chunks; `null` when there is no such row.
-  Future<Map<String, dynamic>?> _readRowInChunks(FluentFilter where, int? bigFrom) async {
+  /// The match text of the stored key values of [row] (key row, size row and data row of one row give the same).
+  String _rowMatch(Map<String, dynamic> row, List<String> keyColumns) => _valuesKey(keyColumns, [for (final String c in keyColumns) row[c]]);
+
+  /// The rows of [keys] by match text, read again (up to [_chunkAttempts] times) while the database changes under them.
+  Future<Map<String, Map<String, dynamic>>> _readKeyChunk(List<FluentKey> keys, List<String> keyColumns, int? bigFrom) async {
     final DatabaseExecutor ex = executor;
-    final bool inTransaction = FluentTransactionScope.of(dbName) != null;
+    final FluentFilter where = _keysFilterOf(keys, stored: true);
     for (int attempt = 0; attempt < _chunkAttempts; attempt++) {
-      final int? before = inTransaction ? null : await _dataVersion(ex);
-      final Map<String, dynamic>? row = await _chunkedRow(ex, where, bigFrom);
-      if (row == null || inTransaction || before == await _dataVersion(ex)) return row;
+      final String? before = await _changeMark(ex);
+      final Map<String, Map<String, dynamic>>? rows = await _readKeyChunkOnce(ex, where, keyColumns, bigFrom);
+      if (rows != null && before == await _changeMark(ex)) return rows;
     }
     throw FluentQueryException(
-      'reading a big row of "$tableName" in chunks failed: the database changed during every one of $_chunkAttempts attempts',
+      'reading big rows of "$tableName" in chunks failed: the rows changed during every one of $_chunkAttempts attempts',
       code: FluentErrorCode.rowTooBig,
-      hint: 'The row is too big for one read on Android and was being written while it was read in chunks. Read it again, or keep large data in a file and store its path.',
+      hint: 'The rows are too big for one read on Android and were being written while they were read in chunks. Read them again, or keep large data in a file and store its path.',
     );
   }
 
-  Future<int?> _dataVersion(DatabaseExecutor ex) async => Sqflite.firstIntValue(await ex.rawQuery('PRAGMA data_version'));
-
-  /// One reading of the row: sizes first (numbers only), then the small columns, then the chunks of the big ones.
-  Future<Map<String, dynamic>?> _chunkedRow(DatabaseExecutor ex, FluentFilter where, int? bigFrom) async {
-    final List<String> columns = tableColumns.toList();
-    final int chunk = FluentProviderInternals.chunkBytes;
-    final int threshold = bigFrom ?? chunk; // a value up to this size is read with the small columns
-    final String probe = [
-      for (int i = 0; i < columns.length; i++) 'TYPEOF(${columns[i].quotedIdentifier}) AS t$i, LENGTH(CAST(${columns[i].quotedIdentifier} AS BLOB)) AS b$i, LENGTH(${columns[i].quotedIdentifier}) AS l$i',
-    ].join(', ');
-    final List<Map<String, dynamic>> sizes = await ex.rawQuery('SELECT $probe FROM ${tableName.quotedIdentifier} WHERE ${where.whereClause} LIMIT 1', _sqlArgs(where.whereArgs));
-    if (sizes.isEmpty) return null;
-    final Map<String, dynamic> size = sizes.first;
-    final List<int> big = [
-      for (int i = 0; i < columns.length; i++)
-        if ((size['t$i'] == 'text' || size['t$i'] == 'blob') && ((size['b$i'] as int?) ?? 0) > threshold) i,
-    ];
-    final List<String> small = [for (int i = 0; i < columns.length; i++) if (!big.contains(i)) columns[i]];
-    final Map<String, dynamic> row = {};
-    if (small.isNotEmpty) {
-      final List<Map<String, dynamic>> rows = _simulateWindow(await ex.query(tableName.quotedIdentifier, columns: small.quotedAll, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs), limit: 1));
-      if (rows.isEmpty) return null;
-      row.addAll(rows.first);
-    }
-    for (final int i in big) {
-      final Object? value = await _readChunks(ex, columns[i], where, isText: size['t$i'] == 'text', length: size['l$i'] as int, chunk: chunk);
-      if (value == null) return null;
-      row[columns[i]] = value;
-    }
-    return row;
+  /// A mark that moves whenever the database may have changed: `PRAGMA data_version` (commits of other connections) and,
+  /// on the main connection, `total_changes()` (changes of this connection, which `data_version` does not show).
+  /// `null` inside a transaction: its calls run one after the other and other connections cannot commit meanwhile.
+  Future<String?> _changeMark(DatabaseExecutor ex) async {
+    if (FluentTransactionScope.of(dbName) != null) return null;
+    final int? version = Sqflite.firstIntValue(await ex.rawQuery('PRAGMA data_version'));
+    if (FluentReadScope.of(dbName) != null) return '$version'; // a pooled read-only connection changes nothing itself
+    final int? own = Sqflite.firstIntValue(await ex.rawQuery('SELECT total_changes()'));
+    return '$version:$own';
   }
 
-  /// One text / blob column in chunks: [length] is its character count (text) or byte count (blob).
+  /// One reading of the rows matching [where] (a chunk of keys): sizes first, then the rows without big values in one
+  /// query, the others by set of big columns, then the chunks of each big value. `null`: a row changed under the reader
+  /// (the caller reads the chunk again).
+  Future<Map<String, Map<String, dynamic>>?> _readKeyChunkOnce(DatabaseExecutor ex, FluentFilter where, List<String> keyColumns, int? bigFrom) async {
+    final List<String> columns = tableColumns.toList();
+    final int chunk = FluentProviderInternals.chunkBytes;
+    final String probe = [
+      for (final String k in keyColumns) k.quotedIdentifier,
+      for (int i = 0; i < columns.length; i++)
+        'TYPEOF(${columns[i].quotedIdentifier}) AS "__fluent_t$i", LENGTH(CAST(${columns[i].quotedIdentifier} AS BLOB)) AS "__fluent_b$i", LENGTH(${columns[i].quotedIdentifier}) AS "__fluent_l$i"',
+    ].join(', ');
+    final List<Map<String, dynamic>> sizes = await ex.rawQuery('SELECT $probe FROM ${tableName.quotedIdentifier} WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
+    // The rows grouped by their set of big columns: each group is one query of its other columns.
+    final Map<String, ({Set<int> big, List<FluentKey> keys})> groups = {};
+    final Map<String, ({Set<int> big, Map<String, dynamic> size})> plans = {};
+    for (final Map<String, dynamic> size in sizes) {
+      final Set<int> big = _bigColumns(size, columns, bigFrom ?? chunk, _smallBytes);
+      final ({Set<int> big, List<FluentKey> keys}) group = groups.putIfAbsent((big.toList()..sort()).join(','), () => (big: big, keys: []));
+      group.keys.add(keyFromRow(size)!);
+      plans[_rowMatch(size, keyColumns)] = (big: group.big, size: size); // the group's set: one instance per group
+    }
+    final Map<String, Map<String, dynamic>> rows = {};
+    for (final ({Set<int> big, List<FluentKey> keys}) group in groups.values) {
+      final List<String> small = [for (int i = 0; i < columns.length; i++) if (!group.big.contains(i)) columns[i]]; // key columns at least
+      final FluentFilter keys = _keysFilterOf(group.keys, stored: true);
+      final List<Map<String, dynamic>> got = _simulateWindow(
+        await _readPagedRows(
+          all: () => ex.query(tableName.quotedIdentifier, columns: small.quotedAll, where: keys.whereClause, whereArgs: _sqlArgs(keys.whereArgs)),
+          paged: (int page) => ex.queryCursor(tableName.quotedIdentifier, columns: small.quotedAll, where: keys.whereClause, whereArgs: _sqlArgs(keys.whereArgs), bufferSize: page),
+          limit: group.keys.length,
+          fullRows: false,
+        ),
+      );
+      if (got.length != group.keys.length) return null; // a row went away since it was measured
+      for (final Map<String, dynamic> row in got) {
+        final String match = _rowMatch(row, keyColumns);
+        if (!identical(plans[match]?.big, group.big)) return null;
+        rows[match] = group.big.isEmpty ? row : Map<String, dynamic>.of(row);
+      }
+    }
+    for (final MapEntry<String, ({Set<int> big, Map<String, dynamic> size})> plan in plans.entries) {
+      if (plan.value.big.isEmpty) continue;
+      final Map<String, dynamic> size = plan.value.size;
+      final FluentFilter one = _keyFilterOf(keyFromRow(size), stored: true);
+      final Map<String, dynamic> row = rows[plan.key]!;
+      for (final int i in plan.value.big) {
+        final Object? value = await _readChunks(ex, columns[i], one, isText: size['__fluent_t$i'] == 'text', length: size['__fluent_l$i'] as int, chunk: chunk);
+        if (value == null) return null;
+        row[columns[i]] = value;
+      }
+    }
+    return rows;
+  }
+
+  /// The columns of one measured row ([size]) read in chunks: text / blob values over [threshold] bytes, then the
+  /// biggest other text / blob values until the rest takes at most [budget] bytes. Key columns are never chunked.
+  Set<int> _bigColumns(Map<String, dynamic> size, List<String> columns, int threshold, int budget) {
+    int bytesOf(int i) => (size['__fluent_b$i'] as int?) ?? 0;
+    final Set<int> big = {};
+    final List<int> others = [];
+    int small = 0;
+    for (int i = 0; i < columns.length; i++) {
+      final Object? type = size['__fluent_t$i'];
+      final bool cuttable = (type == 'text' || type == 'blob') && !keyColumnNames.contains(columns[i]);
+      if (cuttable && bytesOf(i) > threshold) {
+        big.add(i);
+      } else {
+        small += bytesOf(i);
+        if (cuttable) others.add(i);
+      }
+    }
+    others.sort((a, b) => bytesOf(b).compareTo(bytesOf(a)));
+    for (final int i in others) {
+      if (small <= budget) break;
+      big.add(i);
+      small -= bytesOf(i);
+    }
+    return big;
+  }
+
+  /// One text / blob column of the row matching [where] in chunks: [length] is its character count (text) or byte
+  /// count (blob); `null` when the row changed meanwhile (gone, or a value of another type): the caller reads it again.
   Future<Object?> _readChunks(DatabaseExecutor ex, String column, FluentFilter where, {required bool isText, required int length, required int chunk}) async {
     final int step = isText ? math.max(chunk ~/ 4, 1) : chunk; // SUBSTR cuts text by characters, up to four bytes each
     final StringBuffer text = StringBuffer();
@@ -180,7 +277,7 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
       } else if (part is Uint8List) {
         bytes.add(part);
       } else {
-        return null; // the value changed its type meanwhile: the caller reads the row again
+        return null; // the value changed its type meanwhile: the caller reads the rows again
       }
     }
     return isText ? text.toString() : bytes.takeBytes();

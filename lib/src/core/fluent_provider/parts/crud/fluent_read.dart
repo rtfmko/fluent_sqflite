@@ -579,7 +579,10 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// Runs a SQL statement that changes data (`INSERT` / `UPDATE` / `DELETE` / DDL) as a write and returns the number
   /// of changed rows (as reported by SQLite). `INSERT` / `UPDATE` / `DELETE` / `REPLACE` publish a change event of
   /// this table (marked with [tag]), so watchers of it re-run; DDL and PRAGMAs do not. Dart values in [arguments]
-  /// are converted with the table settings. Prefer the model calls (`save`, `updateWhere`, `deleteWhere`): raw SQL
+  /// are converted with the table settings. Statements that return rows (`PRAGMA`, `INSERT ... RETURNING`) run as
+  /// a query, so every platform accepts them; the result is `0` for a PRAGMA, the number of returned rows for a
+  /// `RETURNING` statement (read the rows with a model call). `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` / `RELEASE`
+  /// are refused with a [FluentArgumentException]: use [FluentDb.transaction]. Prefer the model calls (`save`, `updateWhere`, `deleteWhere`): raw SQL
   /// skips timestamps, soft delete and sync bookkeeping.
   ///
   /// ```dart
@@ -588,6 +591,17 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
   /// [account] runs the call in that account's database (see [FluentDb.signIn]); ignored for shared tables.
   Future<int> execute(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account}) async {
     if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => (other ?? this).execute(sql, arguments: arguments, tag: tag, policy: policy));
+    final String? control = _FluentReadOnlySql.transactionControlOf(sql);
+    if (control != null) {
+      throw FluentLog.raise(
+        FluentArgumentException(
+          'sql',
+          'execute does not run transaction control ($control): the library opens, commits and rolls back the transactions of a connection itself, and a raw $control leaves it in a state it does not know.',
+          hint: 'Run the statements inside FluentDb.transaction(() async { ... }); it commits on return and rolls back when the body throws. Nested calls use savepoints on their own.',
+        ),
+        tag: '$tableName:execute',
+      );
+    }
     // Raw SQL may write an expiry into any table of the database: every later read checks it again.
     for (final FluentProvider p in FluentDbInternals.providersOf(dbName)) {
       p.markRawWrite();
@@ -610,6 +624,24 @@ abstract final class _FluentReadOnlySql {
   static const Set<String> _writingWithoutArgument = {'OPTIMIZE', 'INCREMENTAL_VACUUM', 'WAL_CHECKPOINT', 'SHRINK_MEMORY'};
 
   static const Set<String> _writes = {'INSERT', 'UPDATE', 'DELETE', 'REPLACE'};
+
+  /// Statements that start, end or nest a transaction: the library owns the transaction of a connection.
+  static const Set<String> _transactionControl = {'BEGIN', 'COMMIT', 'END', 'ROLLBACK', 'SAVEPOINT', 'RELEASE'};
+
+  /// The transaction-control keyword [sql] starts with (`BEGIN`, `COMMIT`, ...), or `null`. Only the first token
+  /// counts, so `CREATE TRIGGER ... BEGIN ... END` and words inside other statements never match.
+  static String? transactionControlOf(String sql) {
+    final List<String> tokens = _tokens(sql);
+    return tokens.isNotEmpty && _transactionControl.contains(tokens.first) ? tokens.first : null;
+  }
+
+  /// How [FluentRead.execute] must run [sql]: a `PRAGMA` and an `INSERT` / `UPDATE` / `DELETE` / `REPLACE` with
+  /// `RETURNING` return rows, which Android refuses through `rawUpdate`, so they run as a query.
+  static bool returnsRows(String sql) {
+    final List<String> tokens = _tokens(sql);
+    if (tokens.isEmpty) return false;
+    return tokens.first == 'PRAGMA' || (_writes.contains(tokens.first) && tokens.contains('RETURNING'));
+  }
 
   /// Why [sql] is not one read-only statement, or `null` when it is.
   static String? whyNotReadOnly(String sql) {

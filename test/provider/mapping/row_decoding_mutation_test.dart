@@ -99,6 +99,7 @@ void main() {
   group('old three-digit ISO text', () {
     Future<List<Object?>> readAndFix(_Provider p, String column) async {
       await p.findAll();
+      await db.settle(); // issues arrive through a stream
       final issues = db.issues.where((i) => i.kind == FluentIssueKind.mappingValue && i.title.contains('three-digit') && (i.fix ?? '').contains('"$column"')).toList();
       expect(issues, hasLength(1), reason: 'reported once per column');
       final String fix = issues.single.fix ?? '';
@@ -121,6 +122,7 @@ void main() {
       await p.save(p.row({'loc': DateTime(2026, 1, 1, 12), 'utc': DateTime.utc(2026, 1, 1, 12)}));
       await p.execute("UPDATE isot SET loc = '2026-01-01T12:00:00.250', utc = '2026-01-01T12:00:00.250Z'");
       await p.findAll();
+      await db.settle(); // issues arrive through a stream
       final issues = db.issues.where((i) => i.kind == FluentIssueKind.mappingValue && i.title.contains('three-digit')).toList();
       expect(issues.where((i) => (i.fix ?? '').contains('"loc"')), hasLength(1));
       expect(issues.where((i) => (i.fix ?? '').contains('"utc"')), hasLength(1));

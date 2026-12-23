@@ -14,7 +14,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common/sqflite.dart' show OpenDatabaseOptions, databaseFactory;
 
-import '../../helpers/platform.dart' show desktopOnly;
+import '../../helpers/faults.dart';
 
 class Order extends FluentStorable {
   Order({this.id, required this.status, this.photo});
@@ -597,7 +597,7 @@ void main() {
       expect(await todos.pendingChanges(), 1, reason: 'the deletion is sent');
     });
 
-    test('a worker that cannot get the write lock gives way (skipped: appActive), nothing is lost', skip: desktopOnly('on Android a locked file fails the worker\'s open (database is locked at PRAGMA journal_mode), not its first write: reported as an error, not appActive (KNOWN_BUGS.md)'), () async {
+    test('a worker that cannot get the write lock gives way (skipped: appActive), nothing is lost', () async {
       final String name = db.name;
       await start(setupOf([orderRoute()]));
       await orders.save(Order(id: 1, status: 'a'));
@@ -617,6 +617,98 @@ void main() {
       expect(calls, isEmpty);
       expect((await FluentDb.runSync(worker, budget: const Duration(seconds: 20))).sent, 1);
     });
+
+    /// A worker whose open of the database fails with [kind] (the first openDatabase call of the file fails), then works.
+    Future<({FluentSyncRunReport failed, FluentSyncRunReport after})> workerWithFailedOpen(FaultKind kind) async {
+      final String name = db.name;
+      await start(setupOf([orderRoute()]));
+      await orders.save(Order(id: 1, status: 'a'));
+      await sync!.stop();
+      await FluentDb.close();
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      addTearDown(faults.uninstall);
+      FluentSyncSetup worker() => FluentSyncSetup(groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()])], routes: [orderRoute()]);
+      faults.failNth(0, where: (c) => c.method == 'openDatabase', kind: kind);
+      final FluentSyncRunReport failed = await FluentDb.runSync(worker, budget: const Duration(seconds: 20));
+      expect(faults.injected, hasLength(1), reason: 'the open failed once');
+      expect(FluentDb.isOpen(), isFalse, reason: 'the worker closed what it opened');
+      final FluentSyncRunReport after = await FluentDb.runSync(worker, budget: const Duration(seconds: 20));
+      return (failed: failed, after: after);
+    }
+
+    test('a database busy for a moment when the worker opens it is waited for (the native open is tried again): the run sends', () async {
+      final String name = db.name;
+      await start(setupOf([orderRoute()]));
+      await orders.save(Order(id: 1, status: 'a'));
+      await sync!.stop();
+      await FluentDb.close();
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      addTearDown(faults.uninstall);
+      faults.failNth(0, where: (c) => c.method == 'openDatabase', kind: FaultKind.busy);
+      final FluentSyncRunReport r = await FluentDb.runSync(() => FluentSyncSetup(groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()])], routes: [orderRoute()]), budget: const Duration(seconds: 20));
+      expect(faults.injected, hasLength(1));
+      expect((r.skipped, r.sent), (null, 1), reason: '${r.errors}');
+      expect(calls, ['orders:1:a']);
+    });
+
+    test('a database that stays locked when the worker opens it gives way (skipped: appActive) within the worker limit, no error, nothing is lost', () async {
+      final String name = db.name;
+      await start(setupOf([orderRoute()]));
+      await orders.save(Order(id: 1, status: 'a'));
+      await sync!.stop();
+      await FluentDb.close();
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      addTearDown(faults.uninstall);
+      FluentSyncSetup worker() => FluentSyncSetup(groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()])], routes: [orderRoute()]);
+      faults.failWhere((c) => c.method == 'openDatabase', kind: FaultKind.busy);
+      final FluentSyncRunReport failed = await FluentDb.runSync(worker, budget: const Duration(seconds: 20));
+      expect((failed.skipped, failed.sent, failed.retryLater), (FluentSyncSkip.appActive, 0, false), reason: '${failed.errors}');
+      expect(failed.errors, isEmpty);
+      expect(FluentDb.isOpen(), isFalse, reason: 'the worker closed what it opened');
+      faults.heal();
+      expect((await FluentDb.runSync(worker, budget: const Duration(seconds: 20))).sent, 1, reason: 'the next run sends the change');
+      expect(calls, ['orders:1:a'], reason: 'sent once, by the run after the lock: nothing was lost or sent twice');
+    });
+
+    /// A worker whose open meets a lock in the first PRAGMA of the open (as on Android while another connection switches the file to WAL):
+    /// [times] busy answers (null: always), with the open's busy_timeout shortened to 100 ms.
+    Future<FluentSyncRunReport> workerWithBusyPragma({int? times}) async {
+      final String name = db.name;
+      await start(setupOf([orderRoute()]));
+      await orders.save(Order(id: 1, status: 'a'));
+      await sync!.stop();
+      await FluentDb.close();
+      final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
+      addTearDown(faults.uninstall);
+      FluentSyncSetup worker() => FluentSyncSetup(
+        groups: [FluentGroup(dbKey: FluentDbKey(name), providerList: [OrderProvider(), TodoProvider()], config: const FluentDbConfig(busyTimeout: Duration(milliseconds: 100)))],
+        routes: [orderRoute()],
+      );
+      faults.failWhere((c) => (c.sql ?? '').contains('PRAGMA synchronous'), times: times, kind: FaultKind.busy);
+      return FluentDb.runSync(worker, budget: const Duration(seconds: 20));
+    }
+
+    test('a lock that is gone within busy_timeout is waited for: the worker opens and sends', () async {
+      final FluentSyncRunReport r = await workerWithBusyPragma(times: 2);
+      expect((r.skipped, r.sent), (null, 1), reason: '${r.errors}');
+      expect(r.errors, isEmpty);
+    });
+
+    test('a lock that stays past busy_timeout still gives way (skipped: appActive), no error', () async {
+      final FluentSyncRunReport r = await workerWithBusyPragma();
+      expect((r.skipped, r.sent, r.retryLater), (FluentSyncSkip.appActive, 0, false), reason: '${r.errors}');
+      expect(r.errors, isEmpty);
+    });
+
+    for (final FaultKind kind in [FaultKind.ioError, FaultKind.full, FaultKind.readOnly]) {
+      test('a worker open that fails with ${kind.name} stays an error (not appActive) and the run is retried later', () async {
+        final r = await workerWithFailedOpen(kind);
+        expect(r.failed.skipped, isNull);
+        expect(r.failed.errors, isNotEmpty);
+        expect(r.failed.retryLater, isTrue);
+        expect(r.after.sent, 1, reason: 'the next run works');
+      });
+    }
   });
 
   group('reachability', () {
@@ -635,10 +727,11 @@ void main() {
       expect(await FluentReachability.check(() async => throw StateError('x')).probe(), isFalse);
     });
 
-    test('stream: true before the first value, then the last one', () async {
+    test('stream: true before the first value, then the last one (while the engine listens)', () async {
       final StreamController<bool> c = StreamController<bool>();
       addTearDown(c.close);
       final FluentReachability r = FluentReachability.stream(c.stream);
+      final StreamSubscription<bool> engine = fluentReachabilityChanges(r)!.listen((_) {}); // as the engine does
       expect(await r.probe(), isTrue);
       c.add(false);
       await quiet();
@@ -646,6 +739,8 @@ void main() {
       c.add(true);
       await quiet();
       expect(await r.probe(), isTrue);
+      await engine.cancel();
+      expect(c.hasListener, isFalse, reason: 'let go with the last listener');
     });
   });
 }

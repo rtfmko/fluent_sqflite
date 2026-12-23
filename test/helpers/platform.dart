@@ -3,8 +3,10 @@
 /// exists on one side only; never to hide a failure of the library.
 library;
 
-import 'package:sqflite_common/sqflite.dart' show databaseFactory, inMemoryDatabasePath;
+import 'package:flutter_test/flutter_test.dart' show setUpAll;
+import 'package:sqflite_common/sqflite.dart' show databaseFactory, databaseFactoryOrNull, inMemoryDatabasePath;
 import 'package:sqflite_common/sqlite_api.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryFfi, sqfliteFfiInit;
 
 /// Whether the tests run on the platform's sqflite (a phone or simulator) instead of FFI.
 const bool onPlatform = bool.fromEnvironment('FLUENT_TEST_PLATFORM');
@@ -33,3 +35,19 @@ Future<bool>? _hasFts5;
 
 /// The module `FluentFullText.auto` picks on this SQLite: `fts5`, or `fts4` where FTS5 is missing.
 Future<String> autoFullTextModule() async => await hasFts5() ? 'fts5' : 'fts4';
+
+/// For tests whose worker isolates share the app's process (a stand-in for a background worker, which is another
+/// process): the app's connections use sqflite FFI like the isolates do, on the same databases path. On a phone the
+/// platform's sqflite hands an isolate the app's native connection (its close closes the app's) and the isolate's FFI
+/// SQLite is a second SQLite build on one file; with one build everywhere the lock and WAL behaviour is the one the test
+/// is about (a real worker, another process, is checked in `fluent_sqflite_background`). Call after `setUpFluentTests()`;
+/// does nothing on the desktop, which is FFI already.
+void useFfiOnPlatform() {
+  setUpAll(() async {
+    if (!onPlatform) return;
+    final String path = await databaseFactory.getDatabasesPath();
+    sqfliteFfiInit();
+    databaseFactoryOrNull = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(path);
+  });
+}

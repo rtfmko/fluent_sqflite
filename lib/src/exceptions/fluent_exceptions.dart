@@ -72,6 +72,10 @@ enum FluentErrorCode {
   /// SQLite rejected the statement (syntax error, unknown column, ...).
   sqlError,
 
+  /// SQLite ended the transaction itself (a statement with `ROLLBACK` conflict handling, a trigger's
+  /// `RAISE(ROLLBACK, ...)`): everything the transaction wrote is gone, also when the error was caught inside it.
+  transactionRolledBack,
+
   /// A row is too big to read on this platform: Android reads rows through a 2 MB `CursorWindow`, so a row holding a
   /// value near that size is stored but cannot be read back there.
   rowTooBig,

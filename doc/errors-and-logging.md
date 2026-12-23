@@ -17,7 +17,7 @@ Every error is a `FluentException` with:
 | `FluentSchemaException` | `schemaConflict`, `migrationFailed` |
 | `FluentArgumentException` | `invalidArgument`, `invalidKey`, `unsupportedValue` |
 | `FluentConstraintException` | `uniqueViolation`, `foreignKeyViolation`, `notNullViolation`, `checkViolation` |
-| `FluentQueryException` | `sqlError`, `noSuchTable`, `readOnly`, `databaseCorrupt` (a damaged file found after the start), `rowTooBig` (a row over Android's 2 MB `CursorWindow`) |
+| `FluentQueryException` | `sqlError`, `noSuchTable`, `readOnly`, `databaseCorrupt` (a damaged file found after the start), `transactionRolledBack` (SQLite ended the transaction itself, see Transactions in the writing guide), `rowTooBig` (a row over Android's 2 MB `CursorWindow`) |
 | `FluentRelationException` | `invalidRelation` |
 | `FluentSyncException` | `syncFailed`, `apiError` (`statusCode`), `syncNotSupported` |
 | `FluentCancelledException` | `engineClosed`, `syncCancelled` |
@@ -59,7 +59,7 @@ is slower than a blob because `SUBSTR` counts characters). For a table that hold
 first attempt: `FluentTableConfig(bigValueBytes: 1024 * 1024)` (or `FluentDbConfig` / `FluentConfig`, table over database
 over global; `FluentDb.configure(FluentConfig(bigValueBytes: …))` changes it while the app runs). A read of whole rows
 then goes by key at once and only the values over that size are cut into chunks: a few more queries per row, so keep it
-`null` (the default: whole row first, free when it fits) for tables whose rows are small.
+`null` (the default: whole row first, free when it fits) for tables whose rows are small. Values over `bigValueBytes` are chunked, and so are the largest values of a row whose values together exceed about 1 MB (2 × chunkBytes), however high `bigValueBytes` is set. Relation reads use the same fallback.
 
 Errors always arrive through the returned `Future` / `Stream` (never thrown synchronously). The full list of codes
 with fixes is in [doc/ai/error-codes.md](ai/error-codes.md).

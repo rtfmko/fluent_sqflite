@@ -31,8 +31,8 @@ logging, diagnostics and tuner settings in `diagnostics.dart`.
 - Default key: auto-increment `id`. Save with `id: null` to generate it; read it back with `model.primaryKeyValue`.
   Composite keys: override `primaryKeys`, address rows with `FluentKey({'a': 1, 'b': 'x'})` or `model.key`.
 - Every enum field needs `enumValues` (`{'status': Status.values}`) to come back as the enum (stored by name).
-- Add a static factory with the body of `fromJson` and return it from `isolateFromJson`: big lists are then
-  mapped in a background isolate only with `isolateMapping: always` (default `never`; measured slower for light models). It must not use the provider.
+- Big lists are turned into models in slices across frames (`sliceAfterRows`, `frameBudget`); there is no background isolate
+  (`isolateFromJson` / `isolateMapping` were removed in 2.0.0-dev.8.1).
 - Call `await FluentDb.init([...])` once, before any database call, after `WidgetsFlutterBinding.ensureInitialized()`.
   Every provider used by a relation must be in the same `FluentGroup`.
 - One model type per table. If the same type must live in two tables, give each its own subtype
@@ -89,9 +89,6 @@ class PostProvider extends FluentProvider<Post> {
 
   @override
   Post fromJson(Map<String, dynamic> json) => Post.fromJson(json);
-
-  @override
-  Post Function(Map<String, dynamic> json)? get isolateFromJson => Post.fromJson;
 }
 ```
 

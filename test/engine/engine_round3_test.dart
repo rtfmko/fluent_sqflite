@@ -5,7 +5,6 @@
 library;
 
 import 'dart:async';
-import 'dart:isolate';
 
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
@@ -465,71 +464,6 @@ void main() {
       expect(FluentEngine().stats.completed, before);
     });
   });
-
-  group('isolate mapping retries after a failure', () {
-    final List<ReceivePort> ports = [];
-    tearDown(() {
-      for (final ReceivePort port in ports) {
-        port.close();
-      }
-      ports.clear();
-    });
-
-    late _IsolateProvider provider;
-
-    Future<void> openItems() async {
-      db = FluentTestDb(name: 'r3_isolate_${DateTime.now().microsecondsSinceEpoch}', persistent: true);
-      provider = _IsolateProvider(ports);
-      await db.open([provider], fluentConfig: const FluentConfig(isolateMapping: FluentIsolateMapping.always));
-      await provider.saveAll([for (int i = 1; i <= 120; i++) _Item(id: i, name: 'n$i')]);
-      await db.settle();
-    }
-
-    Future<String> readBatch() async {
-      final List<_Item> all = await provider.findAll(orderBy: 'id');
-      expect([for (final _Item i in all) i.id], [for (int i = 1; i <= 120; i++) i], reason: 'every batch is complete and ordered, whatever isolate built it');
-      return all.first.builtIn;
-    }
-
-    Iterable<FluentIssue> fallbacks() => db.issues.where((i) => i.kind == FluentIssueKind.isolateFallback);
-
-    test('after one failure the next batches are mapped on the UI isolate, then the isolate is tried again and works', () async {
-      await openItems();
-      expect(await readBatch(), startsWith('fluent_sqflite:'), reason: 'works at first');
-      provider.broken = true;
-      expect(await readBatch(), isNot(startsWith('fluent_sqflite:')), reason: 'the failing batch falls back to the UI isolate');
-      await db.settle();
-      expect(fallbacks(), hasLength(1));
-      expect(fallbacks().single.title, contains('next 2 batch'));
-      provider.broken = false; // the failure was temporary
-      expect(await readBatch(), isNot(startsWith('fluent_sqflite:')), reason: 'pause: batch 1 of 2');
-      expect(await readBatch(), isNot(startsWith('fluent_sqflite:')), reason: 'pause: batch 2 of 2');
-      expect(await readBatch(), startsWith('fluent_sqflite:'), reason: 'tried again, and it works');
-      await db.settle();
-      expect(fallbacks().map((i) => i.title), [contains('next 2 batch'), contains('background isolate again')]);
-      expect(await readBatch(), startsWith('fluent_sqflite:'), reason: 'stays on');
-      await db.settle();
-      expect(fallbacks(), hasLength(2));
-    });
-
-    test('a failure that stays doubles the pause (2, 4, 8 batches), the results stay right', () async {
-      await openItems();
-      provider.broken = true;
-      final List<int> pauses = [];
-      for (int round = 0; round < 3; round++) {
-        await readBatch(); // fails: a pause starts
-        await db.settle();
-        pauses.add(int.parse(RegExp(r'next (\d+) batch').firstMatch(fallbacks().last.title)!.group(1)!));
-        final int reported = fallbacks().length;
-        for (int i = 0; i < pauses.last; i++) {
-          expect(await readBatch(), isNot(startsWith('fluent_sqflite:')));
-        }
-        await db.settle();
-        expect(fallbacks().length, reported, reason: 'no new report during the pause');
-      }
-      expect(pauses, [2, 4, 8]);
-    });
-  });
 }
 
 /// A provider whose mapping callback (it runs inside the read task) tries to close the database.
@@ -546,46 +480,5 @@ class _CloseOnMap extends DynamicProvider {
       unawaited(FluentDb.close().then((_) => callbackResult = 'ignored'));
     }
     return super.fromJson(json);
-  }
-}
-
-class _Item extends FluentStorable {
-  _Item({this.id, required this.name, this.builtIn = ''});
-
-  final int? id;
-  final String name;
-  final String builtIn;
-
-  @override
-  Map<String, dynamic> buildJson() => {'id': id, 'name': name};
-
-  /// The isolate factory: static, no provider access.
-  static _Item fromJson(Map<String, dynamic> json) => _Item(id: json['id'] as int?, name: json['name'] as String, builtIn: Isolate.current.debugName ?? 'main');
-}
-
-/// Items whose isolate factory can be made unsendable (a closure over a port), to make the isolate fail on demand.
-class _IsolateProvider extends FluentProvider<_Item> {
-  _IsolateProvider(this._ports);
-
-  final List<ReceivePort> _ports;
-
-  /// While true, the isolate factory cannot be sent to a background isolate.
-  bool broken = false;
-
-  @override
-  String get tableName => 'items';
-
-  @override
-  _Item get modelSample => _Item(id: 0, name: '');
-
-  @override
-  _Item fromJson(Map<String, dynamic> json) => _Item.fromJson(json);
-
-  @override
-  _Item Function(Map<String, dynamic> json)? get isolateFromJson {
-    if (!broken) return _Item.fromJson;
-    final ReceivePort port = ReceivePort();
-    _ports.add(port);
-    return (Map<String, dynamic> json) => _Item.fromJson({...json, 'port': port.sendPort});
   }
 }

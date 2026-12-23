@@ -15,13 +15,31 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
     final FluentReachability? r = setup.reachability;
     if (r == null) return true;
     bool ok = await _safe(r.probe, false);
-    // Back from offline: online must hold for stableFor (flapping networks).
+    // Back from offline: online must hold for stableFor (flapping networks). Library time (a test moves the clock),
+    // and stop() ends the wait at once (it waits for this run).
     if (ok && _online == false && !force && setup.stableFor > Duration.zero) {
-      await Future<void>.delayed(setup.stableFor);
+      final Completer<void> held = Completer<void>();
+      _stableWait?.cancel();
+      _stableWait = FluentClockAlarm(FluentClock.millis + setup.stableFor.inMilliseconds, held.complete, tag: 'sync:stableFor');
+      _stableDone = held;
+      await held.future;
+      _stableWait = null;
+      _stableDone = null;
+      if (_stopped) return false;
       ok = await _safe(r.probe, false);
     }
+    if (_stopped) return false;
     _setOnline(ok);
     return ok;
+  }
+
+  /// Ends a running stableFor wait of [_reachable] now (stop).
+  void _endStableWait() {
+    _stableWait?.cancel();
+    _stableWait = null;
+    final Completer<void>? done = _stableDone;
+    _stableDone = null;
+    if (done != null && !done.isCompleted) done.complete();
   }
 
   void _setOnline(bool online) {

@@ -46,8 +46,8 @@ class FluentSqlExpression {
 /// * [Uint8List] → a blob literal (`X'0aff'`),
 /// * [String] → single-quoted with quotes escaped,
 /// * [DateTime] → milliseconds since epoch (the same storage the library uses for dates),
-/// * [Enum] → its name, [FluentSqlExpression] → `(expression)`.
-String fluentSqlLiteral(Object? value) {
+/// * [Enum] → its name, or its index with [enumsAsNames] `false` (`FluentTableConfig.storeEnumsAsNames`), [FluentSqlExpression] → `(expression)`.
+String fluentSqlLiteral(Object? value, {bool enumsAsNames = true}) {
   if (value == null) return 'NULL';
   if (value is FluentSqlExpression) return '(${value.sql})';
   if (value is bool) return value ? '1' : '0';
@@ -55,7 +55,7 @@ String fluentSqlLiteral(Object? value) {
   if (value is num) return value.toString();
   if (value is Uint8List) return "X'${[for (final int b in value) b.toRadixString(16).padLeft(2, '0')].join()}'";
   if (value is DateTime) return value.millisecondsSinceEpoch.toString();
-  if (value is Enum) return _quoteText(value.name);
+  if (value is Enum) return enumsAsNames ? _quoteText(value.name) : value.index.toString();
   return _quoteText(value.toString());
 }
 

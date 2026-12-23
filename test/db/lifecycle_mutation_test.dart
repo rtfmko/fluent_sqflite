@@ -418,6 +418,45 @@ void main() {
       expect(await p.count(), 1);
     });
 
+    bool pragmaOf(String name, SqlCall c) => (c.method == 'execute' || c.method == 'query') && (c.sql ?? '').contains('PRAGMA $name');
+
+    for (final String pragma in ['synchronous', 'cache_size', 'busy_timeout', 'foreign_keys']) {
+      test('a busy file at PRAGMA $pragma of the open is retried until it works', () async {
+        final DynamicProvider p = items('open_$pragma');
+        faults.failWhere((c) => pragmaOf(pragma, c), times: 2, kind: FaultKind.busy);
+        await FluentDb.init([FluentGroup(dbKey: FluentDbKey(name('o_$pragma')), providerList: [p])]);
+        expect(faults.injected, hasLength(2));
+        await p.save(p.row({'t': 'x'}));
+        expect(await p.count(), 1);
+      });
+    }
+
+    test('the open waits between tries with the busy sleep; the default waits without a limit, so a test gives up at the test cap (no real time spent)', () async {
+      final Future<void> Function(Duration) real = fluentBusySleep;
+      final List<Duration> sleeps = [];
+      fluentBusySleep = (Duration d) async => sleeps.add(d);
+      addTearDown(() => fluentBusySleep = real);
+      faults.failWhere((c) => pragmaOf('synchronous', c), kind: FaultKind.busy);
+      await expectLater(
+        FluentDb.init([FluentGroup(dbKey: FluentDbKey(name('o_fake')), providerList: [items('o_fake')])]),
+        throwsA(isA<FluentException>()),
+      );
+      expect(sleeps, isNotEmpty);
+      expect(sleeps.fold(Duration.zero, (Duration a, Duration b) => a + b), busyWaitCap, reason: 'bounded in tests: a lock that never goes away ends the start at the cap');
+      expect(sleeps.every((d) => d > Duration.zero && d <= const Duration(milliseconds: 200)), isTrue);
+    });
+
+    for (final FaultKind kind in [FaultKind.ioError, FaultKind.full, FaultKind.readOnly]) {
+      test('${kind.name} at an open PRAGMA is not retried: one try, a typed error', () async {
+        faults.failWhere((c) => pragmaOf('synchronous', c), kind: kind);
+        await expectLater(
+          FluentDb.init([FluentGroup(dbKey: FluentDbKey(name('o_${kind.name}')), providerList: [items('o_${kind.name}')])]),
+          throwsA(isA<FluentException>()),
+        );
+        expect(faults.injected, hasLength(1));
+      });
+    }
+
     test('a file that stays busy past busyTimeout fails the start instead of waiting forever', () async {
       final DynamicProvider p = items('jm_forever');
       faults.failWhere(setsJournal, kind: FaultKind.busy);

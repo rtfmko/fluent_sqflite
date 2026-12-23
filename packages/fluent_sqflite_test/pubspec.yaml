@@ -17,8 +17,8 @@ dependencies:
   # Uses the library's internals (clock, registry reset): always the same version.
   fluent_sqflite:
     path: ../..
-  sqflite: ^2.4.6
-  sqflite_common_ffi: ^2.4.5
+  sqflite: ^2.4.8
+  sqflite_common_ffi: ^2.4.8
 
 dev_dependencies:
   flutter_lints: ^6.0.0

@@ -339,7 +339,7 @@ void main() {
       expect(await stateOf('a'), FluentAccountState.active, reason: 'the new account stays');
       expect(await FluentDb.count<Order>(), 1);
       expect(await FluentAccountRegistry.instance.drainKeysOf('a'), isEmpty);
-      expect(routeIds.where((id) => id.contains('\u0000')), isEmpty, reason: 'accountRoutes never sees an internal key');
+      expect(routeIds.where((id) => id.contains('\u0000') || id.contains('\u0001')), isEmpty, reason: 'accountRoutes never sees an internal key');
     });
 
     test('twice: two copies drain at once, each from its own file, entries never mixed', () async {
@@ -482,9 +482,10 @@ void main() {
       expect(FluentDb.isOpen(dbKey: FluentDbKey(dbOf(copy))), isTrue, reason: 'opened for its own key: no account mismatch');
     });
 
-    test('ids with NUL are refused; a drain key cannot be signed in or switched to', () async {
+    test('ids with NUL or SOH are refused; a drain key cannot be signed in or switched to', () async {
       await init();
       await expectLater(FluentDb.signIn('x\u0000y'), failsWith(FluentErrorCode.invalidArgument));
+      await expectLater(FluentDb.signIn('x\u0001y'), failsWith(FluentErrorCode.invalidArgument));
       await expectLater(FluentDb.signIn(copy), failsWith(FluentErrorCode.unknownAccount));
       await expectLater(FluentDb.switchTo(copy), failsWith(FluentErrorCode.unknownAccount));
     });

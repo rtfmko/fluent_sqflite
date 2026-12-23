@@ -105,7 +105,7 @@ void main() {
     // Not exported (src/internal.dart only), or only reached through a documented member (enum behind FluentUpdate.*, …).
     const Set<String> notForAgents = {
       'FluentAnalyzer', 'FluentEngine', 'FluentLog', 'FluentSqlSanitizer', 'FluentTableStatsTracker', 'FluentTask',
-      'FluentTuner', 'FluentTypeCodecs', 'FluentClockTimer', 'FluentClockAlarm', 'TableHelper', 'FluentTouchedTable', 'FluentTransactionScope', 'FluentReadScope',
+      'FluentTuner', 'FluentTypeCodecs', 'FluentClockTimer', 'FluentClockAlarm', 'TableHelper', 'FluentTouchedTable', 'FluentTransactionScope', 'FluentReadScope', 'FluentBusyWait',
       'FluentAggregateFunction', 'FluentQueryCost', 'FluentUpdateOperation', 'FluentValueKind', 'FluentMigrationPlanCallback',
     };
     final List<String> missing = [];

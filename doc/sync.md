@@ -240,7 +240,7 @@ final List<FluentOutboxEntry<Object?>> queue = await sync.entries(); // every en
   repeats by it.
 * **Reachability without plugins.** Dart cannot hear the system's network changes without a plugin, so the engine
   asks only when something waits and only in the foreground: `host` opens a TCP connection (nothing is sent), `check`
-  is your own call, `stream` takes your plugin's values. Offline waits grow from `offlineRetry` (5 s) to 5 min;
+  is your own call, `stream` takes your plugin's values. `FluentReachability.stream` is listened to while auto sync runs (and for a worker run); a restart listens again, so pass a broadcast stream (`stream.asBroadcastStream()`) or create the stream in the `autoSync` builder. Offline waits grow from `offlineRetry` (5 s) to 5 min;
   `stableFor` (2 s) guards against flapping networks. Without `reachability`, a run whose calls get no answer marks it
   offline.
 * **Retention.** Sent entries stay listed `keepSent` (7 days), dead / discarded ones `keepDead` (30 days); purged by the
@@ -271,17 +271,22 @@ final List<FluentOutboxEntry<Object?>> queue = await sync.entries(); // every en
 
 `FluentDb.runSync(syncSetup, budget: ...)` runs one sync in any isolate (a `workmanager` task, a background fetch) and
 closes the databases. The package `fluent_sqflite_background` registers it with WorkManager / BGTaskScheduler.
+A worker opens its own connections; its close never touches the app's. A file the platform does not open (iOS before the
+first unlock) ends the run with `retryLater: true`.
 
 * **One executor at a time.** While `autoSync` runs in the foreground the app holds a claim to sync, renewed every
   `leaseRenewEvery` (2 min) for `leaseFor` (5 min) with one single-row statement, and only while auto sync runs. A
-  worker that finds a live claim does nothing (`skipped: appActive`). A killed app never has to clear it: the claim
+  worker that finds a live claim does nothing (`skipped: appActive`); so does one that finds the database file locked when it opens it (the app or another connection holds it; debug log only, no retry inside the run: the next try is the worker's next period, and a lock held by something other than the app skips every run until released). A killed app never has to clear it: the claim
   runs out. An app that starts while a worker runs asks it to hand over: the worker finishes its call and stops.
   Entries a sync is sending are leased too: a worker killed during a call leaves its entry, sent again (same key)
   after the lease runs out.
-* **Both may write at once.** WAL lets reads and writes go on together; `busy_timeout` makes a write wait for the
-  other's short transaction instead of failing. A lock held longer is tried again (4 tries in all) while a signal next
-  to the file makes the worker yield before its next call: the app's writes come first. Only a lock that never goes
-  away fails, with the transient `databaseBusy`. Two isolates starting at once on a new schema migrate it once.
+* **Both may write at once.** WAL lets reads and writes go on together; a write waits for the other's transaction
+  instead of failing (`FluentDbConfig.busyTimeout`: by default as long as it takes, with a `databaseLocked` warning
+  after 5 s; with a limit it fails with the transient `databaseBusy` after that time). SQLite itself waits only 100 ms
+  at a time; the rest of the wait runs in Dart, so a worker isolate in the same process can commit meanwhile. While
+  the app waits, a signal next to the file makes the worker yield before its next call: the app's writes come first.
+  A worker never waits past its run budget, and without a `busyTimeout` at most 3 s: it gives way (`skipped: appActive`). Two isolates starting at once on a
+  new schema migrate it once.
 * **A worker only syncs.** It changes no schema (a file the app has not migrated yet is skipped: `schemaOutdated`),
   starts no telemetry, hints, tuner or read pool, and deletes nothing (no start-up clean-up, trash or archive purge,
   no timers); deletions the server sends are kept and applied by the app on its next start. An app started again

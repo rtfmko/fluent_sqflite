@@ -24,38 +24,6 @@ class _Upper extends FluentConverter<String, String> {
   String fromSql(String value) => value.toLowerCase();
 }
 
-class Reading extends FluentStorable {
-  Reading({this.id, required this.label, required this.value, required this.at});
-
-  final int? id;
-  final String label;
-  final double value;
-  final DateTime at;
-
-  static Reading fromJson(Map<String, dynamic> json) => Reading(id: json['id'] as int?, label: json['label'] as String, value: (json['value'] as num).toDouble(), at: json['at'] as DateTime);
-
-  @override
-  Map<String, dynamic> buildJson() => {'id': id, 'label': label, 'value': value, 'at': at};
-}
-
-class ReadingProvider extends FluentProvider<Reading> {
-  ReadingProvider({this.withFactory = true});
-
-  final bool withFactory;
-
-  @override
-  String get tableName => 'readings';
-
-  @override
-  Reading get modelSample => Reading(label: '', value: 0, at: DateTime(2000));
-
-  @override
-  Reading fromJson(Map<String, dynamic> json) => Reading.fromJson(json);
-
-  @override
-  Reading Function(Map<String, dynamic> json)? get isolateFromJson => withFactory ? Reading.fromJson : null;
-}
-
 enum _Mood { on, off }
 
 class _Item extends FluentStorable {
@@ -86,9 +54,6 @@ class _Pattern extends FluentStorable {
   RegExp regex;
 
   @override
-  FluentTableConfig get tableConfig => const FluentTableConfig(isolateMapping: FluentIsolateMapping.always);
-
-  @override
   Map<String, dynamic> buildJson() => {'id': id, 'regex': regex};
 }
 
@@ -103,9 +68,6 @@ class _PatternProvider extends FluentProvider<_Pattern> {
 
   @override
   _Pattern fromJson(Map<String, dynamic> json) => _patternFromJson(json);
-
-  @override
-  _Pattern Function(Map<String, dynamic> json)? get isolateFromJson => _patternFromJson;
 }
 
 class _Task extends FluentStorable {
@@ -206,8 +168,7 @@ class _RecordingTagProvider extends TagProvider {
 void main() {
   setUpFluentTests();
 
-  // Edge cases of the row mapping: damaged and stale type metadata, converter columns with tags, isolate mapping
-  // settings and the hint to add an isolateFromJson.
+  // Edge cases of the row mapping: damaged and stale type metadata, converter columns with tags.
   group('mapping_edges', () {
     late FluentTestDb db;
 
@@ -313,52 +274,6 @@ void main() {
         expect([b['flag'], b['at'], b['word']], [false, DateTime.fromMillisecondsSinceEpoch(2000), null]);
       });
     });
-
-    group('isolate mapping', () {
-      Future<void> fill(ReadingProvider p, int n) => p.saveAll([for (int i = 1; i <= n; i++) Reading(id: i, label: 'r$i', value: i / 4, at: DateTime.utc(2030, 1, 1, 0, 0, i))]);
-
-      test('always without an isolateFromJson maps on the UI isolate and suggests the factory once, with code to paste', () async {
-        final ReadingProvider p = ReadingProvider(withFactory: false);
-        await db.open([p], fluentConfig: const FluentConfig(isolateMapping: FluentIsolateMapping.always));
-        await fill(p, 5);
-        final List<Reading> found = await p.findAll(orderBy: 'id');
-        expect(found.map((Reading r) => r.label), ['r1', 'r2', 'r3', 'r4', 'r5']);
-        final FluentIssue issue = issuesOf(FluentIssueKind.isolate).single;
-        expect(issue.details, contains('has no isolateFromJson'));
-        expect(issue.code, contains('get isolateFromJson => Reading.fromJson'));
-        await p.findAll();
-        expect(issuesOf(FluentIssueKind.isolate), hasLength(1), reason: 'a hint is given once per run');
-      });
-
-      test('always with a factory, never and smart all return equal models', () async {
-        final Map<String, List<Reading>> results = {};
-        for (final FluentIsolateMapping mode in FluentIsolateMapping.values) {
-          db = FluentTestDb(name: 'miso_${mode.name}_${DateTime.now().microsecondsSinceEpoch}');
-          final ReadingProvider p = ReadingProvider();
-          await db.open([p], fluentConfig: FluentConfig(isolateMapping: mode));
-          await fill(p, 40);
-          results[mode.name] = await p.findAll(orderBy: 'id');
-          await db.close();
-        }
-        expect(results.length, FluentIsolateMapping.values.length);
-        final List<Reading> base = results.values.first;
-        expect(base, hasLength(40));
-        for (final List<Reading> other in results.values) {
-          expect(other.map((Reading r) => r.buildJson().toString()).toList(), base.map((Reading r) => r.buildJson().toString()).toList());
-        }
-        expect(base.first.at, DateTime.utc(2030, 1, 1, 0, 0, 1));
-        expect(base.first.at.isUtc, isTrue);
-        expect(base.last.value, 10.0);
-      });
-
-      test('never: nothing to suggest and nothing runs in a background isolate', () async {
-        final ReadingProvider p = ReadingProvider(withFactory: false);
-        await db.open([p]);
-        await fill(p, 3);
-        await p.findAll();
-        expect(issuesOf(FluentIssueKind.isolate), isEmpty, reason: 'never: nothing to suggest');
-      });
-    });
   });
 
   // Regression tests of the mapping audit (MAP-1 ... MAP-9).
@@ -436,7 +351,6 @@ void main() {
           );
         }
       });
-      expect(issues.where((i) => i.kind == FluentIssueKind.isolateFallback), isEmpty, reason: 'a data error must not switch isolate mapping off');
 
       await sql.update('patterns', {'regex': 'not json', '_fs_metadata': '{"regex":"regexp_flags"}'});
       await expectLater(patterns.findAll(), throwsA(isA<FluentSchemaException>()));

@@ -25,6 +25,7 @@ counts SQL statements (N+1 guards); `FluentGroup(inMemory: true)` opens a databa
 Device runs (`tool/device_suite.py`) put all files of an area into one process: a test must not depend on
 process-wide state other files leave behind (engine counters, query costs, the soft-delete stamp; reset it).
 There a file's `@Timeout` does not apply (30 s per test): a long test sets `timeout:` on the test itself.
+Tests with worker isolates in the app's process call `useFfiOnPlatform()` (same file) after `setUpFluentTests()`: on a phone the app and the isolates then share one SQLite build. The iPhone day (`tool/ios_device_day.sh`, `doc/ios_device_day.md`) runs the suite, the background group, the background package's device tests and the probes on a simulator or a phone and compares them (`tool/ios_day_compare.py`).
 `test/helpers/platform.dart` (`desktopOnly` / `phoneOnly`) skips tests whose subject exists on one side only (the
 desktop read path, files of the repository); never to hide a failure. Statement counts measure from the second read
 when the first may pay one-time costs (paged-read size probe, the name check's column read).

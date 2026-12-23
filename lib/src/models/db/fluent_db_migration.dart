@@ -57,7 +57,7 @@ class FluentDbMigration {
 
   /// Custom code executed once, inside the schema transaction.
   ///
-  /// Use [txn] for SQL. Provider calls (`save`, `findAll`, ...) also work here: they join the schema transaction,
+  /// Use `txn` for SQL. Provider calls (`save`, `findAll`, ...) also work here: they join the schema transaction,
   /// but see the tables of this database only as far as they were synchronized before this table.
   final Future<void> Function(Transaction txn)? onMigrate;
 

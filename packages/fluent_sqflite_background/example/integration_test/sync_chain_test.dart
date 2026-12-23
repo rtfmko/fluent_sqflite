@@ -24,7 +24,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sqflite/sqflite.dart' show deleteDatabase, getDatabasesPath;
 
-const String base = 'http://127.0.0.1:8787';
+/// The server of `tool/sync_server.dart`; a real phone: `--dart-define=SYNC_SERVER=http://<the Mac's address>:8787`.
+const String base = String.fromEnvironment('SYNC_SERVER', defaultValue: 'http://127.0.0.1:8787');
 
 class Note extends FluentStorable {
   Note({required this.id, required this.title});

@@ -144,12 +144,36 @@ class FluentTransactionScope {
   Future<R> run<R>(Future<R> Function() body) {
     if (_started) return runZoned(body, zoneValues: {_zoneKey: _zoneValue});
     _started = true;
-    return runZoned(() => Future<R>.sync(body), zoneValues: {_zoneKey: _zoneValue}).whenComplete(() async {
+    return runZoned(() => Future<R>.sync(body), zoneValues: {_zoneKey: _zoneValue}).then<R>((result) async {
       // Reads the watchdog moved into the transaction finish before it ends: no statement may reach a closed one.
+      await _drainAdopted();
+      // SQLite ended the transaction itself and the body caught the error: sqflite skips the COMMIT of a transaction
+      // that is gone, so the body would return normally with its writes lost. The caller gets the error instead.
+      if (sqliteEnded) throw rolledBackError('FluentDb.transaction');
+      return result;
+    }).whenComplete(() async {
       await _drainAdopted();
       _closed = true;
     });
   }
+
+  /// Whether SQLite already ended this transaction (a statement with `ROLLBACK` conflict handling, a trigger's
+  /// `RAISE(ROLLBACK)`): sqflite marks the transaction closed when such a statement fails, and refuses later ones with
+  /// `transaction_closed`. Read from the transaction itself (no statement is sent); `false` for a transaction that does
+  /// not say.
+  bool get sqliteEnded => _lazy.sqliteEnded;
+
+  /// The error of a transaction SQLite ended itself ([what] names the call): its writes are gone, also when the error
+  /// that caused it was caught inside the transaction. Typed, never the raw `transaction_closed`.
+  static FluentQueryException rolledBackError(String what, {Object? cause, StackTrace? stackTrace}) => FluentQueryException(
+    '$what failed: SQLite rolled the transaction back (a statement with ROLLBACK conflict handling such as INSERT OR ROLLBACK, or a trigger with RAISE(ROLLBACK)); everything it wrote is gone',
+    code: FluentErrorCode.transactionRolledBack,
+    hint: 'The error that caused it was caught inside the transaction, but SQLite had already ended the transaction, so it cannot go on or commit. '
+        'Let that error leave the transaction body (rethrow it), or use ABORT / FAIL / IGNORE conflict handling and RAISE(ABORT, ...) instead of ROLLBACK, '
+        'which only undo the failing statement. Then run the transaction again.',
+    cause: cause,
+    stackTrace: stackTrace,
+  );
 
   /// Reads adopted by the transaction watchdog that still run.
   final Set<Future<void>> _adopted = {};
@@ -291,6 +315,16 @@ class FluentTransactionScope {
   /// `RELEASE` of a nested transaction, `BEGIN`): the app gets a [FluentException] with a hint, never the raw
   /// `DatabaseException` (kept as the cause).
   static FluentException sqlError(String dbName, DatabaseException e, StackTrace stackTrace) {
+    if (TableHelper.isTransactionClosed(e)) return rolledBackError('Transaction on database "$dbName"', cause: e, stackTrace: stackTrace);
+    if (TableHelper.isDatabaseClosed(e)) {
+      return FluentConfigException(
+        'Transaction on database "$dbName" failed: the database is closed',
+        code: FluentErrorCode.databaseNotOpen,
+        hint: 'The database was closed (FluentDb.close, or the platform closed it) while the transaction ran; none of its writes were kept. Open it again with FluentDb.init / FluentDb.restart.',
+        cause: e,
+        stackTrace: stackTrace,
+      );
+    }
     final String text = e.toString();
     final bool readOnly = e.isReadOnlyError() || text.contains('readonly database');
     if (TableHelper.isCorrupt(e)) {
@@ -303,17 +337,7 @@ class FluentTransactionScope {
         stackTrace: stackTrace,
       );
     }
-    if (fluentIsBusy(e)) {
-      return FluentQueryException(
-        'Database "$dbName" stayed locked by another connection; the transaction did not start',
-        code: FluentErrorCode.databaseBusy,
-        hint: 'Another connection (a background worker, another isolate or process) held the write lock through $fluentBusyTries '
-            'tries of busy_timeout each. Nothing was written: try again (it is transient). If it repeats, look for a '
-            'transaction that never ends in the other connection, or raise FluentDbConfig.busyTimeout.',
-        cause: e,
-        stackTrace: stackTrace,
-      );
-    }
+    if (fluentIsBusy(e)) return FluentBusyWait.busyError(dbName, e, stackTrace, what: 'A transaction');
     return FluentQueryException(
       'Transaction on database "$dbName" failed: ${FluentLog.redact(text)}',
       code: readOnly ? FluentErrorCode.readOnly : FluentErrorCode.sqlError,
@@ -333,20 +357,17 @@ class FluentTransactionScope {
     if (open != null) return open._inSavepoint(action);
     FluentTransactionScope? scope;
     Object? fromAction; // the error [action] threw itself (a provider maps its own SQL errors)
-    return fluentRetryBusy<R>(
-          db,
-          busyTimeout: FluentEngine().dbConfig(dbName)?.busyTimeout ?? Duration.zero,
-          (started) => db.transaction(
-            (txn) => (scope = FluentTransactionScope(dbName, txn)).run(() async {
-              started();
-              try {
-                return await action(scope!.txn);
-              } catch (e) {
-                fromAction = e;
-                rethrow;
-              }
-            }),
-          ),
+    // A busy file is waited for by the connection ([FluentBusyWait]) before the body starts, never after.
+    return db
+        .transaction(
+          (txn) => (scope = FluentTransactionScope(dbName, txn)).run(() async {
+            try {
+              return await action(scope!.txn);
+            } catch (e) {
+              fromAction = e;
+              rethrow;
+            }
+          }),
         )
         .then(
           (result) {
@@ -376,6 +397,8 @@ class FluentTransactionScope {
     final R result;
     try {
       result = await action(txn);
+      // SQLite ended the whole transaction under the call (and the call caught the error): nothing is left to release.
+      if (sqliteEnded) throw rolledBackError('FluentDb.transaction');
       // Released together with the next statement of the transaction, or by its COMMIT.
       lazy.release(number, name);
     } catch (_) {
@@ -473,6 +496,18 @@ class _FluentLazyTxn implements Transaction {
   _FluentLazyTxn(this._inner);
 
   final Transaction _inner;
+
+  /// Whether sqflite has marked the transaction closed (SQLite ended it itself). `SqfliteTransaction.closed` is not
+  /// public API; a transaction without it (a test double) reports `false`.
+  // A renamed field would silently give `false`: the guard group in test/engine/sqlite_rollback_test.dart fails then.
+  bool get sqliteEnded {
+    try {
+      // ignore: avoid_dynamic_calls
+      return (_inner as dynamic).closed == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Savepoint statements not sent yet, with the number of the savepoint they belong to.
   final List<({int number, String sql})> _pending = [];
@@ -729,48 +764,3 @@ bool fluentIsBusy(Object? e) {
 final RegExp _busyText = RegExp(r'database is locked|SQLITE_BUSY|sqlite_error 5\b|\(code 5\b', caseSensitive: false);
 final RegExp _lockedText = RegExp(r'database table is locked|SQLITE_LOCKED|\(code 6\b', caseSensitive: false);
 
-/// Tries a transaction of [db] up to [fluentBusyTries] times while another connection (a background worker, another
-/// isolate or process) holds the write lock past `busy_timeout`: only while [attempt] has not started its body (it
-/// calls `started`), so nothing runs twice. Meanwhile a signal next to the file asks a worker to yield before its next
-/// call: the app's writes come first. The pauses between tries are short; reads are not held (WAL, read pool).
-///
-/// [busyTimeout] is what the connection was told to wait (`PRAGMA busy_timeout`). A SQLite build whose busy handler
-/// does not sleep (some Linux builds) fails a try at once; then the rest of [busyTimeout] is waited here before the
-/// next try, so a lock held for a while is still waited for. A try that already took [busyTimeout] gets no extra wait.
-@internal
-Future<R> fluentRetryBusy<R>(Database db, Future<R> Function(void Function() started) attempt, {Duration busyTimeout = Duration.zero}) async {
-  bool began = false;
-  File? signal;
-  try {
-    for (int i = 0;; i++) {
-      final Stopwatch tried = Stopwatch()..start();
-      try {
-        return await attempt(() => began = true);
-      } on DatabaseException catch (e) {
-        if (began || !fluentIsBusy(e) || i >= fluentBusyTries - 1) rethrow;
-        try {
-          signal ??= File(fluentAppWaitingSignal(db.path));
-          signal.writeAsStringSync('${DateTime.now().millisecondsSinceEpoch}');
-        } catch (_) {
-          signal = null; // in memory: nothing to signal
-        }
-        FluentLog.debug('Database "${FluentLog.showSqlArguments ? db.path : 'file'}" is locked by another connection; try ${i + 2} of $fluentBusyTries', tag: 'FluentDb:busy');
-        final Duration rest = busyTimeout - tried.elapsed;
-        if (rest > Duration.zero) await fluentBusySleep(rest);
-        await fluentBusySleep(Duration(milliseconds: 20 * (i + 1)));
-      }
-    }
-  } finally {
-    try {
-      if (signal != null && signal.existsSync()) signal.deleteSync();
-    } catch (_) {}
-  }
-}
-
-/// How [fluentRetryBusy] waits (tests replace it to see the waits without taking the time).
-@visibleForTesting
-Future<void> Function(Duration) fluentBusySleep = (d) => Future<void>.delayed(d);
-
-/// Tries of a transaction whose start finds the file locked (each waits `busy_timeout` inside SQLite).
-@internal
-const int fluentBusyTries = 4;

@@ -343,14 +343,12 @@ void main() {
       expect([for (final FluentAccount a in await registry.list()) a.id], ['b'], reason: 'the failed call left nothing behind');
     });
 
-    test('the connection waits up to 5 s for another writer (a background worker in another isolate)', () async {
-      // SQLite then retries a locked BEGIN IMMEDIATE instead of failing at once. The wait itself is not shown here: with
-      // the FFI SQLite of the tests a second isolate's write lock made the other side fail within ~70 ms even with the
-      // timeout set (seen 2026-12-13), so the setting is checked; the device suite (A13) checks the real wait.
-      expect(await registry.busyTimeout(), FluentAccountRegistry.busyTimeoutMs);
-      expect(FluentAccountRegistry.busyTimeoutMs, 5000);
+    test('the connection waits for another writer (a background worker) like every connection: short native wait, the long one in Dart', () async {
+      // The long wait is FluentBusyWait's loop (test/db/busy_wait_test.dart); the native busy_timeout stays short so a
+      // holder in the same process can commit (Android, the FFI isolate).
+      expect(await registry.busyTimeout(), FluentBusyWait.nativeTimeout.inMilliseconds);
       await registry.reset();
-      expect(await registry.busyTimeout(), 5000, reason: 'set again on every open');
+      expect(await registry.busyTimeout(), FluentBusyWait.nativeTimeout.inMilliseconds, reason: 'set again on every open');
     });
 
     test('a damaged registry file fails with databaseCorrupt and is left as it was', () async {

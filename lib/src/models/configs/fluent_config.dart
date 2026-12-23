@@ -51,12 +51,6 @@ class FluentConfig {
   /// 6 hours; it also runs on `FluentDb.close`); `null` runs it only on close. At least [minMaintenanceInterval].
   final Duration? optimizeInterval;
 
-  /// Whether big lists are turned into models in a background isolate. Default [FluentIsolateMapping.never]: big lists are
-  /// mapped in slices on the UI isolate (measured on a phone, the isolate was slower). [FluentIsolateMapping.always]
-  /// needs `FluentProvider.isolateFromJson` and is not recommended for light models; [FluentIsolateMapping.smart] is now
-  /// the same as `never`. A table may override it (`FluentTableConfig.isolateMapping`).
-  final FluentIsolateMapping isolateMapping;
-
   /// Lists with at least this many rows are turned into models in slices on the UI isolate, giving the UI a frame
   /// after every [frameBudget] of work (default 300; 0 turns slicing off). A save of this many models is prepared
   /// (`buildJson`, the value codecs and checks) in the same slices.
@@ -123,7 +117,6 @@ class FluentConfig {
     this.pauseWatchdog = const Duration(seconds: 60),
     this.trashPurgeInterval = const Duration(hours: 24),
     this.optimizeInterval = const Duration(hours: 6),
-    this.isolateMapping = FluentIsolateMapping.never,
     this.sliceAfterRows = 300,
     this.frameBudget = const Duration(milliseconds: 4),
     this.diagnostics = FluentDiagnostics.recommend,
@@ -178,7 +171,6 @@ class FluentConfig {
       pauseWatchdog: pause,
       trashPurgeInterval: purge,
       optimizeInterval: optimize,
-      isolateMapping: isolateMapping,
       sliceAfterRows: sliceAfterRows,
       frameBudget: frameBudget,
       diagnostics: diagnostics,

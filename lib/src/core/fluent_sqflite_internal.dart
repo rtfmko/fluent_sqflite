@@ -18,6 +18,7 @@ part '../core/fluent_analyzer/fluent_analyzer.dart';
 part '../core/fluent_analyzer/fluent_sql_values.dart';
 part '../core/fluent_engine/fluent_engine.dart';
 part '../core/fluent_engine/fluent_engine_queue.dart';
+part '../core/fluent_engine/fluent_busy_wait.dart';
 part '../core/fluent_engine/fluent_transaction_scope.dart';
 part '../core/fluent_log/fluent_log.dart';
 part '../core/fluent_table_stats_tracker/fluent_table_stats_tracker.dart';

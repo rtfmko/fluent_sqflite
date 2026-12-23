@@ -55,11 +55,12 @@ void main() {
   });
 
   group('a negative busyTimeout', () {
-    test('is replaced by the default of 5 seconds, with a warning; the database stays usable', () async {
+    test('is replaced by the default (no limit), with a warning; the database stays usable', () async {
       final DynamicProvider p = DynamicProvider('t', _one);
       await db.open([p], config: const FluentDbConfig(busyTimeout: Duration(seconds: -1)));
-      expect(FluentEngine().dbConfig(db.name)?.busyTimeout, const Duration(seconds: 5));
+      expect(FluentEngine().dbConfig(db.name)?.busyTimeout, isNull);
       expect(fallbacks(), hasLength(1));
+      expect(fallbacks().single.title, contains('no limit'));
       await p.save(p.row({'name': 'x'}));
       expect(await p.count(), 1);
     });

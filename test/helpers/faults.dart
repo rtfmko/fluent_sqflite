@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:fluent_sqflite/src/internal.dart' show fluentBusySleep;
 import 'package:sqflite_common/src/exception.dart' show SqfliteDatabaseException;
 import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
@@ -122,9 +123,13 @@ class _Rule {
 ///
 /// By default ROLLBACK and closeDatabase never fail (recovery must stay possible), unless `includeRecovery: true`.
 class FaultyDatabaseFactory {
-  FaultyDatabaseFactory._(this._previous);
+  FaultyDatabaseFactory._(this._previous, this._previousBusySleep);
 
   final DatabaseFactory _previous;
+
+  /// The busy wait's sleep that was set before [install]: injected `SQLITE_BUSY` answers come at once, so each sleep
+  /// between the tries (up to 200 ms) is shortened to 1 ms; the deadline still counts the sleeps asked for.
+  final Future<void> Function(Duration) _previousBusySleep;
   final List<_Rule> _rules = [];
   final Set<String> _paths = {};
   bool _dead = false;
@@ -151,7 +156,8 @@ class FaultyDatabaseFactory {
   /// Routes the global [databaseFactory] through the faults (call before opening the databases).
   static Future<FaultyDatabaseFactory> install() async {
     final DatabaseFactory inner = databaseFactory;
-    final FaultyDatabaseFactory f = FaultyDatabaseFactory._(inner);
+    final FaultyDatabaseFactory f = FaultyDatabaseFactory._(inner, fluentBusySleep);
+    fluentBusySleep = (Duration d) => Future<void>.delayed(const Duration(milliseconds: 1));
     final DatabaseFactory wrapped = buildDatabaseFactory(
       tag: 'faulty',
       invokeMethod: (String method, [Object? arguments]) async {
@@ -183,7 +189,10 @@ class FaultyDatabaseFactory {
   }
 
   /// Restores the previous factory (after the databases are closed).
-  void uninstall() => databaseFactoryOrNull = _previous;
+  void uninstall() {
+    databaseFactoryOrNull = _previous;
+    fluentBusySleep = _previousBusySleep;
+  }
 
   bool _recovery(SqlCall c) => c.isRollback || c.method == 'closeDatabase';
 
