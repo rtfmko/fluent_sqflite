@@ -221,6 +221,25 @@ stored values and sees all rows (no soft-delete or expiry filter); `execute` run
 Pass values as arguments (`rawQuery(sql, arguments: [...])`, `FluentFilter('"a" = ?', [a])`), never inside the
 text: see [Security](security.md).
 
+### What raw SQL sees
+
+SQL works on the stored form, which is not always the Dart value. This holds for `rawQuery`, `execute`, triggers and
+hand-written `FluentFilter(sql)` conditions; in the last two rows also for some aggregates:
+
+| Value | Stored form | What to do |
+|---|---|---|
+| `DateTime` | milliseconds, microseconds or ISO text (`dateTimeFormat`) | `datetime(at / 1000, 'unixepoch')`, with `timestampMicros` `at / 1000000`; a `DateTime` argument of a hand-written condition follows the table's format, so compare `created_at` and the other library times with `millisecondsSinceEpoch` or `FluentFilter.gt` |
+| a text with a NUL character, on iOS / macOS | escaped: `\uE000` + `0` for each NUL, `\uE000\uE001` at the end; it sorts after other texts, and full-text search sees that form | read it with `find`, `findMaps` or `pluck`; as a filter value pass the Dart text to `FluentFilter.eq` |
+| `-0.0` | `0.0` before SQLite 3.55, the sign is a note in the row's `_fs_metadata`; the `groupBy` columns of `aggregate` and several `min` / `max` in one call give `0.0` too | read the row, or ask for one `min` / `max` per call |
+| a local `DateTime` as ISO text in the hour repeated when the clocks go back | the wall-clock time; which of the two hours is a note, seen as for `-0.0` | store UTC or a timestamp format |
+
+`execute` does not touch the notes: a raw `0.0` written over a `-0.0` reads back as `-0.0` until the library writes the
+column (`updateById`, `save`). A later raw write over a time of the repeated hour is read as written.
+
+On Android a raw query, a ranked `search` or an aggregate that returns a row over 2 MB fails with `rowTooBig`: the library
+cannot repeat foreign SQL in chunks. Leave the big column out of the `SELECT`, take a part of it (`substr`), or read the
+rows with `find` / `findMaps`.
+
 ## Through `FluentDb` and models
 
 Every read is also a static (`FluentDb.find<Post>(...)`, `FluentDb.findPage<Post>(...)`) — `dbKey` selects the

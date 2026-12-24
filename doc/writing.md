@@ -48,7 +48,7 @@ final Profile? me = await profiles.findFirst();
 ```
 
 * The stored row is updated in place, never deleted and inserted, so no cascade runs. A model without a key takes the
-  stored key; `saveAll` of several models writes the last one (the others are `skipped`, warning `singleExtraModels`).
+  stored key; with `FluentTimestamps` an object with another key gets a new `created_at`. `saveAll` of several models writes the last one (the others are `skipped`, warning `singleExtraModels`).
 * The key stays while other rows reference the object: replacing it then fails with `foreignKeyViolation` (rows in
   the trash count too).
 * `update` / `patch` with another key and `insertOnly` over a visible object are skipped; `conflictOn` keeps the

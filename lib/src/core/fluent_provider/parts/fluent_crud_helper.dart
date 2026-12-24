@@ -189,7 +189,14 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     );
   }
 
-  static final RegExp _nullsOrder = RegExp(r'\s+NULLS\s+(FIRST|LAST)\s*$', caseSensitive: false);
+  static final RegExp _orderWords = RegExp(r'^(.*?)(\s+COLLATE\s+\w+)?(?:\s+(ASC|DESC))?(?:\s+NULLS\s+(FIRST|LAST))?$', caseSensitive: false, dotAll: true);
+
+  /// The parts of one [term] of an order: the ordered `value`, its `COLLATE` words (with the space before them, or
+  /// empty), the direction and the place of `NULL` (`null`: not said).
+  static ({String value, String collate, bool descending, bool? nullsFirst}) _parseOrderTerm(String term) {
+    final RegExpMatch m = _orderWords.firstMatch(term.trim())!; // every group is optional: it always matches
+    return (value: m[1]!, collate: m[2] ?? '', descending: m[3]?.toUpperCase() == 'DESC', nullsFirst: m[4] == null ? null : m[4]!.toUpperCase() == 'FIRST');
+  }
 
   /// [orderBy] as the SQLite of this device takes it: before 3.30 (Android 11 and older) there is no
   /// `NULLS FIRST` / `LAST`. SQLite sorts `NULL` first, so the default place only loses the words and the other one
@@ -197,23 +204,19 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   static String? _portableOrder(String? orderBy) {
     if (orderBy == null || !orderBy.toUpperCase().contains('NULLS') || fluentSqliteAtLeast(30)) return orderBy;
     return _splitOrderTerms(orderBy).map((term) {
-      final RegExpMatch? nulls = _nullsOrder.firstMatch(term);
-      if (nulls == null) return term.trim();
-      final String plain = term.substring(0, nulls.start).trim();
-      final bool descending = RegExp(r'\s+DESC$', caseSensitive: false).hasMatch(plain);
-      final bool first = nulls.group(1)!.toUpperCase() == 'FIRST';
-      if (first != descending) return plain;
-      final String value = plain.replaceFirst(RegExp(r'(\s+COLLATE\s+\w+)?(\s+(ASC|DESC))?$', caseSensitive: false), '');
-      return '$value IS ${first ? 'NOT ' : ''}NULL, $plain';
+      final (:String value, :String collate, :bool descending, :bool? nullsFirst) = _parseOrderTerm(term);
+      if (nullsFirst == null) return term.trim();
+      final String plain = '$value$collate${descending ? ' DESC' : ''}';
+      return nullsFirst != descending ? plain : '$value IS ${nullsFirst ? 'NOT ' : ''}NULL, $plain';
     }).join(', ');
   }
 
   /// A hint line when a term of [orderBy] looks like a column name with a space or dash that is not quoted.
   static String _unquotedNameHint(String orderBy, String argument) {
     for (final String term in _splitOrderTerms(orderBy)) {
-      final String t = term.trim();
-      if (!t.startsWith('"') && RegExp(r'^[\p{L}_][\p{L}\p{N}_]*[ -][\p{L}\p{N}_ -]*$', unicode: true).hasMatch(t.replaceFirst(RegExp(r'\s+(ASC|DESC)$', caseSensitive: false), ''))) {
-        return " A column name with a space or dash must be quoted: $argument: '\"${t.replaceFirst(RegExp(r'\s+(ASC|DESC)$', caseSensitive: false), '')}\"'.";
+      final String name = _parseOrderTerm(term).value;
+      if (!name.startsWith('"') && RegExp(r'^[\p{L}_][\p{L}\p{N}_]*[ -][\p{L}\p{N}_ -]*$', unicode: true).hasMatch(name)) {
+        return " A column name with a space or dash must be quoted: $argument: '\"$name\"'.";
       }
     }
     return '';
@@ -355,7 +358,6 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     if (value == null) return 'N';
     Object v = value;
     if (v is bool) v = v ? 1 : 0;
-    if (v is DateTime) v = v.millisecondsSinceEpoch;
     if (v is List<int>) return 'B${v.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
     if (type == FluentDbDataType.text) return 'S$v';
     // Numeric affinities also convert text that looks like a number; no affinity keeps text as text.
@@ -422,15 +424,17 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       }
       final FluentConverter<Object?, Object?>? converter = _converters[e.key];
       if (converter != null) {
-        final Object? stored = _convert(e.key, e.value, converter, toSql: true);
-        FluentSqlSanitizer.checkStored(stored, _numericColumns[e.key], tableName: tableName, key: e.key);
-        set[e.key] = stored;
+        final ({Object? value, String? note}) stored = FluentSqlSanitizer.converted(_convert(e.key, e.value, converter, toSql: true), _tableConfig);
+        FluentSqlSanitizer.checkStored(stored.value, _numericColumns[e.key], tableName: tableName, key: e.key);
+        set[e.key] = stored.value;
+        if (stored.note case final String note) FluentTypeCodecs.addNote(tags, e.key, note);
         continue;
       }
-      final ({dynamic value, String? metaType}) result = FluentSqlSanitizer.sanitize(value: e.value, config: _tableConfig, tableName: tableName, key: e.key);
+      final ({dynamic value, String? metaType, String? note}) result = FluentSqlSanitizer.sanitize(value: e.value, config: _isTimeColumn(e.key) ? const FluentTableConfig() : _tableConfig, tableName: tableName, key: e.key);
       FluentSqlSanitizer.checkStored(result.value, _numericColumns[e.key], tableName: tableName, key: e.key);
       set[e.key] = result.value;
       if (result.metaType != null && result.metaType != _valueKinds[e.key]?.tag) tags[e.key] = result.metaType!;
+      if (result.note case final String note) FluentTypeCodecs.addNote(tags, e.key, note);
     }
     if (set.isEmpty && computed.isEmpty) return 0;
     final ({String created, String updated})? times = _timestampColumns;
@@ -443,8 +447,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       final Set<String> updated = {...set.keys, ...fields.keys};
       FluentFilter tagged = where.and(FluentFilter.isNotNull(meta.quotedIdentifier));
       // Only a pre-filter, left out where its parameters would pass the limit of old SQLite next to a long list.
-      if (tags.isEmpty && where.whereArgs.length + updated.length <= _maxStatementParams) {
-        tagged = tagged.and(updated.map((k) => FluentFilter('${meta.quotedIdentifier} LIKE ?', ['%${jsonEncode(k)}:%'])).reduce((a, b) => a.or(b)));
+      if (tags.isEmpty && where.whereArgs.length + updated.length * 2 <= _maxStatementParams) {
+        tagged = tagged.and(updated.expand((k) => [k, FluentTypeCodecs.noteKey(k)]).map((k) => FluentFilter('${meta.quotedIdentifier} LIKE ?', ['%${jsonEncode(k)}:%'])).reduce((a, b) => a.or(b)));
       }
       final List<String> columns = [...keyColumnNames, meta].quotedAll;
       // A plain update (no new tags, no event capture, one statement) goes to SQLite together with this read: one
@@ -475,7 +479,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     for (final Map<String, Object?> r in rows) {
       final Map<String, Object?> current = _decodeMeta(r[meta]);
       final Map<String, Object?> merged = {...current}
-        ..removeWhere((k, _) => updated.contains(k))
+        ..removeWhere((k, _) => updated.contains(FluentTypeCodecs.columnOfKey(k)))
         ..addAll(tags);
       if (mapEquals(merged, current)) continue;
       final FluentFilter byKey = _keyFilterOf(idFromRow(r), stored: true);

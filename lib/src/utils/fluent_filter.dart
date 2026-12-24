@@ -712,6 +712,9 @@ extension FluentFilterInternals on FluentFilter {
   /// own conditions to it later (nothing would resolve the marker then).
   FluentFilter get sealed => _canMove ? FluentFilter._joined(whereClause, _args, null) : this;
 
+  /// This filter with every value list (not the keys of [FluentFilter.ids]) compared through a temporary table.
+  FluentFilter get withListsInTables => _asTableList();
+
   /// The marker of a deferred condition in the clause (its index in [deferred]).
   static RegExp get marker => FluentFilter._relatedMarker;
 

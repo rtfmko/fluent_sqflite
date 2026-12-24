@@ -27,6 +27,10 @@ class SilentWindowFactory {
   /// How many rows were lost.
   int lost = 0;
 
+  /// Called after each `query` ran, before its result is delivered: what `execute` runs on the same native connection
+  /// falls between a read and its check.
+  Future<void> Function(String sql, Future<void> Function(String sql) execute)? afterRead;
+
   /// The SQL of every read, oldest first.
   final List<String> reads = [];
 
@@ -61,7 +65,11 @@ class SilentWindowFactory {
         Future<Object?> send() => (inner as SqfliteInvokeHandler).invokeMethod<Object?>(method, arguments);
         // On a phone the plugin's errors arrive raw; the factory's own wrapper makes them DatabaseExceptions.
         final Object? result = await (inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(send) : send());
-        if (method == 'query') window.reads.add((arguments! as Map)['sql'] as String);
+        if (method == 'query') {
+          final String sql = (arguments! as Map)['sql'] as String;
+          window.reads.add(sql);
+          await window.afterRead?.call(sql, (String write) => (inner as SqfliteInvokeHandler).invokeMethod<Object?>('execute', {'id': (arguments as Map)['id'], 'sql': write}));
+        }
         if (method == 'query' || method == 'queryCursorNext') return window._through(result);
         if (method == 'batch' && result is List) {
           return [

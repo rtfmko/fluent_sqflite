@@ -214,6 +214,11 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
           if ((_converters[c.name]?.sqlType ?? c.type) case final FluentDbDataType t when t == FluentDbDataType.integer || t == FluentDbDataType.real) c.name: t,
     };
 
+    _microsecondColumns = {
+      if (_readsMicros)
+        for (final FluentDbColumn c in declaredSchema) if (_mayHoldTimes(c)) c.name,
+    };
+
     // A default is stored the way the row writer stores that value (converter, codec with this table's settings).
     final List<FluentDbColumn> finalizedSchema = [for (final FluentDbColumn c in declaredSchema) _withStoredDefault(c)];
 
@@ -231,6 +236,9 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
   /// already a stored value (`String`, `num`, `bool`, expression) stays as it is.
   FluentDbColumn _withStoredDefault(FluentDbColumn column) {
     final Object? value = column.defaultValue;
+    final Object? fill = column.backfill;
+    // A DateTime filled into old rows has the unit of the column, like a saved one.
+    if (fill is DateTime && _microsecondColumns.contains(column.name)) return _withStoredDefault(column.copyWith(backfill: fill.microsecondsSinceEpoch));
     if (value == null || value is FluentSqlExpression || value is String || value is num || value is bool || value is Uint8List) return column;
     try {
       final FluentConverter<Object?, Object?>? converter = _converters[column.name];

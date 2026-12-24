@@ -4,6 +4,8 @@
 
 import 'dart:typed_data';
 
+import '../../core/fluent_sqflite_internal.dart';
+
 /// A raw SQL expression, used where a plain value would otherwise be escaped.
 ///
 /// Column defaults are written as ordinary Dart values and escaped automatically:
@@ -74,4 +76,5 @@ String fluentIsoText(DateTime value) {
   return digits >= 6 ? text : '${text.substring(0, end)}${'0' * (6 - digits)}${text.substring(end)}';
 }
 
-String _quoteText(String text) => "'${text.replaceAll("'", "''")}'";
+/// A NUL would end the statement in the middle of the text, so it is written in its escaped form on every platform.
+String _quoteText(String text) => "'${FluentTypeCodecs.escapeNul(text).replaceAll("'", "''")}'";

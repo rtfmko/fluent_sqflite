@@ -56,7 +56,8 @@ loss; stored-format conversions are lossless, run once and are reported (`stored
 **G6. Round trip.** Every supported value (all codecs, converters, enums, null, extremes) reads back equal to what was
 saved, including the UTC flag; a documented precision loss is reported (`precisionLost`). *Tested by:* a value
 matrix through save, read, `findMaps`, filter, pluck, update and `watch`, random values, golden stored forms.
-*Limit:* `-0.0` is stored as `0.0` (SQLite does that).
+*Limit:* what the stored form cannot hold is kept in `_fs_metadata` (`-0.0`, the repeated local hour), microseconds need `timestampMicros` or
+`iso8601`, and a text with a NUL is stored escaped on iOS; raw queries see the stored form.
 
 **G9. Soft delete is reversible.** delete, then restore gives back identical rows, cascaded children included;
 `trash.empty` / the retention purge remove only rows trashed longer ago than the period. *Tested by:* trash tests per
@@ -197,7 +198,6 @@ every issue of every scenario test.
 
 ## Limits
 
-* `-0.0` is stored as `0.0` (SQLite normalizes it).
 * A soft-delete stamp is `max(now, last + 1)`: after the clock goes back, a stamp can be later than now.
 * The FTS4 path is not in the desktop suite (no FTS4 in its SQLite); the device run covers it (Android has FTS4, no FTS5).
 * Rows a new constraint rejects live in a quarantine table; until the parent row is moved back its children are

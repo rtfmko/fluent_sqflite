@@ -4,6 +4,8 @@
 
 import 'package:sqflite/sqflite.dart';
 
+import '../../utils/fluent_enum.dart';
+
 /// A one-time data step of a table, declared on the model through `FluentStorable.migrations`.
 ///
 /// Schema changes need **no migration at all**: the library compares the model with the schema it applied
@@ -15,7 +17,8 @@ import 'package:sqflite/sqflite.dart';
 /// * [rawSql] — statements for data fixes or anything the model cannot express,
 /// * [dropColumns] — remove columns for good: the live column and its archived copies, with their data,
 /// * [restoreColumns] — bring archived data back: `{'old name': 'column in the model'}`,
-/// * [onMigrate] — custom Dart code, e.g. to transform existing rows.
+/// * [onMigrate] — custom Dart code, e.g. to transform existing rows,
+/// * [dateTimeFormat] — says that the step brings the stored `DateTime`s into another format.
 ///
 /// When a table is created from scratch, all steps are only marked as applied (there is no old data); a step that
 /// inserts rows (seed data) therefore never runs on a new install — create such rows in code instead.
@@ -37,6 +40,7 @@ class FluentDbMigration {
     this.dropColumns = const [],
     this.restoreColumns = const {},
     this.onMigrate,
+    this.dateTimeFormat,
   });
 
   /// Numeric label of the one-time steps. A step needs a [version] or an [id].
@@ -61,15 +65,25 @@ class FluentDbMigration {
   /// but see the tables of this database only as far as they were synchronized before this table.
   final Future<void> Function(Transaction txn)? onMigrate;
 
+  /// The `FluentTableConfig.dateTimeFormat` the stored times of the table have once this step ran.
+  ///
+  /// A number does not say whether it is milliseconds or microseconds, and the library never converts stored times: a
+  /// table that holds some and changes to or from [FluentDateTimeFormat.timestampMicros] is refused (`migrationRefused`,
+  /// the hint has the statements) until a step converts them in [rawSql] / [onMigrate] and names the new format here.
+  /// [rawSql] and [onMigrate] of such a step run only where times are stored in the other unit, so put nothing else into
+  /// them. Without both, the step only says that the stored numbers have this unit already (a converter of the app or
+  /// another tool wrote them).
+  final FluentDateTimeFormat? dateTimeFormat;
+
   /// Whether this migration has one-time steps.
-  bool get hasSteps => rawSql.isNotEmpty || dropColumns.isNotEmpty || restoreColumns.isNotEmpty || onMigrate != null;
+  bool get hasSteps => rawSql.isNotEmpty || dropColumns.isNotEmpty || restoreColumns.isNotEmpty || onMigrate != null || dateTimeFormat != null;
 
   /// The label that marks the steps as applied (`id`, or `v<version>`), or `null` when none is set.
   String? get label => id ?? (version == null ? null : 'v$version');
 
   /// Fingerprint of the steps' content, used to warn when an applied step is edited afterwards.
   ///
-  /// It covers [rawSql], [dropColumns], [restoreColumns] and whether [onMigrate] is set, not the body of [onMigrate]:
+  /// It covers [rawSql], [dropColumns], [restoreColumns], [dateTimeFormat] and whether [onMigrate] is set, not the body of [onMigrate]:
   /// a running app cannot read its own code. Changed code needs a new step (new `id` / `version`), never an edit.
   String get contentHash {
     final String content = [
@@ -79,6 +93,7 @@ class FluentDbMigration {
       '#restore',
       for (final MapEntry<String, String> e in restoreColumns.entries) '${e.key}>${e.value}',
       '#code:${onMigrate != null}',
+      if (dateTimeFormat != null) '#times:${dateTimeFormat!.name}', // only when set: the hash of older steps stays
     ].join('\u0001');
     // FNV-1a 32-bit: stable across runs and Dart versions (String.hashCode is not guaranteed to be).
     int hash = 0x811c9dc5;
@@ -97,6 +112,7 @@ class FluentDbMigration {
       if (dropColumns.isNotEmpty) 'dropColumns: $dropColumns',
       if (restoreColumns.isNotEmpty) 'restoreColumns: $restoreColumns',
       if (onMigrate != null) 'onMigrate: yes',
+      if (dateTimeFormat != null) 'dateTimeFormat: ${dateTimeFormat!.name}',
     ];
     return 'FluentDbMigration{${parts.join(', ')}}';
   }

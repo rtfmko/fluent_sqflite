@@ -71,6 +71,9 @@ extension _FluentSingleRows<T extends FluentStorable> on FluentProvider<T> {
       }
     }
     if (keyChanges) await _changeSingleKey(ex, row, stored);
+    // Another object starts its own life: the row keeps nothing of the one before, its created-at time neither. A local
+    // `conflictOn` keeps the stored key, so it writes the same object.
+    if (_timestampColumns case final times? when another && (synced || keyChanges)) row[times.created] = _FluentCrudHelper._now();
     // A new object from the server is live, whatever happened to the one before it.
     if (synced && another && trashed) await _restoreWhere(ex, _keyFilterOf(idFromRow(row)!, stored: true), synced: true);
     return true;

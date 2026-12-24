@@ -45,6 +45,17 @@ class _FluentValueLists {
     return name;
   }
 
+  /// How many lists wait for [flush]: the place [dropSince] goes back to.
+  int get mark => _pending.length;
+
+  /// Forgets the lists added since [mark]: the SQL that names them is not used.
+  void dropSince(int mark) {
+    for (final l in _pending.sublist(mark)) {
+      _detached.remove(l.name);
+    }
+    _pending.length = mark;
+  }
+
   /// Creates and fills the pending tables on [db].
   Future<void> flush(DatabaseExecutor db) async {
     while (_pending.isNotEmpty) {

@@ -33,12 +33,9 @@ None.
   sqflite connection, and checks that `planMigrations` creates or changes no journal file. To be confirmed by the
   next run on the iOS simulator.
 
-- iOS (sqflite_darwin): a string with an embedded NUL is cut at the NUL when it is written (`'a\u0000b'` is stored
-  as `'a'`); FFI and Android keep it. Since dev.8 the save reports it
-  (`precisionLost`, subject `<column>:nul`, `nul_warning_test.dart`), so the loss is no longer silent.
 - Android: a row over ~2 MB can fail with `rowTooBig` on a platform that has the `CursorWindow` limit. `find*`, `findById`,
   `findMaps`, `pluck` and relation reads re-read such a row in chunks; a raw query, a ranked search or an aggregate that
-  returns the big column cannot, and keeps the typed error. So do two internal reads of whole rows, planned for dev.8.3: the
+  returns the big column cannot, and keeps the typed error. So do two internal reads of whole rows, planned for dev.8.4: the
   push of a syncable table and the before / after rows of an event route (a row over the window cannot be pushed from
   Android). Measured: the window is 2 MB on the Android 7.0 to 17 emulators and 3–4 MB on a Samsung S22 Ultra (Android 16);
   the chunk path is also tested with a simulated window. Android 7.0 to 8.1 returns `null`s instead of an error; the library
@@ -59,10 +56,23 @@ None.
   needs the main connection and switches foreign keys. Inside a transaction it runs after the commit.
 - ISO-8601 values of plain columns without a declared `DateTime` kind are not padded at start (only metadata knows
   their type); they get a `mappingValue` warning when read.
-- `-0.0` is stored as `0.0` (SQLite normalizes it; not reported).
-- A local `DateTime` stored as ISO text (no offset) in the hour repeated when the clocks go back reads back as the
-  first instant with that wall-clock time (one hour earlier); reported as `precisionLost`. UTC values and the
-  timestamp format keep the instant.
+- Value notes (`-0.0`, the repeated local hour) live in `_fs_metadata` of the row: raw queries, the `groupBy` columns of an
+  `aggregate` and several `min` / `max` in one call see the stored form (`doc/reading.md`, "What raw SQL sees"). Rows saved
+  before dev.8.3 have no note (what they lost is gone), and a row saved while a column was archived has lost the type tag
+  and note of its archived value.
+- Changing `dateTimeFormat` to or from `timestampMicros` needs a step of the app (`doc/schema.md`, "Changing the format of
+  stored times"). The library does not look into its other tables: times inside keys of the sync outbox (only a `DateTime`
+  primary key has them) and rows in quarantine keep the old unit. ISO text stays text (it reads back, filters compare it
+  as text), and milliseconds with a fraction, which the step of the hint writes for microseconds in an `iso8601` table, are
+  matched by an equality filter only with their microseconds.
+- A schema snapshot damaged so far that it does not even tell the units of the times: they are taken as the model stores
+  them. That is wrong only when the format changes in the very same start. Versions before dev.8.3 do not know
+  `timestampMicros` and read its numbers as milliseconds.
+- A text with a NUL is stored escaped on iOS / macOS (`\uE000` + `0`, ended by `\uE000\uE001`): raw queries and the
+  full-text index see that form, and it sorts after other texts. A `defaultValue` with a NUL is stored that way on every
+  platform (elsewhere a filter with such a text does not match it). A text the app itself writes in exactly that form reads
+  back unescaped.
+- Raw SQL that writes `0.0` over a `-0.0` leaves the note: the column reads back as `-0.0` until the library writes it.
 - A soft-delete stamp is `max(now, last + 1)`: after the clock goes back, a stamp can be later than now.
 - Rows a new constraint rejects go to a quarantine table; their children stay in place and are reported as
   `danglingReferences` until the parent row is moved back (the one exception to "`foreign_key_check` is empty").
@@ -70,7 +80,7 @@ None.
 - An edited `onMigrate` body cannot be detected (a running app cannot read its code).
 - A bootstrapped archive's retention starts at adoption (no older date exists).
 - `FluentException.cause` stays the raw error (its `toString` is redacted).
-- The timestamp format keeps milliseconds; cut microseconds are reported as `precisionLost`.
+- The timestamp format keeps milliseconds; cut microseconds are reported as `precisionLost` (`timestampMicros` keeps them).
 - `countRelated(item, 'unknown')` returns 0 with a warning (fall back and report).
 - Defensive branches left uncovered on purpose (engine pause double completion, the tuner's `_giveUp`, bookkeeping
   after a failed write): safety nets against hangs.

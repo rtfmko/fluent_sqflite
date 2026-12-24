@@ -82,6 +82,21 @@ List<FluentDbMigration> get migrations => [
 Steps run once per database, in declaration order, inside the schema transaction (a failure rolls the whole start
 back: `FluentSchemaException` with `code == FluentErrorCode.migrationFailed` and a hint naming the step).
 
+## Changing the format of stored times
+
+The library never converts stored times. `dateTimeFormat` to or from `timestampMicros` on a table that holds times fails with
+`migrationRefused` (nothing changed); copy the step from the hint:
+
+```dart
+FluentDbMigration(id: 'events_times_us', dateTimeFormat: FluentDateTimeFormat.timestampMicros, rawSql: [
+  'UPDATE events SET at = at * 1000 WHERE at IS NOT NULL',
+]),
+```
+
+`dateTimeFormat` names the format after the step; its `rawSql` / `onMigrate` run only where times have the other unit, so put
+only the conversion there. Without SQL it only says the numbers already have that unit (an own converter, a file of another
+tool). Convert references to a `DateTime` key in the same step.
+
 ## Rows rejected by a new constraint
 
 ```dart

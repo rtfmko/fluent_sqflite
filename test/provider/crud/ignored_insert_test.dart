@@ -30,6 +30,26 @@ void main() {
     expect(inBatch.primaryKeyValue, isNull);
   });
 
+  test('the generated ids -1, 0 and 1 are stored rows with keys, one by one and in a batch', () async {
+    final FluentTestDb db = FluentTestDb(name: 'row_id_0_${DateTime.now().microsecondsSinceEpoch}', persistent: true);
+    FluentDbColumn key() => FluentDbColumn.primary(isAutoIncrement: false);
+    final DynamicProvider p = DynamicProvider('t', () => [key(), FluentDbColumn.text('a')], key: key);
+    await db.open([p]);
+    addTearDown(db.close);
+    FluentLifecycleHooks.skippedInsertIsMinusOne = false;
+    addTearDown(() => FluentLifecycleHooks.skippedInsertIsMinusOne = null);
+    await p.save(p.row({'id': -2, 'a': 'temporary'}));
+    for (final int id in [-1, 0, 1]) {
+      final DynamicModel m = p.row({'a': 'one'});
+      expect((await p.save(m)).inserted, 1, reason: 'id $id');
+      expect(m.primaryKeyValue, id);
+    }
+    await p.deleteWhere(FluentFilter.gt('id', -2));
+    final List<DynamicModel> batch = [for (int i = 0; i < 3; i++) p.row({'a': 'many'})];
+    expect((await p.saveAll(batch)).inserted, 3);
+    expect([for (final DynamicModel m in batch) m.primaryKeyValue], [-1, 0, 1]);
+  });
+
   for (final bool android in const [false, true]) {
     test('the id -1 is ${android ? "a skipped row where the platform answers it for one" : "a stored row elsewhere"}', () async {
       FluentLifecycleHooks.skippedInsertIsMinusOne = android;

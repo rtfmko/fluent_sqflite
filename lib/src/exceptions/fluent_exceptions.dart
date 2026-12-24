@@ -39,7 +39,8 @@ enum FluentErrorCode {
   /// A migration step failed; the schema change was rolled back.
   migrationFailed,
 
-  /// `FluentGroup.onMigrationPlan` refused the schema changes of a start; nothing was changed.
+  /// A start was refused and nothing was changed: by `FluentGroup.onMigrationPlan`, or because stored times have another
+  /// unit than the model reads (`FluentDbMigration.dateTimeFormat`), or a step that converts them failed.
   migrationRefused,
 
   /// An argument of a call is not valid.

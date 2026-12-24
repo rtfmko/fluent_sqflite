@@ -19,6 +19,7 @@ class _FluentRowPlan<T extends FluentStorable> {
     required this.linkNames,
     required this.factory,
     this.hidden = const {},
+    this.micros = const {},
     Map<String, String>? seenTags,
   }) : _seenTags = seenTags ?? {};
 
@@ -34,6 +35,9 @@ class _FluentRowPlan<T extends FluentStorable> {
 
   /// Columns the library keeps for itself (expiry, sync versions): the factory never receives them.
   final Set<String> hidden;
+
+  /// Columns whose stored times are microseconds (`FluentProvider._microsecondColumns`).
+  final Set<String> micros;
 
   /// Column → the tag the last intact `_fs_metadata` gave it (that is where a `DateTime`'s UTC flag lives): a row
   /// whose metadata is damaged takes the tags of its columns from here before falling back to the column kinds.
@@ -118,11 +122,12 @@ class _FluentRowPlan<T extends FluentStorable> {
       for (final MapEntry<String, dynamic> e in row.entries) {
         final String key = e.key;
         if (leaves(key)) continue;
-        final Object? value = e.value;
-        if (value == null) {
+        final Object? raw = e.value;
+        if (raw == null) {
           json[key] = null;
           continue;
         }
+        final Object value = FluentTypeCodecs.unescapeNul(raw);
         final FluentConverter<Object?, Object?>? converter = converters[key];
         if (converter != null) {
           json[key] = _decodeConverted(key, converter, value, warnings);
@@ -162,9 +167,15 @@ class _FluentRowPlan<T extends FluentStorable> {
   Object? decodeValue(String column, Object? value, List<_MappingWarning> warnings, {Object? metadata}) {
     if (value == null) return null;
     final FluentConverter<Object?, Object?>? converter = converters[column];
-    if (converter != null) return _decodeConverted(column, converter, value, warnings);
+    if (converter != null) {
+      // The note of the row (if any) restores the stored value before the converter reads it.
+      final Object? stored = metadata is String && metadata.contains(jsonEncode(column))
+          ? _restoreTypes({column: value, '_fs_metadata': metadata}, warnings)[column]
+          : FluentTypeCodecs.unescapeNul(value);
+      return _decodeConverted(column, converter, stored, warnings);
+    }
     final bool tagged = metadata is String && metadata.isNotEmpty;
-    if (kinds[column] == null && !tagged) return value;
+    if (kinds[column] == null && !tagged) return FluentTypeCodecs.unescapeNul(value);
     return _restoreTypes({column: value, if (tagged) '_fs_metadata': metadata}, warnings)[column];
   }
 
@@ -204,14 +215,20 @@ class _FluentRowPlan<T extends FluentStorable> {
     final Object? metaRaw = row['_fs_metadata'];
     // The column kinds as they are; a copy only for a row with its own type tags (rare), not for every row.
     Map<String, String> hints = kinds;
+    // Column → value note (see FluentTypeCodecs.noteOf).
+    Map<String, String>? notes;
     if (metaRaw is String && metaRaw.isNotEmpty) {
       try {
         final Map<String, dynamic> decoded = jsonDecode(metaRaw) as Map<String, dynamic>;
         hints = Map.of(kinds);
         for (final MapEntry<String, dynamic> e in decoded.entries) {
+          final String tag = e.value.toString();
+          if (FluentTypeCodecs.isNote(e.key, tag)) {
+            (notes ??= {})[FluentTypeCodecs.columnOfKey(e.key)] = tag;
+            continue;
+          }
           // Columns with a converter are read by it (rows written before the converter may still carry a tag).
           if (converters.containsKey(e.key)) continue;
-          final String tag = e.value.toString();
           hints[e.key] = tag;
           if (_seenTags[e.key] != tag) _seenTags[e.key] = tag;
         }
@@ -230,16 +247,36 @@ class _FluentRowPlan<T extends FluentStorable> {
         warnings.add((message: 'Corrupted type metadata in "$table"; readable tags, tags of intact rows and column kinds are used instead', hint: 'Re-save the affected rows to rewrite their metadata.'));
       }
     }
-    if (hints.isEmpty) return row;
 
     Map<String, dynamic> result = row;
+    void put(String column, Object value) {
+      if (identical(value, result[column])) return;
+      if (identical(result, row)) result = Map<String, dynamic>.from(row);
+      result[column] = value;
+    }
+
+    for (final MapEntry<String, dynamic> e in row.entries) {
+      if (e.value case final String text) put(e.key, FluentTypeCodecs.unescapeNul(text));
+    }
+    // Notes about the SQLite value itself come first (a codec or converter reads the restored value) ...
+    if (notes != null) {
+      for (final MapEntry<String, String> note in notes.entries) {
+        final Object? value = result[note.key];
+        if (value != null) put(note.key, FluentTypeCodecs.restoreStored(note.value, value));
+      }
+    }
     for (final MapEntry<String, String> entry in hints.entries) {
       final Object? value = result[entry.key];
       if (value == null) continue;
       final Object? restored = _decodeTagged(entry.key, entry.value, value, warnings);
-      if (identical(restored, value)) continue;
-      if (identical(result, row)) result = Map<String, dynamic>.from(row);
-      result[entry.key] = restored;
+      if (restored != null) put(entry.key, restored);
+    }
+    // ... and notes about the decoded value last.
+    if (notes != null) {
+      for (final MapEntry<String, String> note in notes.entries) {
+        final Object? value = result[note.key];
+        if (value != null) put(note.key, FluentTypeCodecs.restoreDecoded(note.value, value));
+      }
     }
     return result;
   }
@@ -249,7 +286,7 @@ class _FluentRowPlan<T extends FluentStorable> {
   Object? _decodeTagged(String column, String tag, Object value, List<_MappingWarning> warnings) {
     final Object? restored;
     try {
-      restored = FluentTypeCodecs.decode(tag, value, enumValues: tag == 'enum' ? enumValues[column] : null);
+      restored = FluentTypeCodecs.decode(tag, value, enumValues: tag == 'enum' ? enumValues[column] : null, micros: micros.contains(column));
     } catch (e, s) {
       throw FluentSchemaException(
         'The stored value of "$table.$column" cannot be read as $tag: ${FluentLog.redact('$e')}',

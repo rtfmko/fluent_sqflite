@@ -307,6 +307,7 @@ extension _FluentDbInit on FluentDb {
     if (readOnly) {
       FluentLog.info('Database "$currentDbName" opened read-only: schema sync, migrations and maintenance skipped.', tag: 'FluentDb:init');
       await FluentRelationSchema.keepOneToOneSides(db, group.providerList);
+      await checkFluentTimeUnits(db, group.providerList);
       // The full-text index the file was built with is used as it is (it cannot be created here).
       for (final FluentProvider dao in group.providerList) {
         await dao.adoptFullText(db, group.config.fullText);

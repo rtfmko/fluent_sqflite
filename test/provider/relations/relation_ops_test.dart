@@ -322,6 +322,7 @@ void main() {
       final QueryCounter counter = await QueryCounter.install();
       addTearDown(counter.uninstall);
       final (GAProvider a, _, GCProvider c) = await openAll();
+      FluentDb.configure(const FluentConfig(sliceAfterRows: 0)); // a slow machine would send the 300 links in more slices
       final GA owner = await put(a, GA(name: 'x'));
       final List<GC> few = await putAll(c, [for (int i = 0; i < 3; i++) GC(name: 'few$i')]);
       final List<GC> lots = await putAll(c, [for (int i = 0; i < 300; i++) GC(name: 'lot$i')]);

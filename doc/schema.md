@@ -11,6 +11,7 @@ and no transaction: every table keeps a fingerprint of its model, steps, relatio
 | new field | column added (`NOT NULL` without default stays nullable until every row has a value; with `backfill:` the table is rebuilt with `NOT NULL` and old rows get the value) |
 | `oldName: 'x'` on a column | column renamed, data kept (a new column under the old name is added empty; two columns with the same `oldName`: the first gets the data, the second stays empty with a `schemaFallback`); onto a name a live column holds: the old holder is archived ("replaced by ...") and the rename runs; two columns that swap names exchange their values once |
 | type / key / constraint / `CHECK` changed | table rebuilt with its data, triggers, views and your own indexes |
+| `dateTimeFormat` to or from `timestampMicros` | a table without times takes it; one that holds times is refused until a step converts them ([below](#changing-the-format-of-stored-times)) |
 | field removed | column **archived** as `__fluent_removed_<name>_r<rev>` (renamed in place when SQLite can, deleted after `archiveRetention`, default 30 days) |
 | new index | created |
 | a relation changes its kind (many-to-many ↔ owned list) | the links are copied to the new place (see [Relations](relations.md)) |
@@ -79,6 +80,37 @@ Do not edit a step after it ran (the library warns): add a new one.
 Step labels (`id`, else `v<version>`) must be unique per table: a duplicate fails the start (`schemaConflict`) before
 anything runs. One string of `rawSql` holds one statement. Columns in a step's `dropColumns` can still be read by the same step's `rawSql` / `onMigrate`; they are
 dropped right after it, in the same transaction.
+
+### Changing the format of stored times
+
+The library never converts stored times. When the `dateTimeFormat` of a table that holds times changes to or from
+`timestampMicros`, the start fails with `migrationRefused` before anything is changed, and the hint shows the step with the
+statements for your columns. The step converts the values and names the format they have afterwards:
+
+```dart
+@override
+List<FluentDbMigration> get migrations => [
+  FluentDbMigration(id: 'events_times_us', dateTimeFormat: FluentDateTimeFormat.timestampMicros, rawSql: [
+    'UPDATE events SET at = at * 1000 WHERE at IS NOT NULL',
+  ]),
+];
+```
+
+* `rawSql` and `onMigrate` of such a step run only where times are stored in the other unit, so they never convert twice;
+  put nothing else into them. The step may stay in the list: a new install and a device that skipped versions both end right.
+* Without `rawSql` and `onMigrate` the step only says that the numbers have this unit already: a converter of yours wrote
+  microseconds before you switched to the format, or another tool made the file.
+* A read-only file cannot be converted: it opens with the format it was written with, or with a step that only names the unit.
+* `restoreColumns` brings archived times back in the unit they were archived in; when that is not the unit of the model, a
+  later step converts the column.
+* A `DateTime` key that other rows reference is converted together with the references and link tables (the hint lists
+  them). A step that converts only one side is refused, since the rows would be cleaned up as orphans.
+* The step runs after the table has its new structure: a `CHECK` that compares the column with a number must fit the
+  values before and after it, or its rows go to the quarantine. Rows already in quarantine keep their old unit. Triggers
+  of yours fire for the updates.
+* From microseconds to milliseconds the rest is cut, so two values can become equal: in a `UNIQUE` column the step fails and
+  nothing changes. ISO text stays text: it reads back, but filters and the order compare it as text. `timestamp` and
+  `iso8601` need no step between them.
 
 ## Before applying: the plan
 

@@ -34,7 +34,7 @@ void precisionTests() {
       expect(lost(), hasLength(1), reason: 'once per run and column');
       expect(lost().single.title, contains('"at"'));
       expect(lost().single.fix, contains('iso8601'));
-      expect(lost().single.code, contains('FluentDateTimeFormat.iso8601'));
+      expect(lost().single.code, contains('FluentDateTimeFormat.timestampMicros'));
     });
 
     test('whole milliseconds, null values and query arguments report nothing', () async {

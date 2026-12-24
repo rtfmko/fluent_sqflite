@@ -70,11 +70,13 @@ class FluentTableSnapshot {
     Map<String, String>? steps,
     Map<String, String>? relations,
     Map<String, String>? swaps,
+    Map<String, bool>? microsecondColumns,
     this.fingerprint,
     this.tableSql,
   }) : columns = columns ?? {},
        relations = relations ?? {},
        swaps = swaps ?? {},
+       microsecondColumns = microsecondColumns ?? {},
        key = key ?? [],
        checks = checks ?? [],
        indexes = indexes ?? {},
@@ -98,6 +100,7 @@ class FluentTableSnapshot {
       steps: (json['steps'] as Map<String, dynamic>? ?? const {}).map((k, v) => MapEntry(k, v as String)),
       relations: (json['relations'] as Map<String, dynamic>? ?? const {}).map((k, v) => MapEntry(k, v as String)),
       swaps: (json['swaps'] as Map<String, dynamic>? ?? const {}).map((k, v) => MapEntry(k, v as String)),
+      microsecondColumns: (json['microsecondColumns'] as Map<String, dynamic>? ?? const {}).map((k, v) => MapEntry(k, v as bool)),
       fingerprint: json['fingerprint'] as String?,
       tableSql: json['tableSql'] as String?,
     );
@@ -141,6 +144,11 @@ class FluentTableSnapshot {
   /// live columns afterwards, so only this record tells a second start that the swap ran (a swap must not run twice).
   final Map<String, String> swaps;
 
+  /// Columns (archived ones included) whose times are stored as microseconds (`FluentDateTimeFormat.timestampMicros`): the
+  /// next sync converts them when the model stores another unit. `true`: a declared `DateTime` column, every number in it is
+  /// a time; `false`: only the rows whose type tag says so.
+  final Map<String, bool> microsecondColumns;
+
   /// Fingerprint of everything the last full sync of this table was based on (model, steps, relations, settings);
   /// while it matches, a start skips the schema sync.
   String? fingerprint;
@@ -151,6 +159,7 @@ class FluentTableSnapshot {
 
   /// JSON form stored in `__fluent_schema`.
   String toJson() => jsonEncode({
+    if (microsecondColumns.isNotEmpty) 'microsecondColumns': microsecondColumns, // first: a damaged (cut) text still tells them, see fluentMicrosecondColumnsOf
     'columns': columns,
     'key': key,
     'checks': checks,

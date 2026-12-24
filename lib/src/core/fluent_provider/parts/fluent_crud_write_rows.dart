@@ -165,12 +165,10 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
     final Set<int> overExpired = {};
     if (strategy == FluentSaveStrategy.insertOnly) {
       final List<Map<String, dynamic>> candidates = [for (int i = 0; i < n; i++) if (writes(i) && matchKeys[i] != null && outcomes[i] == null && !fromTrash.contains(i)) rows[i]];
-      final Map<String, Object?> existing = await _existingByMatch(ex, match, candidates, scope: alive);
-      final FluentFilter expired = FluentFilter('$expiry IS NOT NULL AND $expiry <= ${_FluentCrudHelper._sqlNow}');
-      // No lookup of expired rows while no row of the table can expire (like reads, which do not filter them then).
-      final Map<String, Object?> stale = existing.isEmpty || synced || !_mayExpire
-          ? const {}
-          : await _existingByMatch(ex, match, [for (final Map<String, dynamic> r in candidates) if (existing.containsKey(_valuesKey(match, [for (final String c in match) r[c]]))) r], scope: alive == null ? expired : alive.and(expired));
+      // The same lookup tells which of them expired. Asked also while this connection knows of no row that can expire:
+      // another one (a worker, the app's own sqflite) may have written it, and skipping it would lose the save.
+      final Map<String, Object?> stale = {};
+      final Map<String, Object?> existing = await _existingByMatch(ex, match, candidates, scope: alive, expired: synced ? null : stale);
       for (int i = 0; i < n; i++) {
         if (!writes(i) || outcomes[i] != null || fromTrash.contains(i)) continue;
         final String? key = matchKeys[i];
@@ -293,10 +291,10 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
         final int i = toInsert[k];
         outcomes[i] = FluentRowOutcome.inserted;
         if (!needIds || ids[i] != null) continue;
-        // An insert a trigger skipped (`RAISE(IGNORE)`) answers nothing, 0 or, on Android, -1: no row, no key. Elsewhere
-        // -1 is the rowid of a stored row (the one after -2).
+        // An insert a trigger skipped (`RAISE(IGNORE)`) answers nothing or, on Android, -1: no row, no key. Elsewhere -1
+        // is the rowid of a stored row (the one after -2), and so is 0 everywhere (the one after -1).
         final Object? rowId = results[k];
-        if (rowId is int && rowId != 0 && (rowId != -1 || !(FluentLifecycleHooks.skippedInsertIsMinusOne ?? Platform.isAndroid))) {
+        if (rowId is int && (rowId != -1 || !(FluentLifecycleHooks.skippedInsertIsMinusOne ?? Platform.isAndroid))) {
           ids[i] = rowId;
         } else {
           outcomes[i] = FluentRowOutcome.skipped;
@@ -423,8 +421,8 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
       final List<Object?> found = stored[k]! as List<Object?>;
       final Map<String, Object?> current = found.isEmpty ? {} : _decodeMeta((found.first! as Map<String, Object?>)[meta]);
       final Map<String, Object?> merged = {...current}
-        ..removeWhere((key, _) => p.fields.contains(key))
-        ..addAll({for (final MapEntry<String, Object?> e in _decodeMeta(rows[i][meta]).entries) if (p.fields.contains(e.key)) e.key: e.value});
+        ..removeWhere((key, _) => p.fields.contains(FluentTypeCodecs.columnOfKey(key)))
+        ..addAll({for (final MapEntry<String, Object?> e in _decodeMeta(rows[i][meta]).entries) if (p.fields.contains(FluentTypeCodecs.columnOfKey(e.key))) e.key: e.value});
       if (mapEquals(merged, current)) continue;
       writes.update(tableName.quotedIdentifier, {meta: merged.isEmpty ? null : jsonEncode(merged)}.quotedKeys, where: p.where.whereClause, whereArgs: _sqlArgs(p.where.whereArgs));
       changed = true;
@@ -432,12 +430,17 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
     if (changed) await writes.commit(noResult: true);
   }
 
-  /// Keys of existing rows whose [match] columns equal those of [rows], by match value.
-  Future<Map<String, Object?>> _existingByMatch(DatabaseExecutor ex, List<String> match, List<Map<String, dynamic>> rows, {FluentFilter? scope}) async {
+  /// Keys of existing rows whose [match] columns equal those of [rows], by match value; those of expired rows are also
+  /// put into [expired].
+  Future<Map<String, Object?>> _existingByMatch(DatabaseExecutor ex, List<String> match, List<Map<String, dynamic>> rows, {FluentFilter? scope, Map<String, Object?>? expired}) async {
     final Map<String, Object?> found = {};
     if (rows.isEmpty) return found;
     final _FluentSlicer slicer = _FluentSlicer(rows.length, budgetFactor: FluentProviderInternals.phaseBudgetFactor);
-    final List<String> columns = {...keyColumnNames, ...match}.toList();
+    final String expiry = _expiryColumn.quotedIdentifier;
+    final List<String> columns = [
+      ...{...keyColumnNames, ...match}.toList().quotedAll,
+      if (expired != null && tableColumns.contains(_expiryColumn)) '($expiry IS NOT NULL AND $expiry <= ${_FluentCrudHelper._sqlNow}) AS __fluent_expired',
+    ];
     final int step = math.max(1, _maxParamsPerChunk ~/ match.length);
     for (int i = 0; i < rows.length; i += step) {
       final List<Object> tuples = [
@@ -445,13 +448,18 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
           match.length == 1 ? r[match.first] as Object : FluentKey({for (final String c in match) c: r[c]}),
       ];
       final FluentFilter where = scope == null ? _tupleFilter(match, match, tuples, stored: true) : _tupleFilter(match, match, tuples, stored: true).and(scope); // rows are stored
-      for (final Map<String, Object?> r in await ex.query(tableName.quotedIdentifier, columns: columns.quotedAll, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs))) {
-        found[_valuesKey(match, [for (final String c in match) r[c]])] = idFromRow(r);
+      for (final Map<String, Object?> r in await ex.query(tableName.quotedIdentifier, columns: columns, where: where.whereClause, whereArgs: _sqlArgs(where.whereArgs))) {
+        final String key = _valuesKey(match, [for (final String c in match) r[c]]);
+        found[key] = idFromRow(r);
+        if (r['__fluent_expired'] == 1) expired![key] = found[key];
         await slicer.tick();
       }
     }
     return found;
   }
+
+  /// [value] of the column [i] of [columns] for [_valuesKey]: a `DateTime` as its column stores it.
+  Object? _keyValue(List<String> columns, int i, Object? value) => value is DateTime ? _filterValue(value, i < columns.length ? columns[i] : null) : value;
 
   /// A lookup key for the [values] of [columns] (same order): every value is normalized the way SQLite stores it in
   /// its column (see [_storedForm]), so the Dart value and the stored value of the same row give the same key, and
@@ -462,7 +470,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
     final StringBuffer key = StringBuffer();
     for (int i = 0; i < values.length; i++) {
       if (i > 0) key.write('\u0001');
-      key.write(_FluentCrudHelper._storedForm(i < columns.length ? types[columns[i]] : null, values[i]));
+      key.write(_FluentCrudHelper._storedForm(i < columns.length ? types[columns[i]] : null, _keyValue(columns, i, values[i])));
     }
     return key.toString();
   }

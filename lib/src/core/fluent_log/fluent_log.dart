@@ -26,6 +26,9 @@ class FluentLog {
   static Set<String> _muted = const {};
   static final Map<String, FluentIssue> _seen = {};
   static final List<FluentIssue> _repeated = [];
+
+  /// The keys [firstTime] was asked for.
+  static final Set<Object> _asked = {};
   static final StreamController<FluentIssue> _issueBus = StreamController<FluentIssue>.broadcast();
 
   /// How many repeating issues (automatic changes, errors) the report keeps.
@@ -68,7 +71,10 @@ class FluentLog {
     bool removeOnRecord = false,
   }) {
     if (removeOnRecord) _onRecord = null;
-    if (mute != null) _muted = Set.unmodifiable(mute);
+    if (mute != null) {
+      _muted = Set.unmodifiable(mute);
+      _asked.clear(); // an issue muted until now may be shown
+    }
     if (enabled != null) _enabled = enabled;
     if (level != null) _level = level;
     if (onRecord != null) _onRecord = onRecord;
@@ -81,6 +87,7 @@ class FluentLog {
   /// every test database).
   static void forgetIssues() {
     _seen.clear();
+    _asked.clear();
     _repeated.clear();
   }
 
@@ -95,6 +102,7 @@ class FluentLog {
     _showSqlArguments = false;
     _muted = const {};
     _seen.clear();
+    _asked.clear();
     _repeated.clear();
   }
 
@@ -276,6 +284,12 @@ class FluentLog {
 
   /// [captureIssues] for a synchronous [body].
   static R captureIssuesSync<R>(List<FluentIssue> into, R Function() body) => runZoned(body, zoneValues: {_captureKey: into});
+
+  /// Whether the issue [key] stands for has to be built: `true` once per run (again after [forgetIssues] or a change of
+  /// [mute]), and always while issues are captured. For places that meet the same issue for every row: building and
+  /// redacting its text costs more than saving the row.
+  @internal
+  static bool firstTime(Object key) => Zone.current[_captureKey] != null || _asked.add(key);
 
   /// Whether an issue with [key] was already reported in this run.
   static bool reported(String key) => _seen.values.any((i) => i.key == key) || _repeated.any((i) => i.key == key);

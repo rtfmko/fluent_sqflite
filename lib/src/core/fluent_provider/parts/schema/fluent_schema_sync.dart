@@ -54,6 +54,13 @@ class FluentSchemaSyncContext {
   /// Steps whose `onMigrate` did not run because of [runCode] (`<table>.<label>`).
   final List<String> skippedCode = [];
 
+  /// Columns of the table being synchronized whose stored times wait for a step to convert them (their unit is not the
+  /// one the model reads).
+  Map<String, bool> otherUnit = const {};
+
+  /// Table → the columns whose times a step of this run converted (see [checkFluentConvertedReferences]).
+  final Map<String, Set<String>> convertedTimes = {};
+
   /// Reference time of this run.
   final DateTime now = FluentClock.now();
 
@@ -135,8 +142,17 @@ Future<List<FluentTableSnapshot>> readFluentSchemaSnapshots(DatabaseExecutor exe
 }
 
 /// What a damaged snapshot still told (its revision, and the labels of applied steps when they could be read), so the
-/// snapshot read back from the table keeps them: archive names stay unique and applied steps never run twice.
-final Expando<({int revision, Map<String, String> steps})> _damagedSnapshots = Expando('damagedSnapshot');
+/// snapshot read back from the table keeps them: archive names stay unique and applied steps never run twice. `micros`:
+/// the columns that hold microseconds, `null` when the text does not tell.
+final Expando<({int revision, Map<String, String> steps, Map<String, bool>? micros})> _damagedSnapshots = Expando('damagedSnapshot');
+
+/// The [FluentTableSnapshot.microsecondColumns] of a damaged snapshot text [raw] (they stand at its start, so a cut text still has them), or
+/// `null` when it does not tell.
+Map<String, bool>? fluentMicrosecondColumnsOf(String raw) {
+  if (raw.startsWith('{"columns"')) return {};
+  final String? list = RegExp(r'^\{"microsecondColumns":(\{(?:"(?:[^"\\]|\\.)*":(?:true|false),?)*\})').firstMatch(raw)?[1];
+  return list == null ? null : (jsonDecode(list) as Map<String, dynamic>).cast<String, bool>();
+}
 
 /// Version of the schema sync rules: raising it makes every database take the full sync once.
 const int _schemaSyncVersion = 1;
@@ -271,25 +287,41 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
     FluentTableSnapshot? snapshot = existsOnDisk ? await _readSnapshot(txn) : null;
     final bool bootstrapped = existsOnDisk && snapshot == null;
     int fromRevision = snapshot?.revision ?? 0;
+    bool unitsKnown = true;
 
     if (!existsOnDisk) {
       snapshot = await _createFresh(txn, desired, changes);
+      _recordTimeUnits(snapshot);
     } else {
       final List<_DiskColumn> disk = await _diskColumns(txn);
       if (snapshot == null) {
         snapshot = await _bootstrapSnapshot(txn, desired, disk);
-        final ({int revision, Map<String, String> steps})? damaged = _damagedSnapshots[this];
+        unitsKnown = false;
+        final ({int revision, Map<String, String> steps, Map<String, bool>? micros})? damaged = _damagedSnapshots[this];
         if (damaged != null) {
           _damagedSnapshots[this] = null;
           snapshot.steps.addAll(damaged.steps);
+          // A text that tells no unit: the times are taken as the model stores them, like its steps count as applied.
+          snapshot.microsecondColumns.addAll(damaged.micros ?? {..._unitsWith(const {}), if (_readsMicros) for (final _DiskColumn d in disk) if (d.name.startsWith(_archivePrefix)) d.name: false});
+          unitsKnown = true;
           if (damaged.revision > snapshot.revision) snapshot.revision = damaged.revision;
         }
         fromRevision = snapshot.revision;
       }
+      final Map<String, bool> micros = Map.of(snapshot.microsecondColumns);
+      final Set<String> archives = {for (final _DiskColumn d in disk) if (d.name.startsWith(_archivePrefix)) d.name};
       await _applyStructure(txn, desired, disk, snapshot, ctx, changes, stepDrops: _pendingStepDrops(snapshot));
+      _recordTimeUnits(snapshot, other: ctx.otherUnit, before: micros, known: archives);
     }
 
-    await _applySteps(txn, snapshot, desired, ctx, changes, fresh: !existsOnDisk);
+    await _applySteps(txn, snapshot, desired, ctx, changes, fresh: !existsOnDisk, unitsKnown: unitsKnown);
+    if (existsOnDisk) {
+      // A step may have restored or declared times in the other unit; what holds none has the unit of the model.
+      final Map<String, bool> other = await _liveTimesInOtherUnit(txn, snapshot, micros: _readsMicros);
+      if (other.isNotEmpty) throw _otherUnit(other);
+      _setTimeUnits(snapshot, micros: _readsMicros);
+      await _fillAfterConversion(txn, desired, snapshot, ctx);
+    }
     if (existsOnDisk) await _adoptMillisStamps(txn); // soft-delete stamps stored as ISO text by older versions
     if (existsOnDisk) await _adoptIsoFraction(txn); // ISO text with a three-digit fraction (fluent_row_mapping.dart)
     await _checkColumnsOnDisk(txn, desired);
@@ -392,6 +424,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
         '#sync:${_syncColumns != null}',
         if (_single) '#single',
         if (_softDeleteColumn != null) '#stamp:ms', // ISO stamps of older versions are converted once (_adoptMillisStamps)
+        if (_microsecondColumns.isNotEmpty) '#us:${_microsecondColumns.join(',')}', // a changed unit is checked against the stored times (_refuseOtherUnit)
         '#iso:6', // ISO dates are padded to six fraction digits once (_adoptIsoFraction)
         '#fk:${ctx.foreignKeys}',
         '#fts:${fullText.name}:${fullTextColumns.join(',')}',
@@ -468,8 +501,10 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
       } catch (_) {
         steps = null;
       }
-      steps ??= {for (final FluentDbMigration m in modelSample.migrations) if (m.hasSteps && m.label != null) m.label!: ''};
-      _damagedSnapshots[this] = (revision: revision is int ? revision : 0, steps: steps);
+      final Map<String, bool>? micros = fluentMicrosecondColumnsOf('$raw');
+      // While the units are known, a step with a dateTimeFormat never converts twice: it may still have to run.
+      steps ??= {for (final FluentDbMigration m in modelSample.migrations) if (m.hasSteps && m.label != null && (m.dateTimeFormat == null || micros == null)) m.label!: ''};
+      _damagedSnapshots[this] = (revision: revision is int ? revision : 0, steps: steps, micros: micros);
       FluentLog.issue(
         FluentIssueKind.schemaFallback,
         'The stored schema snapshot of "$tableName" cannot be read; the applied state is read from the table instead.',

@@ -37,7 +37,7 @@ enum FluentValueKind {
   /// `bool` stored as INTEGER 0 / 1.
   boolean('bool'),
 
-  /// `DateTime` stored as milliseconds since epoch (or ISO text, see `FluentTableConfig`).
+  /// `DateTime` stored as milliseconds since epoch (or microseconds or ISO text, see `FluentTableConfig`).
   dateTime('datetime'),
 
   /// `Duration` stored as microseconds.
@@ -299,7 +299,7 @@ class FluentDbColumn {
   );
 
   /// A `DateTime` column of type INTEGER: values are stored as milliseconds since epoch with the default
-  /// `FluentTableConfig.dateTimeFormat` (ISO text with `FluentDateTimeFormat.iso8601`).
+  /// `FluentTableConfig.dateTimeFormat` (microseconds with `FluentDateTimeFormat.timestampMicros`, ISO text with `iso8601`).
   static FluentDbColumn timestamp(String name, {bool isNotNull = false, bool indexed = false}) =>
       FluentDbColumn(name: name, type: FluentDbDataType.integer, isNotNull: isNotNull, indexed: indexed, valueKind: FluentValueKind.dateTime);
 

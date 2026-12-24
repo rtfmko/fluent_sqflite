@@ -15,7 +15,7 @@ import '../../utils/fluent_enum.dart';
 /// ```
 class FluentTableConfig {
   /// How `DateTime` values are stored (default [FluentDateTimeFormat.timestamp]: milliseconds since epoch, fast to
-  /// compare and index).
+  /// compare and index; [FluentDateTimeFormat.timestampMicros] keeps microseconds).
   final FluentDateTimeFormat dateTimeFormat;
 
   /// Whether enums are stored by name (default `true`, survives reordering the enum) or by index. Reading accepts

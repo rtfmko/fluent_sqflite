@@ -323,7 +323,7 @@ void main() {
       expect(issues.single.table, 'notes');
       expect(issues.single.subject, 'at');
       expect(issues.single.fix, contains('iso8601'));
-      expect(issues.single.code, contains('FluentDateTimeFormat.iso8601'));
+      expect(issues.single.code, contains('FluentDateTimeFormat.timestampMicros'));
     });
 
     test('no precision issue for allowNaN (query) values, ISO format or whole milliseconds', () {

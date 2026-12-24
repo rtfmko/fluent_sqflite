@@ -58,6 +58,7 @@ part 'parts/sync/fluent_outbox.dart';
 part 'parts/schema/fluent_schema_model.dart';
 part 'parts/schema/fluent_schema_apply.dart';
 part 'parts/schema/fluent_schema_rebuild.dart';
+part 'parts/schema/fluent_time_units.dart';
 part 'parts/relations/fluent_relation_link.dart';
 part 'parts/relations/fluent_relation_schema.dart';
 part 'parts/fluent_crud_write_rows.dart';
@@ -191,6 +192,7 @@ abstract class FluentProvider<T extends FluentStorable> {
     linkNames: [for (final FluentRelationLink link in _links) link.name],
     factory: fromJson,
     hidden: _hiddenColumns,
+    micros: _microsecondColumns,
   );
 
   /// Columns of the library's own bookkeeping that `fromJson` never receives: the expiry and the sync versions.
@@ -295,6 +297,10 @@ abstract class FluentProvider<T extends FluentStorable> {
 
   /// Dart value kinds of columns by name (see [FluentValueKind]).
   Map<String, FluentValueKind> _valueKinds = const {};
+
+  /// Columns whose `DateTime`s are stored as microseconds: with [FluentDateTimeFormat.timestampMicros] every column that
+  /// may hold one through the built-in codec, but not the library's own time columns (always milliseconds).
+  Set<String> _microsecondColumns = const {};
 
   /// The numeric columns (INTEGER / REAL) by name, for the write check ([FluentSqlSanitizer.checkStored]); a converter
   /// column is judged by its converter's `sqlType` (the column type follows it).

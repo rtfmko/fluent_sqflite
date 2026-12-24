@@ -37,6 +37,8 @@ import '../../../test/provider/schema/schema_steps_mutation_test.dart' as t25;
 import '../../../test/provider/schema/schema_sync_mutation_test.dart' as t26;
 import '../../../test/provider/schema/schema_sync_test.dart' as t27;
 import '../../../test/provider/schema/schema_upgrade_guarantees_test.dart' as t28;
+import '../../../test/provider/schema/time_unit_relations_test.dart' as t29;
+import '../../../test/provider/schema/time_unit_test.dart' as t30;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -69,4 +71,6 @@ void main() {
   group('provider/schema/schema_sync_mutation_test.dart', t26.main);
   group('provider/schema/schema_sync_test.dart', t27.main);
   group('provider/schema/schema_upgrade_guarantees_test.dart', t28.main);
+  group('provider/schema/time_unit_relations_test.dart', t29.main);
+  group('provider/schema/time_unit_test.dart', t30.main);
 }

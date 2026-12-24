@@ -1,4 +1,23 @@
-## 2.0.0-dev.8.2 (in work)
+## 2.0.0-dev.8.3 (in work)
+
+* Fixed: `-0.0` reads back with its sign on every SQLite version (before 3.55 it came back as `0.0`).
+* Fixed (iOS / macOS): a text with a NUL character was cut at the NUL; it is stored escaped and reads back whole, also as a key, a reference, a group of an aggregate and a deleted key sent to the server.
+* Fixed: a local `DateTime` stored as ISO text in the hour repeated when the clocks go back read back one hour earlier.
+* Added: `FluentDateTimeFormat.timestampMicros`: `DateTime`s are stored as integer microseconds, so nothing is cut and filters and the order are exact. A table that already holds times changes to or from it only with a step of the app: without one the start fails with `migrationRefused` before anything is changed, and the hint shows the step.
+* Added: `FluentDbMigration(dateTimeFormat: ...)`: says that a step brings the stored times into this format. Its `rawSql` / `onMigrate` run only where times are stored in the other unit; without them it only names the unit the numbers already have (a converter of the app, a file of another tool).
+* Fixed: `restoreColumns` into a column with another name lost the type tags and notes of the restored values (the UTC flag, the sign of `-0.0`, the repeated hour).
+* Fixed: a time column of the library (`created_at`, `updated_at`) set by a field update in an `iso8601` table was written as text; it is stored in milliseconds like everywhere else.
+* Fixed: a column renamed with `oldName` lost the type tags of its rows (e.g. the UTC flag of a `DateTime` in a column without a declared kind).
+* Fixed: saving many `DateTime`s with microseconds in the timestamp format was about twice as slow: the text of the `precisionLost` warning was built for every row.
+* Changed: the sign of `-0.0` and the repeated hour are kept as notes in `_fs_metadata` of the rows that need them; `precisionLost` is no longer raised for the NUL and the repeated hour. Values saved before keep what they lost.
+* Fixed: Android: a text over 2 MB with a NUL character was read only up to the NUL, so saving the model again cut the stored text. Big texts are read as bytes now, also in a UTF-16 file made by another app; a big text takes a quarter of the queries.
+* Fixed: `insertOnly` skipped an expired row that another connection (a background worker, the app's own sqflite) wrote after the start; it is written over, with one lookup instead of two.
+* Fixed: a filter with conditions on related models (`related`, `notRelated`, `relatedCount`, also through `oneOf`) could pass 999 arguments on Android 11 and older when its lists were long only together.
+* Fixed: a model saved without a key got no key back when SQLite gave it the rowid 0 (the one after -1), and the row was reported as skipped.
+* Changed: `FluentSingle` with `FluentTimestamps`: an object that replaces one with another key (or another server key) gets its own `created_at`; before it kept the date of the old object.
+* Fixed: Android 7.0 to 8.1: a raw query could fail with `rowTooBig` when a row was written while the query was being checked; it is read once more first.
+
+## 2.0.0-dev.8.2
 
 * Fixed: Android (every version): after the upgrade from the 1.x names a many-to-many link table still referenced the old table name, so every later save of a link failed with "no such table". The link table is rebuilt with the new name.
 * Fixed: Android 10 and older: a database written with the 1.x names, with a many-to-many relation whose link columns were renamed, failed to open (`RENAME COLUMN` needs SQLite 3.25). The link table is copied there; its indexes and your own triggers on it are kept.

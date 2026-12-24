@@ -57,13 +57,14 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
 
       final FluentConverter<Object?, Object?>? converter = _converters[key];
       if (converter != null) {
-        final Object? stored = _convert(key, value, converter, toSql: true);
-        FluentSqlSanitizer.checkStored(stored, _numericColumns[key], tableName: tableName, key: key);
-        finalSqlJson[key] = stored;
+        final ({Object? value, String? note}) stored = FluentSqlSanitizer.converted(_convert(key, value, converter, toSql: true), _tableConfig);
+        FluentSqlSanitizer.checkStored(stored.value, _numericColumns[key], tableName: tableName, key: key);
+        finalSqlJson[key] = stored.value;
+        if (stored.note case final String note) FluentTypeCodecs.addNote(typeMetadata ??= {}, key, note);
         continue;
       }
 
-      final ({dynamic value, String? metaType}) result = FluentSqlSanitizer.sanitize(value: value, config: _tableConfig, tableName: tableName, key: key);
+      final ({dynamic value, String? metaType, String? note}) result = FluentSqlSanitizer.sanitize(value: value, config: _tableConfig, tableName: tableName, key: key);
       FluentSqlSanitizer.checkStored(result.value, _numericColumns[key], tableName: tableName, key: key);
       finalSqlJson[key] = result.value;
 
@@ -72,6 +73,7 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
         typeMetadata ??= {};
         typeMetadata[key] = result.metaType!;
       }
+      if (result.note case final String note) FluentTypeCodecs.addNote(typeMetadata ??= {}, key, note);
     }
 
     const String metaColumn = _metadataColumn;
@@ -139,7 +141,7 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
             tag: '$tableName:filter',
           );
         }
-        return FluentSqlSanitizer.sanitizeValueOnly(stored, _tableConfig);
+        return FluentSqlSanitizer.sanitizeValueOnly(stored, _tableConfig); // escapes a NUL like the write does
       }
       if (value is DateTime && _isTimeColumn(column)) return value.millisecondsSinceEpoch;
     }

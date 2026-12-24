@@ -35,6 +35,7 @@ abstract class FluentConverter<D, S>
 enum FluentDateTimeFormat
   FluentDateTimeFormat get iso8601
   FluentDateTimeFormat get timestamp
+  FluentDateTimeFormat get timestampMicros
   FluentDateTimeFormat()
   List<FluentDateTimeFormat> get values
 enum FluentDbDataType
@@ -48,7 +49,8 @@ enum FluentDbDataType
   List<FluentDbDataType> get values
   String get sql
 class FluentDbMigration
-  FluentDbMigration({int? version, String? id, List<String> rawSql = const [], List<String> dropColumns = const [], Map<String, String> restoreColumns = const {}, Future<void> Function(Transaction)? onMigrate})
+  FluentDateTimeFormat? get dateTimeFormat
+  FluentDbMigration({int? version, String? id, List<String> rawSql = const [], List<String> dropColumns = const [], Map<String, String> restoreColumns = const {}, Future<void> Function(Transaction)? onMigrate, FluentDateTimeFormat? dateTimeFormat})
   Future<void> Function(Transaction)? get onMigrate
   List<String> get dropColumns
   List<String> get rawSql
@@ -152,7 +154,7 @@ class FluentSchemaReport
   List<FluentTableSnapshot> get tables
   String get database
 class FluentTableSnapshot
-  FluentTableSnapshot({required String table, int revision = 0, Map<String, String>? columns, List<String>? key, List<String>? checks, bool withoutRowId = false, Map<String, String>? indexes, List<FluentArchivedColumn>? archived, Set<String>? pendingNotNull, Map<String, String>? steps, Map<String, String>? relations, Map<String, String>? swaps, String? fingerprint, String? tableSql})
+  FluentTableSnapshot({required String table, int revision = 0, Map<String, String>? columns, List<String>? key, List<String>? checks, bool withoutRowId = false, Map<String, String>? indexes, List<FluentArchivedColumn>? archived, Set<String>? pendingNotNull, Map<String, String>? steps, Map<String, String>? relations, Map<String, String>? swaps, Map<String, bool>? microsecondColumns, String? fingerprint, String? tableSql})
   FluentTableSnapshot.fromJson(String table, int revision, String raw)
   List<FluentArchivedColumn> get archived
   List<String> get checks
@@ -162,6 +164,7 @@ class FluentTableSnapshot
   Map<String, String> get relations
   Map<String, String> get steps
   Map<String, String> get swaps
+  Map<String, bool> get microsecondColumns
   Set<String> get pendingNotNull
   String get table
   String toJson()

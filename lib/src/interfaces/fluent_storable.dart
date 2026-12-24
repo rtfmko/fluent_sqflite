@@ -440,8 +440,8 @@ abstract class FluentStorable {
 
   /// The fields of the model by column name, as Dart values; the table's columns are inferred from it.
   ///
-  /// The library stores Dart values itself: `bool` as `1` / `0`, `DateTime` as epoch milliseconds (ISO text with
-  /// `FluentTableConfig.dateTimeFormat`), enums by name, `List` / `Map` as JSON, and `Duration`, `BigInt`, `Uri`,
+  /// The library stores Dart values itself: `bool` as `1` / `0`, `DateTime` as epoch milliseconds (microseconds
+  /// or ISO text with `FluentTableConfig.dateTimeFormat`), enums by name, `List` / `Map` as JSON, and `Duration`, `BigInt`, `Uri`,
   /// `Color`, `Locale`, `TimeOfDay`; columns with a converter go through it. Fields holding other stored models (one
   /// or a list) are relations (declared in `FluentRelations.relations`, or found automatically), never columns.
   /// Values of other types fail on save with a [FluentArgumentException] ([FluentErrorCode.unsupportedValue]).

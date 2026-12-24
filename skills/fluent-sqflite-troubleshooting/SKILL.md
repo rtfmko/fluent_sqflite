@@ -37,8 +37,8 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflit
   message) unless `FluentLog.showSqlArguments` is on; send that to crash reporters.
 
 - `brokenTrigger`: drop and recreate the trigger with SQL that uses the current columns (the issue has both).
-  `legacyNameAdopted`: a 1.x table / column got its 2.0 name, nothing to do. `precisionLost`: use iso8601 or round to
-  milliseconds; a local time in the repeated hour of a clock change: save UTC or use the timestamp format. `batchKeysMismatch`: a key matched in another form (case-insensitive); set `batchKeys: fromModels` if
+  `legacyNameAdopted`: a 1.x table / column got its 2.0 name, nothing to do. `precisionLost`: set
+  `dateTimeFormat: FluentDateTimeFormat.timestampMicros`, use iso8601 or round to milliseconds. `batchKeysMismatch`: a key matched in another form (case-insensitive); set `batchKeys: fromModels` if
   it is frequent.
 
 ## Logging
@@ -85,7 +85,7 @@ Hint kinds (`kind`, the key prefix): `missingIndex` (from `EXPLAIN QUERY PLAN` o
 | slow filter | no index | follow the index hint, or `FluentIndex([...])` / `indexed: true` |
 | a call hangs, then a transaction warning | awaiting an outside Future inside `FluentDb.transaction` | make the call inside the transaction, or await it before |
 | `engineClosed` | a call after `FluentDb.close()` | await pending work before closing; `init` again |
-| `migrationRefused` at start | `FluentGroup.onMigrationPlan` returned `false` | read the plan in the hint; allow it or change the model |
+| `migrationRefused` at start | `FluentGroup.onMigrationPlan` returned `false`, or `dateTimeFormat` changed to / from `timestampMicros` on a table that holds times | read the hint: allow the plan or change the model; for times add the step it shows |
 | `invalidArgument` for `orderBy` | `orderBy` contains SQL (sub-query, `CASE`, `;`) | order by columns only; map user choices to column names |
 | `possibleRename` / `columnTypeChanged` warning | a field was renamed without `oldName`, or its type changed | apply the code: `restoreColumns` / a `CAST` step |
 | `relationDeclaration`: "it is not saved" | a field holds models nobody stores, or `autoRelations` is off | register the provider, declare the relation, or drop the field from `buildJson` |

@@ -50,6 +50,12 @@ extension _FluentSchemaApply<T extends FluentStorable> on FluentProvider<T> {
       ..addAll(plan.swaps);
     // A live column that is neither renamed away nor still in the model under its name.
     bool isLive(String name) => live.containsKey(name) && !renamedFrom.contains(name);
+    ctx.otherUnit = await _refuseOtherUnit(
+      txn,
+      {for (final FluentDbColumn c in desired.columns) if (renames[c.name] ?? (isLive(c.name) ? c.name : null) case final String source) c.name: source},
+      snapshot,
+      hasMetadata: live.containsKey(_metadataColumn),
+    );
     for (final FluentDbColumn c in desired.columns) {
       final String? old = c.oldName;
       if (old == null || renames.containsKey(c.name) || isLive(c.name) || live.containsKey(old)) continue;
@@ -114,6 +120,8 @@ extension _FluentSchemaApply<T extends FluentStorable> on FluentProvider<T> {
         hint: 'Give the column another name; names starting with "$_archivePrefix" are the library\'s archives.',
       );
     }
+
+    if (renames.isNotEmpty && live.containsKey(_metadataColumn)) await _renameInMetadata(txn, renames, away: displaced);
 
     bool addNeedsRebuild = false;
     for (final FluentDbColumn c in added) {
@@ -195,7 +203,12 @@ extension _FluentSchemaApply<T extends FluentStorable> on FluentProvider<T> {
     for (final FluentDbColumn c in desired.columns) {
       final String? source = renames[c.name] ?? (isLive(c.name) ? c.name : null);
       String definition = desired.definitions[c.name]!;
-      if (c.effectiveNotNull && !c.effectiveDefault && !c.effectivePrimaryKey) {
+      if (ctx.otherUnit.containsKey(c.name) && c.effectiveNotNull && !c.effectivePrimaryKey && await _hasNulls(txn, source!)) {
+        // A default or backfill has the unit of the model, the stored times still wait for their step: a column cannot
+        // hold both, so the rows are filled after the step (_fillAfterConversion) and NOT NULL is enforced at the next start.
+        definition = _nullableDefinition(c);
+        pending.add(c.name);
+      } else if (c.effectiveNotNull && !c.effectiveDefault && !c.effectivePrimaryKey) {
         final bool missingValues = source == null ? await hasRows() : await _hasNulls(txn, source);
         if (missingValues && c.backfill != null && !c.hasExpressionDefault) {
           fills[c.name] = fluentSqlLiteral(c.backfill, enumsAsNames: _tableConfig.storeEnumsAsNames);
@@ -273,6 +286,54 @@ extension _FluentSchemaApply<T extends FluentStorable> on FluentProvider<T> {
       ..addAll(pending);
 
     await _syncIndexes(txn, desired, snapshot, changes, rebuilt: true);
+  }
+
+  /// Moves the type tags and value notes of renamed columns ([renames]: new name → old name) to the new names in the
+  /// metadata of every row; those of the columns [away] (their names are taken by a renamed one) are parked under a key no
+  /// column has. Two passes through temporary keys, so chains and exchanged names never meet; one statement per name.
+  Future<void> _renameInMetadata(Transaction txn, Map<String, String> renames, {required Set<String> away}) async {
+    final Set<String> moved = {};
+    for (final String old in {...renames.values, ...away}) {
+      if (await _moveInMetadata(txn, old, _parkedKey(old)) > 0) moved.add(old);
+    }
+    for (final MapEntry<String, String> r in renames.entries) {
+      if (moved.contains(r.value)) await _moveInMetadata(txn, _parkedKey(r.value), r.key);
+    }
+  }
+
+  /// The metadata key that keeps the tags of the column [name] while another column has its name.
+  static String _parkedKey(String name) => '__fluent_renamed_$name';
+
+  /// Moves the type tag and the value note of the column [from] to [to] in the metadata of the rows that have one and
+  /// match [where]; returns their number.
+  Future<int> _moveInMetadata(Transaction txn, String from, String to, {String? where}) {
+    final String meta = _metadataColumn.quotedIdentifier;
+    // A key inside the JSON text is recognized by what stands before it (`{` or `,`) and the colon after it: tags and
+    // notes hold no quotes, and a quote inside a column name is escaped.
+    String sql = meta;
+    final List<Object?> args = [];
+    for (final String Function(String) key in [(c) => c, FluentTypeCodecs.noteKey]) {
+      for (final String before in ['{', ',']) {
+        sql = 'replace($sql, ?, ?)';
+        args.addAll(['$before${jsonEncode(key(from))}:', '$before${jsonEncode(key(to))}:']);
+      }
+    }
+    return txn.rawUpdate(
+      'UPDATE ${tableName.quotedIdentifier} SET $meta = $sql WHERE (instr($meta, ?) > 0 OR instr($meta, ?) > 0)${where == null ? '' : ' AND ($where)'}',
+      [...args, '${jsonEncode(from)}:', '${jsonEncode(FluentTypeCodecs.noteKey(from))}:'],
+    );
+  }
+
+  /// Gives the restored column [to] the type tags and value notes its archived values (original name [original]) still
+  /// have, in the rows the archive fills ([restored], SQL). A row saved since the column was archived has none any more.
+  Future<void> _restoreInMetadata(Transaction txn, String original, String to, {required bool originalIsLive, required String restored}) async {
+    if (original == to) return; // still under their name
+    // What the overwritten value of the target left goes under a key no column has.
+    await _moveInMetadata(txn, to, '__fluent_replaced_$to', where: restored);
+    // The original name was taken by a renamed column: its tags were parked then. Else they are under the name itself,
+    // but where the model has that column again, a row with a value in it has the tags of that value.
+    if (await _moveInMetadata(txn, _parkedKey(original), to, where: restored) > 0) return;
+    await _moveInMetadata(txn, original, to, where: originalIsLive ? '$restored AND ${original.quotedIdentifier} IS NULL' : restored);
   }
 
   /// The renames of this sync (new name → live column it is renamed from), in the order they must run.

@@ -69,6 +69,7 @@ extension _FluentDbSchema on FluentDb {
       await dao.syncFullText(txn, group.config.fullText, changes: ctx.changes);
     }
     await fluentMigrateRelations(txn, providers, before, beforeTables: false, changes: ctx.changes);
+    await checkFluentConvertedReferences(txn, providers, ctx);
     // Only the values of tables renamed at this start: no scan on every full sync, and a free 1.x name is never rewritten.
     await fluentAdoptLegacyTypeValues(txn, providers, ctx.changes, renamedTables: renamedTables);
   }

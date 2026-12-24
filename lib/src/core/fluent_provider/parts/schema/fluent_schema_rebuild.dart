@@ -375,8 +375,9 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
       ..addAll(applied);
   }
 
-  /// Runs pending one-time steps of [FluentStorable.migrations] in declaration order.
-  Future<void> _applySteps(Transaction txn, FluentTableSnapshot snapshot, _DesiredSchema desired, FluentSchemaSyncContext ctx, List<FluentSchemaChange> changes, {required bool fresh}) async {
+  /// Runs pending one-time steps of [FluentStorable.migrations] in declaration order. [unitsKnown]: `false` for a table
+  /// whose units nobody recorded (adopted from another tool): a step that converts times then runs whatever the units say.
+  Future<void> _applySteps(Transaction txn, FluentTableSnapshot snapshot, _DesiredSchema desired, FluentSchemaSyncContext ctx, List<FluentSchemaChange> changes, {required bool fresh, bool unitsKnown = true}) async {
     for (final FluentDbMigration step in modelSample.migrations) {
       if (!step.hasSteps) continue;
       final String? label = step.label;
@@ -431,8 +432,13 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
           hint: "Give each statement its own entry: rawSql: ['UPDATE ...', 'DELETE ...'].",
         );
       }
+      final bool? toMicros = step.dateTimeFormat == null ? null : step.dateTimeFormat == FluentDateTimeFormat.timestampMicros;
       try {
-        for (final String sql in step.rawSql) {
+        // The SQL and code of a step that converts times run only where there is something to convert: never twice.
+        final Map<String, bool> converts = toMicros == null ? const {} : await _liveTimesInOtherUnit(txn, snapshot, micros: toMicros);
+        final bool runs = toMicros == null || !unitsKnown || converts.isNotEmpty;
+        if (!runs) FluentLog.info('Step "$label" of "$tableName" had no times to convert', tag: '$tableName:migration');
+        for (final String sql in runs ? step.rawSql : const <String>[]) {
           FluentLog.sql(sql, tag: '$tableName:migration');
           // Android's `execSQL` refuses a statement that returns rows ("Queries can be performed using rawQuery"): a
           // SELECT / VALUES runs as a query there (the rows are dropped), everything else as a statement.
@@ -442,7 +448,7 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
             await txn.execute(sql);
           }
         }
-        if (step.rawSql.isNotEmpty) changes.add(_change(FluentSchemaChangeKind.runStep, 'step "$label": ${step.rawSql.length} SQL statement(s)', subject: label));
+        if (runs && step.rawSql.isNotEmpty) changes.add(_change(FluentSchemaChangeKind.runStep, 'step "$label": ${step.rawSql.length} SQL statement(s)', subject: label));
 
         final Set<String> dropArchives = {};
         final List<String> dropLive = [];
@@ -486,6 +492,10 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
             );
           }
           await txn.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET ${r.value.quotedIdentifier} = ${archive.archivedAs.quotedIdentifier} WHERE ${archive.archivedAs.quotedIdentifier} IS NOT NULL');
+          final String restored = '${archive.archivedAs.quotedIdentifier} IS NOT NULL';
+          final bool hasMetadata = desired.definitions.containsKey(_metadataColumn);
+          if (hasMetadata) await _restoreInMetadata(txn, r.key, r.value, originalIsLive: desired.definitions.containsKey(r.key), restored: restored);
+          await _adoptArchivedUnit(txn, snapshot, targetColumn, archive.archivedAs, step: label);
           dropArchives.add(archive.archivedAs);
           changes.add(_change(FluentSchemaChangeKind.restoreColumn, 'step "$label": restored "${r.key}" into "${r.value}"', subject: r.value));
         }
@@ -506,7 +516,7 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
           }
         }
 
-        if (step.onMigrate != null) {
+        if (runs && step.onMigrate != null) {
           if (ctx.runCode) {
             // Provider calls inside join this transaction instead of waiting for it.
             await FluentTransactionScope(dbName, txn).run(() => step.onMigrate!(txn));
@@ -516,6 +526,14 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
             changes.add(_change(FluentSchemaChangeKind.runStep, 'step "$label": onMigrate (not run for the plan)', subject: label));
           }
         }
+        if (toMicros != null) {
+          if (runs) {
+            changes.add(_change(FluentSchemaChangeKind.runStep, 'step "$label": the times are stored in ${_unitName(micros: toMicros)} now', subject: label));
+            if (!step._onlyDeclares) (ctx.convertedTimes[tableName] ??= {}).addAll(unitsKnown ? converts.keys : {for (final FluentDbColumn c in getFullSchema) if (_mayHoldTimes(c)) c.name});
+          }
+          _setTimeUnits(snapshot, micros: toMicros);
+          unitsKnown = true;
+        }
         await _dropStepColumns(txn, dropLive, snapshot, desired, ctx, changes, label);
         snapshot.steps[label] = hash;
       } catch (e, st) {
@@ -523,7 +541,8 @@ extension _FluentSchemaRebuild<T extends FluentStorable> on FluentProvider<T> {
         throw FluentSchemaException(
           'Migration step "$label" of "$tableName" failed${e is FluentException ? ': ${e.message}' : ''}. Nothing was changed: all schema changes were rolled back.',
           modelName: modelSample.runtimeType.toString(),
-          code: FluentErrorCode.migrationFailed,
+          // Never answered with resetOnSchemaError: rows whose times cannot be converted are no reason to delete the file.
+          code: toMicros != null || (e is FluentException && e.code == FluentErrorCode.migrationRefused) ? FluentErrorCode.migrationRefused : FluentErrorCode.migrationFailed,
           hint: '${e is FluentException && e.hint != null ? '${e.hint} ' : ''}'
               'Fix the step "$label" in ${modelSample.runtimeType}.migrations. The database is unchanged, so the corrected step runs on the next start.',
           cause: e is FluentException ? e.cause ?? e : e,

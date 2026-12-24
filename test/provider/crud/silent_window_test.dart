@@ -4,6 +4,7 @@
 @Timeout(Duration(seconds: 60))
 library;
 
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fluent_sqflite/src/internal.dart';
@@ -93,6 +94,60 @@ void main() {
         await docs.updateById(2, {'title': 'again'});
         expect(await stored(2), 'text 150000');
       });
+
+      test('a big text with a NUL character is read whole and a save keeps it', () async {
+        // The plugin of an iPhone cuts a text at the NUL; the library sees that by its factory, which is wrapped here.
+        if (Platform.isIOS) FluentSqlSanitizer.nulCuts = true;
+        addTearDown(() => FluentSqlSanitizer.nulCuts = null);
+        await open();
+        Future<Object?> bytes() async => (await docs.rawQuery('SELECT LENGTH(CAST("body" AS BLOB)) AS n FROM "docs" WHERE "id" = 2')).single['n'];
+        final String body = 'head\u0000${'b' * 100000}';
+        await docs.save(docs.row({'id': 2, 'title': 'nul', 'body': body}));
+        final Object? before = await bytes();
+        final DynamicModel doc = (await docs.findById(2))!;
+        expect(doc['body'] == body, isTrue);
+        await docs.save(docs.row({...doc.buildJson(), 'title': 'renamed'}));
+        expect(await bytes(), before);
+      });
+
+      for (final bool paged in [false, true]) {
+        group(paged ? 'a raw query through a cursor' : 'a raw query in one message', () {
+          setUp(() => FluentProviderInternals.pagedReads = paged);
+
+          /// Runs [write] on the native connection right after the first read of the "note" column.
+          int Function() writeAfterRead(String write) {
+            int writes = 0;
+            window.afterRead = (String sql, Future<void> Function(String) execute) async {
+              if (writes > 0 || !sql.startsWith('SELECT "note"')) return;
+              writes++;
+              await execute(write);
+            };
+            return () => writes;
+          }
+
+          test('a write between the read and its count is no lost row: the query runs again', () async {
+            await open(config: const FluentConfig(readConnections: 0));
+            final int Function() writes = writeAfterRead('UPDATE "docs" SET "note" = \'now set\' WHERE "id" = 1');
+            expect((await docs.rawQuery('SELECT "note" FROM "docs" WHERE "id" = 1')).single, {'note': 'now set'});
+            expect(writes(), 1);
+          });
+
+          test('a row that grew over the window in between still fails', () async {
+            await open(config: const FluentConfig(readConnections: 0));
+            final int Function() writes = writeAfterRead('UPDATE "docs" SET "note" = \'$big\' WHERE "id" = 4');
+            await expectLater(docs.rawQuery('SELECT "note" FROM "docs" WHERE "id" = 4'), _tooBig);
+            expect(writes(), 1);
+          });
+
+          test('a lost row costs one more reading, then fails', () async {
+            await open();
+            await docs.rawQuery('SELECT "id" FROM "docs"'); // pays the one-time look at the row sizes
+            window.reads.clear();
+            await expectLater(docs.rawQuery('SELECT "body" FROM "docs" WHERE "id" = 2'), _tooBig);
+            expect(window.reads, hasLength(4), reason: 'read and count, twice');
+          });
+        });
+      }
 
       test('reads through a cursor', () async {
         FluentProviderInternals.pagedReads = true;
@@ -224,6 +279,20 @@ void main() {
         expect((await docs.findMaps(columns: ['data'], where: FluentFilter.eq('id', 2))).single['data'], _pattern(bytes));
         final Object? raw = await docs.rawQuery('SELECT "data" FROM "docs" WHERE "id" = 2').then<Object?>((r) => (r.single['data'] as Uint8List?)?.length, onError: (Object e) => (e as FluentException).code);
         expect(raw, anyOf(bytes, FluentErrorCode.rowTooBig));
+      });
+    }
+
+    for (final String head in ['', 'head', 'я' * 600000]) {
+      test('a 3 MB text with a NUL after ${head.length} characters is read whole and a save keeps it', () async {
+        final String body = '$head\u0000${'é😀b' * 450000}';
+        Future<Object?> size() async => (await docs.rawQuery('SELECT LENGTH(CAST("body" AS BLOB)) AS n FROM "docs" WHERE "id" = 1')).single['n'];
+        await docs.save(docs.row({'id': 1, 'title': 's', 'body': body}));
+        final Object? before = await size();
+        final DynamicModel read = (await docs.findById(1))!;
+        expect(read['body'] == body, isTrue, reason: '${(read['body'] as String?)?.length} of ${body.length} units');
+        await docs.save(docs.row({...read.buildJson(), 'title': 'u'}));
+        expect(await size(), before);
+        expect((await docs.findMaps(columns: ['body'])).single['body'] == body, isTrue);
       });
     }
   });

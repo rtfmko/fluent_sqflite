@@ -261,6 +261,11 @@ void main() {
   group('Database configuration', () {
     test('custom directory and busy timeout', () async {
       final dir = await Directory.systemTemp.createTemp('fluent_custom_dir_');
+      addTearDown(() async {
+        await FluentDb.close();
+        FluentDbInternals.reset();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      });
       final provider = DynamicProvider('t', () => [FluentDbColumn.primary()]);
       FluentDbInternals.reset();
 

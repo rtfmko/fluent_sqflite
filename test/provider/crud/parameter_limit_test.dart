@@ -7,6 +7,8 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/query_counter.dart';
+import '../../helpers/relation_models.dart';
 import '../../helpers/schema_models.dart';
 
 void main() {
@@ -76,5 +78,55 @@ void main() {
   test('updating 120 columns of rows chosen by a list of 900', () async {
     await p.updateWhere(FluentFilter.inList('a', values(900)), {for (final String c in columns) c: 'x'});
     expect(await p.count(where: FluentFilter.eq('c119', 'x')), 1);
+  });
+
+  // Conditions on related models were left out of the count: 1200 parameters in one statement.
+  group('related conditions', () {
+    late QueryCounter counter;
+    late FluentTestDb related;
+    late ArticleProvider articles;
+
+    setUp(() async {
+      counter = await QueryCounter.install();
+      related = FluentTestDb(name: 'params_related_${DateTime.now().microsecondsSinceEpoch}', persistent: true);
+      final List<FluentProvider> all = relationProviders();
+      await related.open(all);
+      articles = all.whereType<ArticleProvider>().single;
+      await articles.saveAll([Article(id: 1, title: 'a', author: Person(id: 1, name: 'Ann')), Article(id: 2, title: 'b', author: Person(id: 2, name: 'Bob')), Article(id: 3, title: 'c')]);
+    });
+
+    tearDown(() async {
+      await related.close();
+      counter.uninstall();
+    });
+
+    FluentFilter byAuthor(FluentFilter where) => FluentFilter.related<Person>('author', where);
+    FluentFilter names(int n) => FluentFilter.inList('name', ['Ann', for (int i = 1; i < n; i++) 'n$i']);
+
+    for (final (String name, FluentFilter Function() where, List<int> found) in <(String, FluentFilter Function(), List<int>)>[
+      ('ids and related ids', () => FluentFilter.ids(values(600)).and(byAuthor(FluentFilter.ids([for (int i = 2; i <= 601; i++) i]))), [2]),
+      ('one list in the relation, below the limit', () => byAuthor(names(600)), [1]),
+      ('ids and a related list', () => FluentFilter.ids(values(600)).and(byAuthor(names(600))), [1]),
+      ('ids at two levels', () => byAuthor(FluentFilter.ids(values(600)).and(FluentFilter.notRelated('manager', FluentFilter.ids([for (int i = 2; i <= 601; i++) i])))), [1, 2]),
+      ('three of 400', () => FluentFilter.ids(values(400)).and(byAuthor(FluentFilter.ids(values(400)))).and(FluentFilter.notRelated<Person>('author', FluentFilter.ids([for (int i = 2; i <= 401; i++) i]))), [1]),
+      ('a count condition', () => FluentFilter.ids(values(600)).and(FluentFilter.relatedCount<Person>('author', where: FluentFilter.ids(values(600)), min: 1)), [1, 2]),
+    ]) {
+      test('$name bind at most 999 parameters and find the right rows', () async {
+        counter.reset();
+        expect((await articles.find(where: where(), orderBy: 'id', relations: FluentLoad.none)).map((a) => a.id), found);
+        expect(await articles.count(where: where()), found.length);
+        expect(await articles.updateWhere(where(), {'title': 'x'}), found.length);
+        for (final String sql in [...counter.statements, ...counter.batchStatements]) {
+          expect('?'.allMatches(sql).length, lessThanOrEqualTo(999), reason: sql.length > 80 ? sql.substring(0, 80) : sql);
+        }
+        expect(await articles.rawQuery("SELECT name FROM sqlite_temp_master WHERE name LIKE '__fluent_list_%'"), isEmpty, reason: 'the tables go with their task');
+      });
+    }
+
+    test('450 and 450 still bind their values: no temporary table below the limit', () async {
+      counter.reset();
+      await articles.find(where: FluentFilter.ids(values(450)).and(byAuthor(FluentFilter.ids(values(450)))), relations: FluentLoad.none);
+      expect([...counter.statements, ...counter.batchStatements].where((s) => s.contains('__fluent_list_')), isEmpty);
+    });
   });
 }

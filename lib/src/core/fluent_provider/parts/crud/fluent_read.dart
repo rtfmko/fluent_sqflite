@@ -155,17 +155,10 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     if (!terms.every(_FluentCrudHelper._orderTerm.hasMatch)) return orderBy;
     final Set<String> named = {};
     final List<String> reversed = [];
-    for (String term in terms) {
-      term = term.trim();
-      final RegExpMatch? nulls = RegExp(r'\s+NULLS\s+(FIRST|LAST)$', caseSensitive: false).firstMatch(term);
-      if (nulls != null) term = term.substring(0, nulls.start);
-      final RegExpMatch? direction = RegExp(r'\s+(ASC|DESC)$', caseSensitive: false).firstMatch(term);
-      if (direction != null) term = term.substring(0, direction.start);
-      named.add(term.split(RegExp(r'\s+COLLATE\s+', caseSensitive: false)).first.replaceAll('"', '').toLowerCase());
-      reversed.add(
-        '$term ${direction?.group(1)!.toUpperCase() == 'DESC' ? 'ASC' : 'DESC'}'
-        "${nulls == null ? '' : ' NULLS ${nulls.group(1)!.toUpperCase() == 'FIRST' ? 'LAST' : 'FIRST'}'}",
-      );
+    for (final String term in terms) {
+      final (:String value, :String collate, :bool descending, :bool? nullsFirst) = _FluentCrudHelper._parseOrderTerm(term);
+      named.add(value.replaceAll('"', '').toLowerCase());
+      reversed.add('$value$collate ${descending ? 'ASC' : 'DESC'}${nullsFirst == null ? '' : ' NULLS ${nullsFirst ? 'LAST' : 'FIRST'}'}');
     }
     for (final String key in keyColumnNames) {
       if (!named.contains(key.toLowerCase())) reversed.add('${key.quotedIdentifier} DESC');

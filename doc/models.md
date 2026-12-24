@@ -128,10 +128,39 @@ Built in: `FluentEnumConverter` (what `enumValues` uses: by name, or `byName: fa
 `FluentConverter<D, S>` (`toSql`, `fromSql`, `sqlType`).
 
 Built-in types: a `RegExp` keeps its flags; text that is no number, or an integer beyond int64, cannot go into an `INTEGER` / `REAL` column (`unsupportedValue`; numeric text converts), nor can a `String` with a lone UTF-16 surrogate; a `double` NaN cannot be stored (the save fails with `unsupportedValue`;
-infinity is fine); the timestamp format keeps `DateTime` in milliseconds (microseconds are cut and reported once
-per column as `precisionLost`: use iso8601 or a converter to keep them). A local `DateTime` stored as ISO text has no
-offset: in the hour repeated when the clocks go back it reads back one hour earlier (same wall-clock time; reported as
-`precisionLost`) — store UTC values or use the timestamp format when the instant matters. A stored enum value the enum no longer has reads as `null` with a `mappingValue` warning whose
+infinity is fine). The timestamp format keeps `DateTime` in milliseconds: microseconds are cut and reported once per
+column as `precisionLost`; keep them with another `dateTimeFormat` (below).
+
+Where SQLite or the platform would lose part of a value, the library keeps it and gives it back on read:
+
+* the sign of `-0.0` (SQLite before 3.55 drops it) and the second pass of the hour repeated when the clocks go back, for
+  a local `DateTime` stored as ISO text: a note in the row's `_fs_metadata`, only in rows that need it. A note follows a
+  column renamed with `oldName` and a value brought back with `restoreColumns`. Raw queries see the stored form, and so do the `groupBy` columns of an `aggregate` and
+  `min` / `max` when one call asks for several of them;
+* a text with a NUL character on iOS / macOS: stored escaped; a filter value is escaped the same way.
+
+`FluentTableConfig.dateTimeFormat` decides how the `DateTime`s of a table are stored:
+
+| Format | Stored as | Microseconds | Notes |
+|---|---|---|---|
+| `timestamp` (default) | integer milliseconds | cut, reported | compact and fast |
+| `timestampMicros` | integer microseconds | kept | 8 bytes per value instead of 6, as fast; filters, `distinct` and the order are exact |
+| `iso8601` | text | kept | readable in any SQLite browser; sorts correctly only when all values use one time zone |
+
+```dart
+@override
+FluentTableConfig get tableConfig => const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.timestampMicros);
+```
+
+A new table, and a column added later, store the format from the start. A number does not say its unit, so a table that
+already holds times does not change to or from `timestampMicros` by itself: the start fails with `migrationRefused` before
+anything is changed (`resetOnSchemaError` keeps the file), and the hint shows the step that converts them (see
+[Schema](schema.md#changing-the-format-of-stored-times)). Your own SQL on such a column (a `rawSql` step, `rawQuery`, a
+trigger) must use microseconds. What a converter of yours stores, only you know: a converter that changes its unit needs
+an ordinary step. The library's own columns (`created_at`, `updated_at`,
+`deleted_at`, the expiry) are milliseconds in every format.
+
+A stored enum value the enum no longer has reads as `null` with a `mappingValue` warning whose
 hint has the `UPDATE` that fixes the rows; in a NOT NULL column it is a `FluentSchemaException`.
 ISO-8601 text written by the library always has six fraction digits (`2026-01-02T03:04:05.000000Z`); three-digit values of
 an earlier version are padded once at start (`storedFormatAdopted`; a read-only database gets a `mappingValue` warning

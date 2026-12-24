@@ -341,7 +341,7 @@ void main() {
           // eq filter: a value finds exactly the rows that read back equal to it (-0.0 and 0.0 are equal for SQL)
           // A timestamp stores the moment only: a local and a UTC DateTime of the same moment find each other (in a UTC time zone,
           // e.g. a CI runner, DateTime(2024, 5, 6, 7, 8, 9, 10) and DateTime.utc(...) are one moment).
-          final bool momentOnly = c.name == 'DateTime' && mode.name == 'plain' && format == FluentDateTimeFormat.timestamp;
+          final bool momentOnly = c.name == 'DateTime' && mode.name == 'plain' && format != FluentDateTimeFormat.iso8601;
           final Same looseEq = c.name == 'double'
               ? (a, b) => a is double && b is double && a == b
               : momentOnly
@@ -429,6 +429,9 @@ void main() {
         await p.save(p.row(id: i + 1, v: values[i]));
         final Map<String, Object?> row = (await p.db.rawQuery('SELECT v, typeof(v) AS t, length(v) AS n, _fs_metadata AS m FROM vals WHERE id = ?', [i + 1])).single;
         Object? stored = row['v'];
+        // SQLite 3.55 keeps the sign of -0.0 in a REAL column, older versions drop it: one golden for both (the
+        // note in the metadata restores the sign on both).
+        if (stored is double && stored == 0) stored = 0.0;
         if (stored is List<int>) stored = 'x\'${stored.take(8).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}\' (${stored.length} bytes)';
         if (stored is String && stored.length > 60) stored = '${stored.substring(0, 60)}... (${stored.length} chars)';
         out.writeln('${describe(values[i])} -> ${row['t']} $stored | meta ${row['m']}');
@@ -474,14 +477,7 @@ void main() {
     });
   });
 
-  group('G6: known gaps', () {
-    test('G6: -0.0 reads back as 0.0 (known limit of SQLite: equal value, the sign is lost)', () async {
-      final VCase c = cases.firstWhere((c) => c.name == 'double');
-      final VProvider p = await open(c, VMode('plain'), FluentDateTimeFormat.timestamp);
-      await p.save(p.row(id: 1, v: -0.0));
-      expect((await p.findById(1))!.v, isA<double>().having((d) => d, 'value', 0.0).having((d) => d.isNegative, 'isNegative', isFalse));
-    });
-
+  group('G6: warnings', () {
     test('G25/G26: a converter declared in missingColumns for a buildJson field (as doc/models.md shows) raises no warning', () async {
       final VCase c = cases.firstWhere((c) => c.name == 'DateTime');
       final VMode mode = c.modes.first;
@@ -518,7 +514,7 @@ void main() {
         for (final (String name, List<Object> values, Object sample, bool isDate) in groups) {
           // ISO text of a local time has no offset: in the hour repeated when the clocks go back it reads back as the
           // first instant with that wall-clock time (reported as precisionLost).
-          final VCase c = VCase(name, values, sample, expectedPlain: isDate ? (v, f) => f == FluentDateTimeFormat.timestamp ? _ms(v as DateTime) : _wallClock(v as DateTime) : null);
+          final VCase c = VCase(name, values, sample, expectedPlain: isDate ? (v, f) => switch (f) { FluentDateTimeFormat.timestamp => _ms(v as DateTime), FluentDateTimeFormat.timestampMicros => v, FluentDateTimeFormat.iso8601 => _wallClock(v as DateTime) } : null);
           final VMode mode = VMode('plain');
           final VProvider p = VProvider(c, mode, format, table: 'rnd${n++}');
           await db.open([p]);

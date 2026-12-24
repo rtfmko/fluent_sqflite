@@ -50,7 +50,8 @@ paths:
   only when SQL is built: every `whereArgs` sent to sqflite goes through `_sqlArgs` (`_args`). Long user lists
   (`FluentFilter.ids` / `inList` / `notInList` over `FluentFilterInternals.maxListArguments`) are deferred conditions
   that become a temporary table of the task (`parts/fluent_value_lists.dart`): code that resolves a filter itself
-  calls `_flushValueLists` before its statement (SQL built before the task: `_resolveDetached`). Deferred conditions put
+  calls `_flushValueLists` before its statement (SQL built before the task: `_resolveDetached`). The
+  arguments of the written filter are counted over all levels (`_withinLimit`). Deferred conditions put
   every value into `fingerprint` (read collapsing). Lists of keys sent to SQL are chunked below `_maxParamsPerChunk`.
 - Changes to the app's models that only hold after a commit (e.g. `deletedAt` after a save) go through
   `FluentTransactionScope.whenCommitted`; a rolled-back savepoint drops its pending events and those changes.
@@ -73,6 +74,10 @@ paths:
 - Types: built-in Dart ↔ SQLite conversions live only in `utils/fluent_type_codecs.dart` (`FluentTypeCodecs`, tags
   shared with `_fs_metadata` / `FluentValueKind`); a column has one path — explicit converter, enum converter from
   `enumValues`, or its value-kind codec. Never add type special cases to the sanitizer or the mapper.
+  A stored number does not say its unit: `_microsecondColumns` names the columns in microseconds (`timestampMicros`), never the
+  library's time columns; the snapshot records them and a start whose model reads another unit is refused (`schema.md`, "Time units").
+  What a stored form cannot hold is a value note of the row (`FluentTypeCodecs.noteOf`, key `noteKey(column)` in `_fs_metadata`: code that
+  copies, renames or replaces metadata keys handles both, `columnOfKey`); a text with a NUL marks itself (`escapeNul` / `unescapeNul`).
 - Registry: one model type / provider class may serve several tables (`_FluentProviderIndex.allByModel` /
   `allByProvider`); lookups by type must fail with `ambiguousProvider` then. Change events and watchers are keyed by
   database + table (`FluentChangeEvent.dbName` / `table`), never by model type.

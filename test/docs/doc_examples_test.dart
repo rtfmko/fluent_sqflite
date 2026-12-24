@@ -739,6 +739,9 @@ void main() {
     }
     expect(titles..sort(), ['p0', 'p1']);
 
+    expect(const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.timestampMicros).dateTimeFormat, FluentDateTimeFormat.timestampMicros);
+    const FluentDbMigration times = FluentDbMigration(id: 'events_times_us', dateTimeFormat: FluentDateTimeFormat.timestampMicros, rawSql: ['UPDATE events SET at = at * 1000 WHERE at IS NOT NULL']);
+    expect((times.hasSteps, times.dateTimeFormat), (true, FluentDateTimeFormat.timestampMicros));
     const FluentTableConfig config = FluentTableConfig(batchKeys: FluentBatchKeys.fromModels);
     expect(config.batchKeys, FluentBatchKeys.fromModels);
     expect(const FluentConfig().batchKeys, FluentBatchKeys.fromRows);

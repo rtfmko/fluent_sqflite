@@ -190,8 +190,14 @@ enum FluentDateTimeFormat {
 
   /// Milliseconds since epoch as INTEGER (default): compact, fast to compare and index. Microseconds are cut off
   /// (`DateTime.utc(2024, 1, 1, 0, 0, 0, 0, 7)` is read back as `2024-01-01T00:00:00.000Z`, so it is no longer equal
-  /// to the saved value). Use [iso8601] or a converter that keeps microseconds when they matter.
+  /// to the saved value). Use [timestampMicros] or [iso8601] when microseconds matter.
   timestamp,
+
+  /// Microseconds since epoch as INTEGER: nothing is cut off, and filters, `distinct` and the order are exact. Raw SQL
+  /// sees microseconds (`datetime(at / 1000000, 'unixepoch')`). A table that holds times
+  /// changes to or from this format only with a step that converts them (`FluentDbMigration.dateTimeFormat`); without
+  /// one the start fails with `migrationRefused`, before anything is changed, and shows the step.
+  timestampMicros,
 }
 
 /// Which relations a read loads with the models.

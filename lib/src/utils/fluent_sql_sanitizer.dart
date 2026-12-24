@@ -3,15 +3,16 @@ part of '../core/fluent_sqflite_internal.dart';
 /// Dart values → SQLite values for columns without a converter, through the built-in codecs ([FluentTypeCodecs])
 /// with the table's [FluentTableConfig]. Type special cases belong in the codecs, never here.
 mixin FluentSqlSanitizer {
-  /// The stored form of [value] with [config] and its type tag (`metaType`, `null` for plain `String` / `num` /
+  /// The stored form of [value] with [config], its type tag (`metaType`, `null` for plain `String` / `num` /
   /// `Uint8List` values and `null`), which the row writer puts into `_fs_metadata` when the column kind does not
-  /// tell it. An unsupported type throws a [FluentArgumentException] ([FluentErrorCode.unsupportedValue]) naming
+  /// tell it, and its value note (`note`, see [FluentTypeCodecs.noteOf]). An unsupported type throws a [FluentArgumentException] ([FluentErrorCode.unsupportedValue]) naming
   /// [key] (else [tableName]). A `NaN` throws the same exception: SQLite stores it as `NULL`, which would silently
   /// lose the value (infinite doubles are stored as they are). A stored form that drops part of the value (the
-  /// microseconds of a `DateTime` in the timestamp format) is written and reported once per column
+  /// microseconds of a `DateTime` in the timestamp format)
+  /// is written and reported once per column
   /// ([FluentIssueKind.precisionLost]). Query arguments ([sanitizeValueOnly]) are not checked.
-  static ({dynamic value, String? metaType}) sanitize({required dynamic value, required FluentTableConfig config, String? tableName, String? key, bool allowNaN = false}) {
-    if (value == null) return (value: null, metaType: null);
+  static ({dynamic value, String? metaType, String? note}) sanitize({required dynamic value, required FluentTableConfig config, String? tableName, String? key, bool allowNaN = false}) {
+    if (value == null) return (value: null, metaType: null, note: null);
     if (!allowNaN && value is double && value.isNaN) {
       throw _unsupported(key ?? tableName ?? 'unknown', value, 'SQLite cannot store NaN (it would become NULL)',
         'Store null for "no value", or a finite number. If NaN is a real state of the field, keep it in a separate bool column or attach a FluentConverter that encodes it.',
@@ -32,9 +33,17 @@ mixin FluentSqlSanitizer {
         'A relation must be declared as a FluentRelation.',
       );
     }
-    if (encoded.lost != null && !allowNaN) _reportLost(encoded.lost!, tableName, key, value);
-    return (value: encoded.value, metaType: encoded.tag);
+    final String? note = FluentTypeCodecs.noteOf(encoded.value, value, config);
+    if (encoded.lost != null && note == null && !allowNaN) _reportLost(encoded.lost!, tableName, key, value);
+    return (value: _whole(encoded.value), metaType: encoded.tag, note: note);
   }
+
+  /// The value a converter returned ([stored]) as [sanitize] would write it, and its value note.
+  static ({Object? value, String? note}) converted(Object? stored, FluentTableConfig config) =>
+      stored == null ? (value: null, note: null) : (value: _whole(stored), note: FluentTypeCodecs.noteOf(stored, stored, config));
+
+  /// [stored] in a form this platform writes whole: a text with a NUL is escaped where it would be cut.
+  static Object _whole(Object stored) => stored is String && nulCutsText ? FluentTypeCodecs.escapeNul(stored) : stored;
 
   static final RegExp _decimalText = RegExp(r'^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$');
   static final RegExp _integerText = RegExp(r'^[+-]?\d+$');
@@ -58,7 +67,6 @@ mixin FluentSqlSanitizer {
       final int bytes = _utf8Length(stored);
       if (bytes > largeValueBytes) _reportLarge(bytes, tableName, key);
     }
-    if (nulCutsText && stored.contains('\u0000')) _reportNul(tableName, key);
     if (_hasLoneSurrogate(stored)) {
       throw _unsupported(key, stored, 'the text contains a lone UTF-16 surrogate, which UTF-8 storage would silently replace with U+FFFD${tableName == null ? '' : ' (table "$tableName")'}',
         'Remove or replace the broken character before saving or store the value as a Uint8List / with a FluentConverter that encodes it.',
@@ -164,44 +172,20 @@ mixin FluentSqlSanitizer {
   /// [nulCuts] resolved: the checked default is the platform and the factory in use.
   static bool get nulCutsText => nulCuts ?? ((Platform.isIOS || Platform.isMacOS) && (databaseFactoryOrNull == null || identical(databaseFactoryOrNull, databaseFactorySqflitePlugin)));
 
-  /// Reports once per column that a saved text holds a NUL, which this platform cuts off (the rest of the text is lost).
-  static void _reportNul(String? tableName, String key) {
-    FluentLog.issue(
-      FluentIssueKind.precisionLost,
-      'A text of "$key"${tableName == null ? '' : ' in "$tableName"'} holds a NUL character (\\u0000): sqflite on iOS / macOS stores the text only up to it, the rest is lost.',
-      table: tableName,
-      subject: '$key:nul',
-      tag: 'FluentSqlSanitizer',
-      hint: 'Remove the NUL before saving (value.replaceAll("\\u0000", "")) or store the value as a Uint8List / with a FluentConverter that encodes it.',
-    );
-  }
-
   /// Reports once per column that the stored form of [value] drops its [lost] part.
   static void _reportLost(String lost, String? tableName, String? key, Object? value) {
     final String column = key ?? 'unknown';
-    if (lost == FluentTypeCodecs.ambiguousHour) {
-      FluentLog.issue(
-        FluentIssueKind.precisionLost,
-        'A local DateTime of "$column"${tableName == null ? '' : ' in "$tableName"'} lies in the hour repeated when the clocks go back; '
-        'ISO text of a local time has no offset, so it reads back one hour earlier (the first of the two instants with that wall-clock time).',
-        table: tableName,
-        subject: '$column:hour',
-        tag: 'FluentSqlSanitizer',
-        hint: 'Save UTC values (value.toUtc(), read back as UTC) or store the column as a timestamp, which keeps the instant: '
-            'FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.timestamp). The wall-clock time itself was saved.',
-        code: '@override\nFluentTableConfig get tableConfig => const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.timestamp);',
-      );
-      return;
-    }
+    // Asked for every saved value: the text is built for the first one only.
+    if (!FluentLog.firstTime((FluentIssueKind.precisionLost, tableName, column))) return;
     FluentLog.issue(
       FluentIssueKind.precisionLost,
       'The ${value.runtimeType} values of "$column"${tableName == null ? '' : ' in "$tableName"'} lose their $lost: the timestamp format keeps milliseconds.',
       table: tableName,
       subject: column,
       tag: 'FluentSqlSanitizer',
-      hint: 'Keep microseconds with FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.iso8601) (stored as ISO text) '
-          'or a FluentConverter on the column; or round the value to milliseconds before saving.',
-      code: '@override\nFluentTableConfig get tableConfig => const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.iso8601);',
+      hint: 'Keep microseconds with dateTimeFormat: FluentDateTimeFormat.timestampMicros (a table that holds times needs a migration step, the next start shows it) '
+          'or iso8601 (ISO text); or round the value to milliseconds before saving.',
+      code: '@override\nFluentTableConfig get tableConfig => const FluentTableConfig(dateTimeFormat: FluentDateTimeFormat.timestampMicros);',
     );
   }
 

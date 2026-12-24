@@ -5,6 +5,7 @@ library;
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../../helpers/relation_models.dart';
 import '../../helpers/schema_models.dart';
@@ -58,6 +59,21 @@ void main() {
     await p.saveAll([p.row({'id': 1, 'name': 'a', 'at': 20}), p.row({'id': 2, 'name': 'c', 'at': 10}), p.row({'id': 3, 'name': 'd'})]);
     expect(await names(p, orderBy: '"at" asc nulls last'), ['d']);
     expect(await names(p, orderBy: 'at DESC NULLS FIRST'), ['c']);
+  });
+
+  test('words of an order inside a quoted name belong to the name; case and spaces of the real ones do not matter', () async {
+    final DynamicProvider p = DynamicProvider('events', () => [_text('name'), FluentDbColumn(name: 'at desc nulls last', type: FluentDbDataType.integer)]);
+    await db.open([p]);
+    await p.saveAll([p.row({'id': 1, 'name': 'a', 'at desc nulls last': 20}), p.row({'id': 2, 'name': 'B', 'at desc nulls last': 10}), p.row({'id': 3, 'name': 'c'})]);
+    expect(await names(p, orderBy: '"at desc nulls last"'), ['a']);
+    expect(await names(p, orderBy: '"at desc nulls last"  Desc '), ['c']);
+    expect(await names(p, orderBy: 'name  collate  nocase  DESC'), ['a']);
+    final String? version = fluentSqliteVersions[databaseFactory];
+    fluentSqliteVersions[databaseFactory] = '3.22.0';
+    addTearDown(() => fluentSqliteVersions[databaseFactory] = version);
+    expect(await names(p, orderBy: '"at desc nulls last" nulls first'), ['a']);
+    expect(await names(p, orderBy: '"at desc nulls last"  desc  NULLS  first'), ['b'.toUpperCase()]);
+    expect((await p.findFirst(orderBy: '"at desc nulls last" DESC NULLS FIRST'))!['name'], 'c');
   });
 
   test('an orderBy that is no plain order fails like find', () async {

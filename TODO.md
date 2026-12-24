@@ -28,7 +28,10 @@ hint and continue, never crash the host app, no destructive self-healing, docume
 - [ ] Tuner levers (gain of auto indexes, memory give-back, frame-rate budget) and analyzer thresholds (false positives) on real workloads, Android and iOS.
 
 ### Planned
-- [ ] The secrets store (`fluent_sqflite_background`) keeps its own busy loop (100 ms native, Dart retries up to 10 s) and opens without `busyKey`: move it to `FluentBusyWait`.
+- [ ] **dev.8.4 (sync and background, after the device probes):** Android: read a row over the 2 MB window in chunks for the push of a syncable table and for
+      the before / after rows of an event route (`KNOWN_BUGS.md`); a paged `watchRemote` with `mirror` / `replace` keeps the answered keys in a temporary table instead of memory;
+      the secrets store item below.
+- [ ] dev.8.4: the secrets store (`fluent_sqflite_background`) keeps its own busy loop (100 ms native, Dart retries up to 10 s) and opens without `busyKey`: move it to `FluentBusyWait`.
 - [ ] Device-verify `INSERT ... RETURNING` through `execute` (a query now) on Android, and `FluentDb.backup` on a device (see "dev.11: backup / restore").
 - [ ] **Release** (nothing happens without the owner's word), in this order: iPhone day, then the first green `ci.yml` and `fuzz.yml` on GitHub, then RTFM's guide review,
       then the version bump to 2.0.0 (library and both packages; `2.0.0-dev.N` to `2.0.0`, path dependencies to `fluent_sqflite: 2.0.0`, the test package the exact version,

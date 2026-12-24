@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../../helpers/query_counter.dart';
 
@@ -105,6 +106,25 @@ void main() {
     test('rows that exist are skipped with one lookup while no row can expire', () async {
       await entries.save(Entry(id: 1, code: 'c1'), strategy: FluentSaveStrategy.insertOnly);
       expect(counter.statements.where((String s) => s.startsWith('query:')), hasLength(1), reason: counter.statements.join('\n'));
+    });
+
+    test('a row another connection wrote with an expiry is written over, with the same one lookup', () async {
+      await db.close();
+      db = FluentTestDb(name: 'spared_file_${DateTime.now().microsecondsSinceEpoch}', persistent: true);
+      entries = Entries();
+      await db.open([entries]);
+      final int now = db.clock.now.millisecondsSinceEpoch;
+      final Database other = await databaseFactory.openDatabase(entries.db.path, options: OpenDatabaseOptions(singleInstance: false));
+      for (final (int id, int? expiry) in [(1, 1), (2, now + 3600000), (3, null)]) {
+        await other.insert('entries', {'id': id, 'code': 'other$id', 'views': 0, 'expiry_date': expiry});
+      }
+      await other.close();
+      counter.reset();
+      final FluentSaveResult r = await entries.saveAll([for (int i = 1; i <= 4; i++) Entry(id: i, code: 'new$i')], strategy: FluentSaveStrategy.insertOnly);
+      expect((r.inserted, r.skipped), (2, 2));
+      expect(counter.statements.where((String s) => s.startsWith('query:')), hasLength(1), reason: counter.statements.join('\n'));
+      expect((await entries.findMaps(columns: ['code'], orderBy: 'id', includeExpired: true)).map((m) => m['code']), ['new1', 'other2', 'other3', 'new4']);
+      expect((await entries.findById(1))!.code, 'new1', reason: 'the expiry went with the old row');
     });
 
     test('an expired row is still written over, also when the expiry appeared after the start', () async {

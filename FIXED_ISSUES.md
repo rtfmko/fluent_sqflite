@@ -4,6 +4,32 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## dev.8.3 values (2026-12-24)
+
+* `-0.0` read back as `0.0` (SQLite before 3.55), a local ISO time in the repeated hour one hour early; both get a note in `_fs_metadata`. Test: `test/provider/mapping/value_notes_test.dart`.
+* iOS / macOS: sqflite cuts a text at a NUL; it is stored escaped. Test: `test/provider/mapping/nul_text_test.dart`.
+* Audit: the first form of the escape needed the row's metadata, so a key with a NUL was changed by the second save of its model, pushed deletions and references carried the escaped key, and a renamed column or a group showed it. The escaped text marks itself now. Test: `nul_text_test.dart`.
+* Audit: `oldName` renamed the column but not its keys in `_fs_metadata`: type tags (the UTC flag; before dev.8.3 too) and notes were lost. Test: `value_notes_test.dart`.
+* Audit: a note of `x` took the metadata key of a column named `+x`. Test: `value_notes_test.dart`.
+* Audit: an older version that wrote `0.0` over a `-0.0` left the note, so the value read back as `-0.0`; the note has the key such a version clears. Test: `value_notes_test.dart`.
+* Audit: a raw write into the repeated hour was moved by the note of the old value. Test: `value_notes_test.dart`.
+* `restoreColumns` into another name left the type tags and notes under the old one. They move with the values, also when the target had a value or the old name is in use again. Test: `value_notes_test.dart`.
+* A field update of `created_at` / `updated_at` with a `DateTime` followed the table's `dateTimeFormat`; these columns are always milliseconds. Test: `test/provider/schema/time_unit_test.dart`.
+* Work finished: `FluentDateTimeFormat.timestampMicros`; a table that holds times changes to or from it only with a step (`FluentDbMigration.dateTimeFormat`), else `migrationRefused`. Tests: `time_unit_test.dart`, `time_unit_relations_test.dart`.
+* Audit: the first form of the format converted stored times by itself at the start. That deleted the children and links of a `DateTime` key as orphans, multiplied times by 1000 twice (a converter of the app that stored microseconds, a file without a snapshot), skipped them (an archived column in microseconds), and emptied a file with `resetOnSchemaError` when two times became equal in a `UNIQUE` column. The automatic conversion is gone; every case ends in right times or the error. Tests: `time_unit_test.dart`, `time_unit_relations_test.dart`.
+* Audit: a read-only file with times in a column without a declared kind opened in the wrong unit and read wrong dates. Test: `time_unit_test.dart`.
+* A `defaultValue` with a NUL failed the open (it ended the SQL statement). Test: `nul_text_test.dart`.
+* The `precisionLost` text was built and redacted for every saved row (20 000 rows: 669 instead of 314 ms). Test: `value_notes_test.dart`.
+
+## dev.8.3 second audit of dev.8.2 (2026-12-24)
+
+* The chunk reader measured and cut texts with `LENGTH` / `SUBSTR`, which stop at a NUL character: the value came back cut and the next save stored it so. It reads bytes now (`_readChunks`, `_decodeText`). Tests: `test/provider/crud/big_rows_test.dart`, `silent_window_test.dart`.
+* `insertOnly` left out the lookup of expired rows while this connection knew of none; a row another connection had written was skipped. The one lookup of existing rows tells the expired ones too. Test: `test/provider/crud/spared_calls_test.dart`.
+* The 999 parameters were counted without the lists inside related conditions. The written filter is counted now (`_withinLimit`). Tests: `test/provider/crud/parameter_limit_test.dart`, `test/provider/relations/relation_filter_resolution_test.dart`.
+* A generated rowid 0 counted as a skipped insert. Test: `test/provider/crud/ignored_insert_test.dart`.
+* `FluentSingle`: another object kept the created-at time of the one it replaced. Test: `test/provider/crud/single_test.dart`.
+* `FluentSilentWindow`: a write between a read and its count looked like a lost row. A read that cannot be repeated by key (a raw query, a search, an aggregate) runs once more before it fails (`_readRows`). Test: `test/provider/crud/silent_window_test.dart`.
+
 ## dev.8.2 old Android (2026-12-23)
 
 * The 1.x link columns were renamed with `RENAME COLUMN` on every SQLite; before 3.25 the open failed. The link table is copied there. Test: `test/provider/schema/legacy_names_test.dart`.

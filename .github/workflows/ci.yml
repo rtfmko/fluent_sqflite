@@ -31,6 +31,8 @@ jobs:
       - run: flutter analyze
       # A hung test must not hold the runner: hard limit on the whole run.
       - run: timeout 1200 flutter test --coverage
+      # The repeated hour of a clock change only exists outside UTC.
+      - run: TZ=Europe/Berlin timeout 300 flutter test test/provider/mapping/value_notes_test.dart
       - name: Coverage summary
         run: |
           bash tool/coverage_report.sh coverage/lcov.info .coverage | head -30

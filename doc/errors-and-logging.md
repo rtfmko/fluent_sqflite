@@ -56,8 +56,8 @@ query, a ranked `search` or an aggregate that returns the big column cannot do t
 
 Measured: on the Android 16 and 17 emulators the window is 2 MB (a row of 2 MB fails); a Samsung S22 Ultra (Android 16)
 widens it up to about 3 MB, so a row up to 3 MB reads whole there; from 4 MB the read fails with a typed `DatabaseException` (`Row too big to fit into CursorWindow`, no
-crash) and the library's chunk read answers (4 MB: 0.1–0.4 s, 24 MB: 0.5–4 s, 48 MB: 1–21 s, 128 MB blob: 35 s; text
-is slower than a blob because `SUBSTR` counts characters). For a table that holds such values on purpose, skip the failing
+crash) and the library's chunk read answers (4 MB: 0.1–0.4 s, 24 MB: 0.5–4 s, 48 MB: 1–21 s, 128 MB blob: 35 s;
+before dev.8.3, which reads a text in a quarter of the queries). For a table that holds such values on purpose, skip the failing
 first attempt: `FluentTableConfig(bigValueBytes: 1024 * 1024)` (or `FluentDbConfig` / `FluentConfig`, table over database
 over global; `FluentDb.configure(FluentConfig(bigValueBytes: …))` changes it while the app runs). A read of whole rows
 then goes by key at once and only the values over that size are cut into chunks: a few more queries per row, so keep it
@@ -66,7 +66,7 @@ then goes by key at once and only the values over that size are cut into chunks:
 Android 7.0 to 8.1 gives no error for such a row: sqflite returns it with `null` in every column, also the key. The
 library finds these rows and handles them like the error of later versions, so a lost value is never taken for `null`
 and saved back. The check runs on these versions only: about 0.2 to 0.3 ms per 1000 rows (Android 8.1 emulator), and one
-more statement for a result with a row that holds nothing but `null`s. Queries made on your own sqflite connection are
+more statement for a result with a row that holds nothing but `null`s (the query runs once more before it fails). Queries made on your own sqflite connection are
 not checked.
 
 Errors always arrive through the returned `Future` / `Stream` (never thrown synchronously). The full list of codes

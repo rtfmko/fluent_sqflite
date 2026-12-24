@@ -14,11 +14,12 @@ import '../../../test/provider/mapping/mapping_audit2_test.dart' as t2;
 import '../../../test/provider/mapping/mapping_audit_probes_test.dart' as t3;
 import '../../../test/provider/mapping/mapping_edges_test.dart' as t4;
 import '../../../test/provider/mapping/mapping_policy_precision_test.dart' as t5;
-import '../../../test/provider/mapping/nul_warning_test.dart' as t6;
+import '../../../test/provider/mapping/nul_text_test.dart' as t6;
 import '../../../test/provider/mapping/row_decoding_mutation_test.dart' as t7;
 import '../../../test/provider/mapping/row_writing_mutation_test.dart' as t8;
 import '../../../test/provider/mapping/serialization_test.dart' as t9;
-import '../../../test/provider/mapping/values_guarantees_test.dart' as t10;
+import '../../../test/provider/mapping/value_notes_test.dart' as t10;
+import '../../../test/provider/mapping/values_guarantees_test.dart' as t11;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -28,9 +29,10 @@ void main() {
   group('provider/mapping/mapping_audit_probes_test.dart', t3.main);
   group('provider/mapping/mapping_edges_test.dart', t4.main);
   group('provider/mapping/mapping_policy_precision_test.dart', t5.main);
-  group('provider/mapping/nul_warning_test.dart', t6.main);
+  group('provider/mapping/nul_text_test.dart', t6.main);
   group('provider/mapping/row_decoding_mutation_test.dart', t7.main);
   group('provider/mapping/row_writing_mutation_test.dart', t8.main);
   group('provider/mapping/serialization_test.dart', t9.main);
-  group('provider/mapping/values_guarantees_test.dart', t10.main);
+  group('provider/mapping/value_notes_test.dart', t10.main);
+  group('provider/mapping/values_guarantees_test.dart', t11.main);
 }

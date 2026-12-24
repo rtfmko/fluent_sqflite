@@ -23,8 +23,8 @@ class _SimulatedWindowError extends DatabaseException {
 /// owner of a linked relation row, are added to each row), then the rows by key, [_maxParamsPerChunk] keys at a time.
 /// Per chunk of keys one statement measures every value (numbers only), the rows without big values come in one `IN`
 /// query, the rows with big values in one `IN` query per set of big columns (the other columns), and each big text /
-/// blob value in pieces of [FluentProviderInternals.chunkBytes] bytes (`SUBSTR`; text is cut by characters, at a quarter
-/// of that count, so a piece stays under the limit even when every character takes four bytes).
+/// blob value in pieces of [FluentProviderInternals.chunkBytes] bytes (`SUBSTR` of the value as a BLOB: SQLite's
+/// text functions stop at a NUL character, so a text is measured, cut and put together as bytes too).
 ///
 /// Which values are big: those over the threshold (`bigValueBytes`, or the chunk size after a failed read), then the
 /// biggest other text / blob values of the row until the rest fits [_smallBytes]: many medium values are no row too
@@ -96,8 +96,12 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
       _simulateWindow(rows);
       return rows;
     } on DatabaseException catch (e) {
-      if (!isRowTooBig(e) || keyRows == null) rethrow;
-      return _readByKeys(keyRows, e, null, projection);
+      if (!isRowTooBig(e)) rethrow;
+      if (keyRows != null) return _readByKeys(keyRows, e, null, projection);
+      // Android before 9 finds a lost row by a count, a statement of its own: a write between the read and the count
+      // that fills a `NULL` looks the same. Such a read is run once more before it fails.
+      if (e is! FluentRowLostError) rethrow;
+      return _readPagedRows(all: all, paged: paged, limit: limit, fullRows: fullRows);
     }
   }
 
@@ -202,7 +206,8 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
     final String probe = [
       for (final String k in keyColumns) k.quotedIdentifier,
       for (int i = 0; i < columns.length; i++)
-        'TYPEOF(${columns[i].quotedIdentifier}) AS "__fluent_t$i", LENGTH(CAST(${columns[i].quotedIdentifier} AS BLOB)) AS "__fluent_b$i", LENGTH(${columns[i].quotedIdentifier}) AS "__fluent_l$i"',
+        'TYPEOF(${columns[i].quotedIdentifier}) AS "__fluent_t$i", LENGTH(CAST(${columns[i].quotedIdentifier} AS BLOB)) AS "__fluent_b$i"',
+      "CAST('a' AS BLOB) AS __fluent_a", // the text encoding of the file, see _decodeText
     ].join(', ');
     final List<Map<String, dynamic>> sizes = await ex.rawQuery('SELECT $probe FROM ${tableName.quotedIdentifier} WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
     // The rows grouped by their set of big columns: each group is one query of its other columns.
@@ -239,9 +244,9 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
       final FluentFilter one = _keyFilterOf(keyFromRow(size), stored: true);
       final Map<String, dynamic> row = rows[plan.key]!;
       for (final int i in plan.value.big) {
-        final Object? value = await _readChunks(ex, columns[i], one, isText: size['__fluent_t$i'] == 'text', length: size['__fluent_l$i'] as int, chunk: chunk);
+        final Uint8List? value = await _readChunks(ex, columns[i], one, length: size['__fluent_b$i'] as int, chunk: chunk, type: size['__fluent_t$i']! as String);
         if (value == null) return null;
-        row[columns[i]] = value;
+        row[columns[i]] = size['__fluent_t$i'] == 'text' ? _decodeText(value, size['__fluent_a'] as Uint8List) : value;
       }
     }
     return rows;
@@ -273,25 +278,28 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
     return big;
   }
 
-  /// One text / blob column of the row matching [where] in chunks: [length] is its character count (text) or byte
-  /// count (blob); `null` when the row changed meanwhile (gone, or a value of another type): the caller reads it again.
-  Future<Object?> _readChunks(DatabaseExecutor ex, String column, FluentFilter where, {required bool isText, required int length, required int chunk}) async {
-    final int step = isText ? math.max(chunk ~/ 4, 1) : chunk; // SUBSTR cuts text by characters, up to four bytes each
-    final StringBuffer text = StringBuffer();
+  /// The [length] bytes of one text / blob column of the row matching [where], read in chunks; `null` when the row
+  /// changed meanwhile (gone, or its value is no longer of [type]): the caller reads it again.
+  Future<Uint8List?> _readChunks(DatabaseExecutor ex, String column, FluentFilter where, {required int length, required int chunk, required String type}) async {
     final BytesBuilder bytes = BytesBuilder(copy: false);
-    final String sql = 'SELECT SUBSTR(${column.quotedIdentifier}, ?, $step) AS v FROM ${tableName.quotedIdentifier} WHERE ${where.whereClause} LIMIT 1';
-    for (int start = 1; start <= length; start += step) {
+    final String name = column.quotedIdentifier;
+    final String sql = 'SELECT SUBSTR(CAST($name AS BLOB), ?, $chunk) AS v, TYPEOF($name) AS t FROM ${tableName.quotedIdentifier} WHERE ${where.whereClause} LIMIT 1';
+    for (int start = 1; start <= length; start += chunk) {
       final List<Map<String, dynamic>> rows = _simulateWindow(await ex.rawQuery(sql, [start, ...?_sqlArgs(where.whereArgs)]));
-      if (rows.isEmpty) return null;
+      if (rows.isEmpty || rows.first['t'] != type) return null;
       final Object? part = rows.first['v'];
-      if (part is String) {
-        text.write(part);
-      } else if (part is Uint8List) {
-        bytes.add(part);
-      } else {
-        return null; // the value changed its type meanwhile: the caller reads the rows again
-      }
+      if (part is! Uint8List) return null; // shorter than it was measured
+      bytes.add(part);
     }
-    return isText ? text.toString() : bytes.takeBytes();
+    return bytes.takeBytes();
+  }
+
+  /// The text stored as [bytes]. [sample] is the letter `a` in the encoding of the file: one byte in UTF-8 (what sqflite
+  /// creates), two in a UTF-16 file another app made. A malformed text gives replacement characters, never an error.
+  static String _decodeText(Uint8List bytes, Uint8List sample) {
+    if (sample.length == 1) return utf8.decode(bytes, allowMalformed: true);
+    final ByteData data = ByteData.sublistView(bytes);
+    final Endian endian = sample.first == 0 ? Endian.big : Endian.little;
+    return String.fromCharCodes([for (int i = 0; i + 1 < bytes.length; i += 2) data.getUint16(i, endian)]);
   }
 }

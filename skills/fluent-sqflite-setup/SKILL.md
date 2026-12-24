@@ -99,7 +99,7 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 
 | `FluentTableConfig` (on the model) | Meaning |
 |---|---|
-| `dateTimeFormat` | `FluentDateTimeFormat.timestamp` (default, epoch ms) or `iso8601` text |
+| `dateTimeFormat` | `FluentDateTimeFormat.timestamp` (default, epoch ms), `timestampMicros` (epoch µs, exact) or `iso8601` text |
 | `storeEnumsAsNames` | enums stored by name (default) or index |
 | `serverKey` | columns that match server rows (sync) |
 | `trashRetention`, `indexReferences`, `autoRelations`, `fullText` | override the database / global value |

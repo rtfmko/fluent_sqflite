@@ -7,6 +7,7 @@ import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/query_counter.dart';
 import '_helpers.dart';
 
 void main() {
@@ -41,6 +42,23 @@ void main() {
   }
 
   Future<List<String>> names(FluentFilter where) async => [for (final GA x in await a.find(where: where, orderBy: 'name')) x.name];
+
+  test('a oneOf writes its condition once per type: a list that fits once goes to a table when it does not fit twice', () async {
+    final QueryCounter counter = await QueryCounter.install();
+    addTearDown(counter.uninstall);
+    await open();
+    FluentFilter list(int n) => FluentFilter.related('thing', FluentFilter.inList('name', ['deep', 'pointed', for (int i = 2; i < n; i++) 'n$i']));
+    int most() => [for (final String s in counter.statements) '?'.allMatches(s).length].reduce((x, y) => x > y ? x : y);
+    counter.reset();
+    expect(await names(list(449)), ['with-thing-b']);
+    expect(most(), 900, reason: '2 x 449 values and the two type names');
+    expect(counter.statements.where((s) => s.contains('__fluent_list_')), isEmpty);
+    counter.reset();
+    expect(await names(list(450)), ['with-thing-b']);
+    expect(await names(list(900)), ['with-thing-b']);
+    expect(await names(FluentFilter.related('thing', FluentFilter.ids([for (int i = 1; i <= 900; i++) i]))), ['with-thing-b', 'with-thing-c']);
+    expect(counter.statements.where((s) => s.startsWith('query:')).map((s) => '?'.allMatches(s).length), everyElement(lessThanOrEqualTo(900)));
+  });
 
   group('raw SQL around a related condition', () {
     setUp(open);

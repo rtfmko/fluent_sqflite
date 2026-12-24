@@ -142,7 +142,7 @@ void main() {
       await p.save(p.row({'id': 1, 'c0': 'x' * (_small - rest + 1), 'c1': 'y' * 6000}));
       counter.reset();
       expect((await p.findById(1))!['c0'], 'x' * (_small - rest + 1));
-      expect(substr(), ((_small - rest + 1) / (_chunk ~/ 4)).ceil(), reason: 'only the biggest value (c0) is cut');
+      expect(substr(), ((_small - rest + 1) / _chunk).ceil(), reason: 'only the biggest value (c0) is cut');
     });
 
     test('a table of one value column, and rows without any big value', () async {

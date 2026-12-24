@@ -147,6 +147,32 @@ void main() {
       expect(chunked(), 2);
     });
 
+    // SQLite's LENGTH and SUBSTR of a text stop at a NUL character: the value came back cut and a save stored it so.
+    for (final int at in [0, 1, _chunk - 1, _chunk, 99999]) {
+      test('a text with a NUL at $at is read whole and a save keeps it', () async {
+        final String body = '${'a' * at}\u0000${'é😀b' * 15000}';
+        await docs.saveAll([Doc(id: 1, body: 'small'), Doc(id: 2, body: body)]);
+        Future<Object?> stored() async => (await docs.rawQuery('SELECT LENGTH(CAST("body" AS BLOB)) AS n FROM "docs" WHERE "id" = 2')).single['n'];
+        final Object? before = await stored();
+        final Doc doc = (await docs.findById(2))!;
+        expect(doc.body == body, isTrue, reason: '${doc.body.length} of ${body.length} units');
+        expect((await docs.findMaps(columns: ['body'], where: FluentFilter.eq('id', 2))).single['body'] == body, isTrue);
+        await docs.save(Doc(id: 2, title: 'renamed', body: doc.body));
+        expect(await stored(), before);
+        expect(chunked(), greaterThan(0));
+      });
+    }
+
+    test('chunks cut inside a character: every offset of 1 to 4 byte characters gives the text back', () async {
+      FluentProviderInternals.chunkBytes = 1021; // odd, so the cuts fall on every byte of a character
+      final String body = 'aé€😀' * 7000;
+      await docs.saveAll([for (int i = 0; i < 4; i++) Doc(id: i + 1, body: '${'x' * i}$body')]);
+      final List<Doc> rows = await docs.findAll(orderBy: 'id');
+      for (int i = 0; i < 4; i++) {
+        expect(rows[i].body == '${'x' * i}$body', isTrue, reason: 'offset $i');
+      }
+    });
+
     test('findById, merged findById calls, findFirst, findOne and findMaps', () async {
       await seed();
       expect((await docs.findById(2))!.body, 'b' * 150000);
@@ -219,6 +245,29 @@ void main() {
       expectSeed(await docs.findAll(orderBy: 'id'));
     });
   });
+
+  for (final String encoding in ['UTF-16le', 'UTF-16be']) {
+    test('a $encoding file (made by another app): big texts are read whole', () async {
+      final String name = 'big_utf16_${DateTime.now().microsecondsSinceEpoch}';
+      final Database made = await databaseFactory.openDatabase('${await getDatabasesPath()}/$name.db', options: OpenDatabaseOptions(singleInstance: false));
+      await made.execute('PRAGMA encoding = "$encoding"');
+      await made.execute('CREATE TABLE made (id INTEGER)');
+      final Object? stored = (await made.rawQuery('PRAGMA encoding')).single['encoding'];
+      await made.close();
+      if (stored != encoding) {
+        await databaseFactory.deleteDatabase('${await getDatabasesPath()}/$name.db');
+        db = FluentTestDb(); // for tearDown
+        return markTestSkipped('the platform fixes the encoding when it creates a file ($stored)');
+      }
+      db = FluentTestDb(name: name, persistent: true);
+      docs = Docs();
+      await db.open([docs]);
+      FluentProviderInternals.chunkBytes = 1021; // odd: cuts through the units
+      final String body = 'aé€😀\u0000' * 8000;
+      await docs.save(Doc(id: 1, body: body));
+      expect((await docs.findById(1))!.body == body, isTrue);
+    });
+  }
 
   group('the error Android gives', () {
     late FaultyDatabaseFactory faults;
@@ -363,7 +412,7 @@ void main() {
       await tableDocs.saveAll([TableDoc(id: 1, body: 'y' * 12000), TableDoc(id: 3, body: 'z' * 150000)]);
       counter.reset();
       expect((await tableDocs.findAll(orderBy: 'id')).map((d) => d.body.length), [12000, 150000]);
-      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 74, reason: 'only the 150 KB value: ceil(150000 / 2048); the 12 KB one is over the global size, under the table one');
+      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 19, reason: 'only the 150 KB value: ceil(150000 / 8192); the 12 KB one is over the global size, under the table one');
       TableDoc.bigFrom = _chunk; // the table config is read once per provider: a new provider
       final TableDocs chunking = TableDocs();
       await db.open([chunking]);
@@ -381,7 +430,7 @@ void main() {
       counter.reset();
       final List<Doc> rows = await docs.findAll(orderBy: 'id');
       expect([rows[0].body, rows[1].body], ['a' * 10000, 'b' * 14000]);
-      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 7, reason: 'only the 14 KB value: ceil(14000 / (8 KB / 4)) chunks of text');
+      expect(counter.statements.where((s) => s.contains('SUBSTR')).length, 2, reason: 'only the 14 KB value: ceil(14000 / 8 KB) chunks');
     });
 
     test('edges: empty table, one row, a transaction, a row deleted meanwhile, a composite key', () async {

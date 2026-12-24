@@ -27,3 +27,10 @@ paths:
   (`FluentLog.captureIssues`), so a new change kind needs no separate planning code. The snapshot also keeps a hash of
   the table's `sqlite_master.sql` (`tableSql`), so DDL from outside takes the full sync. A column kept in place
   (`RENAME COLUMN` archive) must have no rules (`REFERENCES`, `UNIQUE`, `CHECK`, key): rules on archives act on data.
+- Time units: a stored number does not say whether it is ms or µs, so the snapshot's `microsecondColumns` does (first key of its
+  JSON, readable from a cut text; `true` = declared `DateTime`, `false` = only rows with a type tag). The library never
+  converts times (`parts/schema/fluent_time_units.dart`): `_refuseOtherUnit` stops the sync before the first change, unless a pending
+  step names the unit of the model (`FluentDbMigration.dateTimeFormat`); after the steps the units are checked again. The snapshot must
+  always say what a column really holds: code that moves or copies a column must carry its unit, and a fill (backfill, default) never goes
+  into a column that waits for its step. What a converter stores is unknown. `checkFluentConvertedReferences` refuses a step that converts a
+  key without its references. Read-only files are checked by `checkFluentTimeUnits`.

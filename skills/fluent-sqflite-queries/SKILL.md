@@ -35,6 +35,9 @@ metadata:
   `GROUP BY`, `findMaps(columns:)` / `pluck` for light lists, `search` instead of `LIKE '%...%'`.
 - `rawQuery` is for read-only SQL (`SELECT` / `VALUES` / `WITH … SELECT` / reading `PRAGMA`, one statement), returns
   stored values and sees all rows; writing SQL fails with `FluentArgumentException`: use `execute`.
+  Stored forms differ from Dart values: times are epoch ms (µs with `timestampMicros`) or ISO text, a text with a NUL is
+  escaped on iOS / macOS, `-0.0` is `0.0`. On Android a raw query, ranked search or aggregate that returns a row over 2 MB
+  fails with `rowTooBig`: leave the big column out or use `find`. Table: `doc/reading.md`, "What raw SQL sees".
 - `aggregate(orderBy:)` names group columns or value names only.
 - Projections are maps (never partial models: saving one would overwrite the missing columns).
 

@@ -22,7 +22,7 @@ export 'src/core/core.dart'
         FluentLifecycleHooks, FluentProviderInternals, FluentPullStats, FluentRelationLink, FluentRelationSaveContext,
         FluentRelationSchema, FluentSchema, FluentSchemaSync, FluentSchemaSyncContext, FluentSyncCore,
         buildFluentRelationGraph, ensureFluentSchemaTables, fluentLazyTrash, fluentLazyWithTrash,
-        fluentMigrateRelations, fluentAdoptLegacyNames, fluentAdoptLegacyTypeValues, fluentSchemaUpToDate, FluentSchemaState, readFluentSchemaState,
+        fluentMigrateRelations, fluentAdoptLegacyNames, fluentAdoptLegacyTypeValues, fluentSchemaUpToDate, checkFluentTimeUnits, checkFluentConvertedReferences, fluentMicrosecondColumnsOf, FluentSchemaState, readFluentSchemaState,
         fluentSchemaHistoryTable, fluentSchemaTable, readFluentSchemaHistory, readFluentSchemaSnapshots,
         writeFluentSchemaHistory, FluentAccountDb;
 export 'src/exceptions/exceptions.dart';

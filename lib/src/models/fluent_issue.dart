@@ -283,9 +283,7 @@ enum FluentIssueKind {
   storedFormatAdopted(FluentIssueType.autoFix),
 
   /// A saved value lost part of itself in its stored form (the microseconds of a `DateTime` in the timestamp format,
-  /// which keeps milliseconds; the instant of a local `DateTime` stored as ISO text in the hour repeated when the clocks
-  /// go back, which reads back one hour earlier; on iOS a text with an embedded NUL, which sqflite stores only up to the NUL);
-  /// the rest was saved.
+  /// which keeps milliseconds; `FluentDateTimeFormat.timestampMicros` keeps them); the rest was saved.
   precisionLost(FluentIssueType.warning),
 
   /// A saved value is over 1 MB (`FluentSqlSanitizer.largeValueBytes`): Android reads rows through a 2 MB
