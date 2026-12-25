@@ -14,7 +14,7 @@ part of '../fluent_db.dart';
 ///   (switch, open, close, sign-out, deletion), after a database closed and after every auto sync run. Only the
 ///   accounts a write touched are counted again; a closed account costs no statement. It emits the whole map when a
 ///   status changed.
-extension _FluentDbAccountStatus on FluentDb {
+extension _FluentDbAccountStatus on FluentSpace {
   static const String _tag = 'FluentAccounts:status';
 
   /// [FluentDb.accountStatus].
@@ -99,7 +99,7 @@ extension _FluentDbAccountStatus on FluentDb {
       sent: sent,
       dead: dead,
       lastSentAt: lastSent == 0 ? null : DateTime.fromMillisecondsSinceEpoch(lastSent),
-      lastPullAt: FluentSyncEngine.lastPullOf(accountId),
+      lastPullAt: FluentSyncEngine.lastPullOf(accountId, space: this),
     );
   }
 
@@ -111,8 +111,9 @@ extension _FluentDbAccountStatus on FluentDb {
   /// A file nobody wrote since the last count is not opened again: the counts are kept by path and the synced tables
   /// of [group] ([_closedCountsKey]), valid while the file's signature ([_fileSignature]) is the same. The signature is
   /// taken before the read and compared after it: a write of another connection (a background worker) during the read
-  /// leaves nothing cached, so a stale count is never kept under the new signature.
-  Future<({int pending, List<Map<String, Object?>> outbox})> _countFile(String path, String dbName, FluentAccountGroup group) async {
+  /// leaves nothing cached, so a stale count is never kept under the new signature. Neither is the count of a file that
+  /// was just written ([_settled]).
+  Future<({int pending, List<Map<String, Object?>> outbox})> _countFile(String path, String dbName, FluentGroup group) async {
     if (!File(path).existsSync()) return (pending: 0, outbox: const <Map<String, Object?>>[]);
     final String key = _closedCountsKey(path, group);
     final String before = _fileSignature(path);
@@ -148,7 +149,7 @@ extension _FluentDbAccountStatus on FluentDb {
     }
     // Kept only when nothing changed the file during the read. A writable connection that checkpointed the WAL on
     // close changes it too: then the next count reads once more and keeps that (the file is stable by then).
-    if (_fileSignature(path) == before) {
+    if (_fileSignature(path) == before && _settled(path)) {
       _closedCounts[key] = (signature: before, counts: counts);
     } else {
       _closedCounts.remove(key);
@@ -156,9 +157,40 @@ extension _FluentDbAccountStatus on FluentDb {
     return counts;
   }
 
+  /// [FluentDbInternals.hasUnsentFiles].
+  Future<bool> _hasUnsentFiles(List<FluentGroup> groups) async {
+    Future<bool> unsent(FluentGroup group, String dbName) async {
+      final String path = await FluentLifecycleHooks.databasePath(group.directory, dbName);
+      final ({int pending, List<Map<String, Object?>> outbox}) counts = await _countFile(path, dbName, group);
+      return counts.pending > 0 || counts.outbox.any((r) => r['ev'] == 1 && const {'pending', 'sending', 'failed'}.contains(r['status']));
+    }
+
+    List<String>? accounts;
+    for (final FluentGroup given in groups) {
+      if (given.inMemory) continue;
+      final FluentGroup group = name.isEmpty ? given : given.inSpace(name);
+      if (group is! FluentAccountGroup) {
+        if (await unsent(group, group.dbKey.dbName)) return true;
+        continue;
+      }
+      if (accounts == null) {
+        if (!File(await _registry.path()).existsSync()) {
+          accounts = const []; // nobody ever signed in: the registry is not made here
+        } else {
+          final Set<String> silent = (await _registry.keptIds()).signedOut;
+          accounts = [for (final FluentAccount a in await _registry.list()) if (a.state != FluentAccountState.deleting && !silent.contains(a.id)) a.id];
+        }
+      }
+      for (final String id in accounts) {
+        if (await unsent(group, group.dbNameOf(id))) return true;
+      }
+    }
+    return false;
+  }
+
   /// The key of [path]'s counts in [_closedCounts]: the path and the synced tables of [group] (another model set counts
   /// other tables of the same file).
-  static String _closedCountsKey(String path, FluentAccountGroup group) =>
+  static String _closedCountsKey(String path, FluentGroup group) =>
       '$path|${[for (final FluentProvider p in group.providerList) if (p is FluentSyncable) p.tableName].join(',')}';
 
   /// Size and modification time of a database file and its `-wal`: they change with every write. An empty `-wal`
@@ -173,6 +205,16 @@ extension _FluentDbAccountStatus on FluentDb {
     }
 
     return '${of(path)}|${of('$path-wal')}';
+  }
+
+  /// Whether the files at [path] were last written over 2 s ago. File times can be coarse (Android), so a write right
+  /// after another one can leave size and time as they were; after 2 s it cannot. Compared with the clock that stamps the
+  /// files, not with `FluentClock`.
+  static bool _settled(String path) {
+    final DateTime limit = DateTime.now().subtract(const Duration(seconds: 2));
+    bool old(File f) => !f.existsSync() || f.lastModifiedSync().isBefore(limit);
+    final File wal = File('$path-wal');
+    return old(File(path)) && (!wal.existsSync() || wal.lengthSync() == 0 || old(wal));
   }
 
   /// Counts of closed account files by [_closedCountsKey], valid while [_fileSignature] is the same. Forgotten on

@@ -6,7 +6,7 @@ part of '../fluent_db.dart';
 
 // Owns `moveAccount` and finishing a move after a restart.
 
-extension _FluentDbAccountMove on FluentDb {
+extension _FluentDbAccountMove on FluentSpace {
   /// [FluentDb.moveAccount]: checks both accounts, then [_runMove]. A move of [from] that did not finish must go on
   /// into the same target.
   Future<FluentMoveReport> _moveAccount(String from, String to, FluentMoveConflicts? conflicts) => _accountOp(() async {
@@ -17,7 +17,7 @@ extension _FluentDbAccountMove on FluentDb {
     }
     _requireAccountGroups();
     for (final Type type in conflicts?.types ?? const <Type>[]) {
-      if (FluentDbInternals.accountGroupOf(modelType: type) == null) {
+      if (FluentDbInternals.accountGroupOf(space: this, modelType: type) == null) {
         throw FluentLog.raise(
           FluentArgumentException('onConflict', 'a rule is given for $type, which is not a model of an account group.', hint: 'List rules only for models of FluentGroup.account groups; shared models do not move.'),
           tag: _FluentDbAccounts._tag,
@@ -92,9 +92,20 @@ extension _FluentDbAccountMove on FluentDb {
     FluentMoveReport report = const FluentMoveReport();
     int written = 0;
     try {
+      // A worker that listed the accounts before must not take the source while it moves, and send what the target sends.
+      if (await _stopWorkerOn(from)) {
+        throw FluentLog.raise(
+          FluentConfigException(
+            '${FluentAccountIds.label(from)} is being synced by a background worker now.',
+            code: FluentErrorCode.accountBusy,
+            hint: 'Try again when the worker run ended (a few seconds to minutes).',
+          ),
+          tag: _FluentDbAccounts._tag,
+        );
+      }
       // The source leaves sync first (a running run ends): nothing of it is sent while it moves.
       for (final String db in sourceDbs) {
-        await _runDbHooks(FluentLifecycleHooks.beforeCloseDatabase, db);
+        await _runDbHooks(_hooks.beforeCloseDatabase, db);
       }
       for (final FluentAccountGroup g in groups) {
         report += await FluentAccountMove.moveGroup(from: providers(from, g), to: providers(to, g), marker: marker, conflicts: conflicts);
@@ -107,25 +118,18 @@ extension _FluentDbAccountMove on FluentDb {
         _movingAccounts.remove(from);
         await _registry.endMove(from);
         for (final String db in sourceDbs) {
-          await _runDbHooks(FluentLifecycleHooks.afterOpenDatabase, db); // syncs again
+          await _runDbHooks(_hooks.afterOpenDatabase, db); // syncs again
         }
       } else {
         // Part of it is in the target: the source must not change before the rest follows.
-        await FluentDbInternals.closeAccount(from);
+        await FluentDbInternals.closeAccount(space: this, from);
         FluentLog.info('${FluentAccountIds.label(from)} is partly moved into ${FluentAccountIds.label(to)}; the next moveAccount call of these accounts or the next start finishes it.', tag: _FluentDbAccounts._tag);
       }
       rethrow;
     }
-    try {
-      if (_activeAccount == from) {
-        await _registry.deactivate();
-        _setActive(null);
-      }
-      await _deleteAccountNow(from); // ends the stored move
-    } finally {
-      _pendingMoves.remove(from);
-      _movingAccounts.remove(from);
-    }
+    // Ends the stored move in the write that marks the source for deletion. When it fails, the source stays blocked like
+    // after a failure above: its rows are in the target.
+    await _deleteAccountNow(from);
     FluentLog.info('${FluentAccountIds.label(from)} moved into ${FluentAccountIds.label(to)}: $report.', tag: _FluentDbAccounts._tag);
     return report;
   }

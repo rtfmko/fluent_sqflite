@@ -75,7 +75,8 @@ CREATE TABLE "fx_todos" (
   "expiry_date" INTEGER,
   "sync_version" INTEGER NOT NULL DEFAULT 1,
   "synced_version" INTEGER NOT NULL DEFAULT 0,
-  "sync_changed_at" INTEGER NOT NULL DEFAULT 0
+  "sync_changed_at" INTEGER NOT NULL DEFAULT 0,
+  "sync_mark" INTEGER
 );
 
 -- table plain_types

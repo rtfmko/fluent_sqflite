@@ -402,7 +402,7 @@ extension FluentSchemaSync<T extends FluentStorable> on FluentProvider<T> {
 
   /// Fingerprint of everything a full sync of this table depends on (see [FluentTableSnapshot.fingerprint]).
   String _fingerprint(_DesiredSchema desired, FluentSchemaSyncContext ctx) {
-    final FluentFullText fullText = _tableConfig.fullText ?? ctx.fullText ?? FluentEngine().config.fullText;
+    final FluentFullText fullText = _tableConfig.fullText ?? ctx.fullText ?? _globalConfig.fullText;
     return _fnv1a(
       [
         'v$_schemaSyncVersion',

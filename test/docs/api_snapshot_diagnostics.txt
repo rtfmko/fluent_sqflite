@@ -64,6 +64,7 @@ enum FluentIssueImpact
 enum FluentIssueKind
   FluentIssueImpact get impact
   FluentIssueKind get accountsOverLimit
+  FluentIssueKind get accountsRecreated
   FluentIssueKind get apiFailed
   FluentIssueKind get asciiCaseOnly
   FluentIssueKind get autoRelations
@@ -114,6 +115,7 @@ enum FluentIssueKind
   FluentIssueKind get polling
   FluentIssueKind get possibleRename
   FluentIssueKind get precisionLost
+  FluentIssueKind get previousFilesKept
   FluentIssueKind get pullClock
   FluentIssueKind get queueResumed
   FluentIssueKind get queueWait
@@ -132,6 +134,8 @@ enum FluentIssueKind
   FluentIssueKind get rowsQuarantined
   FluentIssueKind get saveLoop
   FluentIssueKind get schemaFallback
+  FluentIssueKind get secondInit
+  FluentIssueKind get secondInitRefused
   FluentIssueKind get secretsKeyLost
   FluentIssueKind get secretsLostPurged
   FluentIssueKind get secretsNoKey
@@ -144,6 +148,7 @@ enum FluentIssueKind
   FluentIssueKind get singleExtraModels
   FluentIssueKind get slowRead
   FluentIssueKind get slowWrite
+  FluentIssueKind get spaceName
   FluentIssueKind get sqlInjection
   FluentIssueKind get sqlValues
   FluentIssueKind get stepOnNewTable
@@ -157,6 +162,7 @@ enum FluentIssueKind
   FluentIssueKind get trashStays
   FluentIssueKind get tuned
   FluentIssueKind get tuningReverted
+  FluentIssueKind get unknownFile
   FluentIssueKind get unordered
   FluentIssueKind get unsentChangesDiscarded
   FluentIssueKind get unusedLinkTable

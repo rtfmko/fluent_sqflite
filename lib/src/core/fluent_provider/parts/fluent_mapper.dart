@@ -14,7 +14,7 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
   /// isolate (`buildJson`, the codecs and the checks of each row). A short list pays one clock read per row and never
   /// pauses.
   Future<List<Map<String, dynamic>>> _prepareSqlJsons(List<T> items) async {
-    final _FluentSlicer slicer = _FluentSlicer(items.length);
+    final _FluentSlicer slicer = _FluentSlicer(_globalConfig, items.length);
     final List<Map<String, dynamic>> rows = [];
     for (final T item in items) {
       rows.add(_prepareSqlJson(item));
@@ -86,12 +86,13 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
     // The soft-delete state is never written by a save: only delete / restore change it.
     if (item is FluentSoftDeletable) finalSqlJson.remove((item as FluentSoftDeletable).softDeleteColumn);
     // Sync versions are kept by the row writer.
-    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
     if (sync != null) {
       finalSqlJson
         ..remove(sync.version)
         ..remove(sync.synced)
-        ..remove(sync.changed);
+        ..remove(sync.changed)
+        ..remove(sync.mark);
     }
     // Creation / modification times are set by the row writer.
     final ({String created, String updated})? times = _timestampColumns;
@@ -160,9 +161,9 @@ extension _FluentMapper<T extends FluentStorable> on FluentProvider<T> {
 class _FluentSlicer {
   /// [budgetFactor] stretches the budget: the plain loops of a save (match keys, lookup result, keys handed back) pause
   /// after 3 budgets (12 ms of a 16 ms frame) because each pause costs about a frame of wall time on a phone.
-  _FluentSlicer(int rows, {int budgetFactor = 1})
-    : _sliced = budgetFactor > 0 && FluentEngine().config.sliceAfterRows > 0 && rows >= FluentEngine().config.sliceAfterRows,
-      _budget = FluentTuner().frameBudget(FluentEngine().config).inMicroseconds * budgetFactor;
+  _FluentSlicer(FluentConfig config, int rows, {int budgetFactor = 1})
+    : _sliced = budgetFactor > 0 && config.sliceAfterRows > 0 && rows >= config.sliceAfterRows,
+      _budget = FluentTuner().frameBudget(config).inMicroseconds * budgetFactor;
 
   final bool _sliced;
   final int _budget;

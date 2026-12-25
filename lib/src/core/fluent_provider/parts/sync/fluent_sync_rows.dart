@@ -130,7 +130,7 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
   /// Before a permanent delete of [where] (not one received from the server): remember the server keys of rows the
   /// server already knows, so the next push can report the deletion.
   Future<void> _writeTombstones(DatabaseExecutor ex, FluentFilter where) async {
-    final ({String version, String synced, String changed})? c = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? c = _syncColumns;
     if (c == null) return;
     final String? deleted = _softDeleteColumn;
     final String synced = c.synced.quotedIdentifier;
@@ -158,6 +158,7 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _insertTombstones(DatabaseExecutor ex, List<Object> keys) async {
     if (keys.isEmpty) return;
     await _ensureSyncTablesOnce(ex);
+    await _announceUnsent();
     final Batch batch = ex.batch();
     final int now = FluentClock.now().millisecondsSinceEpoch;
     for (final Object key in keys) {

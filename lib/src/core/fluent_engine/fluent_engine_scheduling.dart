@@ -7,38 +7,37 @@ part of '../fluent_sqflite_internal.dart';
 // Owns scheduling: the pause watchdogs, dispatching, queuing and picking the next task (barriers, background databases, read order).
 
 extension _FluentEngineScheduling on FluentEngine {
-  /// Starts the watchdog of a paused queue ([dbName], or all databases): after `FluentConfig.pauseWatchdog` the queue
+  /// Starts the watchdog of a paused queue ([dbName], or all databases of [space]): after `FluentConfig.pauseWatchdog` the queue
   /// is resumed with a warning, so a forgotten `resumeQueue` never blocks the app; `null` keeps it paused.
-  void _startPauseWatchdog({String? dbName}) {
-    final Duration? timeout = _config.pauseWatchdog;
+  void _startPauseWatchdog({String? dbName, String space = ''}) {
+    final Duration? timeout = (dbName != null ? configFor(dbName) : configOf(space)).pauseWatchdog;
     if (timeout == null) return;
 
     final Timer timer = Timer(timeout, () {
       FluentLog.issue(
         FluentIssueKind.queueResumed,
-        'The queue of ${dbName ?? 'all databases'} was paused longer than ${timeout.inSeconds} s and was resumed automatically',
+        'The queue of ${dbName ?? (space.isEmpty ? 'all databases' : 'the space "$space"')} was paused longer than ${timeout.inSeconds} s and was resumed automatically',
         tag: 'FluentEngine:watchdog',
         hint: 'Call FluentDb.resumeQueue() when the paused work is done (in a finally block), or raise FluentConfig(pauseWatchdog: ...).',
       );
-      resumeQueue(dbName: dbName);
+      resumeQueue(dbName: dbName, space: space);
     });
 
     if (dbName != null) {
       _dbPauseTimers[dbName]?.cancel();
       _dbPauseTimers[dbName] = timer;
     } else {
-      _globalPauseTimer?.cancel();
-      _globalPauseTimer = timer;
+      _spacePauseTimers[space]?.cancel();
+      _spacePauseTimers[space] = timer;
     }
   }
 
-  /// Cancels the pause watchdog of [dbName] (or the global one).
-  void _cancelPauseWatchdog({String? dbName}) {
+  /// Cancels the pause watchdog of [dbName] (or the one of the whole [space]).
+  void _cancelPauseWatchdog({String? dbName, String space = ''}) {
     if (dbName != null) {
       _dbPauseTimers.remove(dbName)?.cancel();
     } else {
-      _globalPauseTimer?.cancel();
-      _globalPauseTimer = null;
+      _spacePauseTimers.remove(space)?.cancel();
     }
   }
 
@@ -46,8 +45,8 @@ extension _FluentEngineScheduling on FluentEngine {
   /// database (and the global pause) that has no running task left, or only one that waits for the pause (see
   /// [_heldByPause]), so its [pauseQueue] caller continues.
   void _checkPauseState() {
-    if (_pausedDbs.isEmpty && !_isGlobalPaused) return;
-    if (_dbPauseCompleters.isEmpty && _globalPauseCompleter == null) return; // nobody waits for a drain
+    if (_pausedDbs.isEmpty && _pausedSpaces.isEmpty) return;
+    if (_dbPauseCompleters.isEmpty && _spacePauseCompleters.isEmpty) return; // nobody waits for a drain
     final Set<String> held = _heldByPause();
     for (final String db in _pausedDbs.toList()) {
       if (((_activeReadsPerDb[db] ?? 0) == 0 && (_activeWritesPerDb[db] ?? 0) == 0) || held.contains(db)) {
@@ -59,21 +58,19 @@ extension _FluentEngineScheduling on FluentEngine {
       }
     }
 
-    if (_isGlobalPaused) {
-      if (_allDrained(held)) {
-        if (_globalPauseCompleter?.isCompleted == false) {
-          _globalPauseCompleter!.complete();
-          FluentLog.debug('Global engine drained. Caller unblocked.', tag: 'FluentEngine:pause');
-        }
-        _globalPauseCompleter = null;
-      }
+    for (final String space in List.of(_spacePauseCompleters.keys)) {
+      if (!_allDrained(held, space)) continue;
+      final Completer<void> waiter = _spacePauseCompleters.remove(space)!;
+      if (waiter.isCompleted) continue;
+      waiter.complete();
+      FluentLog.debug('Global engine drained. Caller unblocked.', tag: 'FluentEngine:pause');
     }
   }
 
-  /// Whether no database runs a task, except the databases in [held] (see [_heldByPause]).
-  bool _allDrained(Set<String> held) {
+  /// Whether no database of [space] runs a task, except the databases in [held] (see [_heldByPause]).
+  bool _allDrained(Set<String> held, String space) {
     for (final String db in {..._activeReadsPerDb.keys, ..._activeWritesPerDb.keys}) {
-      if (held.contains(db)) continue;
+      if (held.contains(db) || fluentSpaceOf(db) != space) continue;
       if ((_activeReadsPerDb[db] ?? 0) > 0 || (_activeWritesPerDb[db] ?? 0) > 0) return false;
     }
     return true;
@@ -85,7 +82,7 @@ extension _FluentEngineScheduling on FluentEngine {
   Set<String> _heldByPause() {
     final Set<String> held = {};
     for (final MapEntry<String, _FluentDbQueue> entry in _queues.entries) {
-      if (!_isGlobalPaused && !_pausedDbs.contains(entry.key)) continue;
+      if (!isQueuePaused(entry.key)) continue;
       for (final FluentTask t in entry.value) {
         // The caller of the queued task, and the callers of identical reads answered by it (collapsed onto it).
         for (final Zone caller in [?_callerZones[t.id], ...?_collapsedCallers[t.id]]) {
@@ -186,6 +183,7 @@ extension _FluentEngineScheduling on FluentEngine {
     task = task.copyWith(id: id);
     if (countKey != null) _countKeys[id] = countKey;
     _callerZones[id] = Zone.current;
+    if (Zone.current[FluentEngine.libraryCall] == null) _usedSinceIdle.add(task.dbName);
     if (_calledFromTask(Zone.current)) _nestedCalls[id] = task.dbName;
     if (collapseKey != null) _collapseHeads[collapseKey] = task;
 
@@ -215,7 +213,7 @@ extension _FluentEngineScheduling on FluentEngine {
     _observe('onEnqueue', () => FluentAnalyzer().onEnqueue(task, queue.length));
     // A running transaction may now wait for the pause (its call is queued on a paused database): its pauseQueue
     // caller stops waiting. Only a call made inside a transaction can do that: no scan of the queue for the others.
-    if ((_isGlobalPaused || _pausedDbs.contains(task.dbName)) && FluentTransactionScope._scopesOf(_callerZones[task.id] ?? Zone.current).isNotEmpty) _checkPauseState();
+    if (isQueuePaused(task.dbName) && FluentTransactionScope._scopesOf(_callerZones[task.id] ?? Zone.current).isNotEmpty) _checkPauseState();
     _processNext();
   }
 
@@ -229,7 +227,6 @@ extension _FluentEngineScheduling on FluentEngine {
   /// * Adjacent saves of one table are merged, and queued `findById` calls of one table are answered by one
   ///   `IN (...)` query.
   void _processNext() {
-    if (_isGlobalPaused) return;
     // Re-entered while the tasks of a pass start (an observer hook or a synchronous log sink called the database):
     // the tasks taken by that pass are not counted as running yet, so a pass now could start reads before a taken
     // write. The running pass schedules again once all of its tasks are counted.
@@ -255,7 +252,7 @@ extension _FluentEngineScheduling on FluentEngine {
           if (background) _heldSince.remove(db); // its held calls ended without starting
           continue;
         }
-        if (_pausedDbs.contains(db) || (_activeWritesPerDb[db] ?? 0) > 0) continue;
+        if ((_activeWritesPerDb[db] ?? 0) > 0 || isQueuePaused(db)) continue;
 
         int activeReads = _activeReadsPerDb[db] ?? 0;
         if (tasks.headIsWrite && activeReads > 0) continue; // the write waits for the running reads

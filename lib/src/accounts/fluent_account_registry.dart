@@ -4,10 +4,10 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File, FileSystemEntity, FileSystemEntityType, FileSystemException;
+import 'dart:io' show Directory, File, FileSystemEntity, FileSystemEntityType, FileSystemException;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:path/path.dart' show join;
+import 'package:path/path.dart' show basename, dirname, join;
 import 'package:sqflite/sqflite.dart';
 
 import '../internal.dart';
@@ -27,7 +27,7 @@ typedef FluentPendingDelete = ({FluentAccount account, List<String> files});
 ///   ([pendingDeletes]);
 /// * no connection held: the file opens on the first call and closes after [idleClose] without calls.
 ///
-/// Stored states are `active`, `closed`, `retired`, `deleting` and `splitting` (a retired database moving to a drain
+/// Stored states are `active`, `closed`, `signed_out` (closed, not synced), `retired`, `retired_keep`, `deleting` and `splitting` (a retired database moving to a drain
 /// key, [beginSplit]; read as `deleting`); [FluentAccountState.open] is not stored (whether
 /// a database is open is known only to the running app): [get] / [list] report it from their `isOpen` argument.
 ///
@@ -35,10 +35,25 @@ typedef FluentPendingDelete = ({FluentAccount account, List<String> files});
 /// kept apart by SQLite (every change is one `BEGIN IMMEDIATE` transaction, `busy_timeout` waits for the other side).
 /// Account ids never appear in logs or errors: they show [FluentAccountIds.label].
 final class FluentAccountRegistry {
-  FluentAccountRegistry._();
+  FluentAccountRegistry._(this.space);
 
-  /// The registry of this isolate.
-  static final FluentAccountRegistry instance = FluentAccountRegistry._();
+  /// The registry of the space [space]: a file of its own in the folder of the space.
+  FluentAccountRegistry.inSpace(this.space);
+
+  /// The registry of this isolate (the app's accounts).
+  static final FluentAccountRegistry instance = FluentAccountRegistry._('');
+
+  /// The space its accounts belong to (`''`: the app).
+  final String space;
+
+  /// The name its file has for the busy wait and in errors.
+  String get _busyKey => space.isEmpty ? 'fluent_system' : '$space/fluent_system';
+
+  /// The full path of this registry's file.
+  Future<String> path() async {
+    final String app = await pathOf();
+    return space.isEmpty ? app : join(dirname(app), space, basename(app));
+  }
 
   /// The registry file, in the default databases folder.
   static const String fileName = 'fluent_system.db';
@@ -174,14 +189,25 @@ final class FluentAccountRegistry {
 
   /// Marks [id] retired (signed out, its unsent changes still draining) from now; an active account stops being
   /// active. Returns whether the id is known and not being deleted.
-  Future<bool> retire(String id) => _change(id, 'retire', {'state': _retired, 'retired_at': FluentClock.millis, 'drain_sent': 0}, notIn: const [_deleting]);
+  /// [keep]: its data stays once the drain ends (`FluentAccountData.sendAndKeep`).
+  Future<bool> retire(String id, {bool keep = false}) => _change(id, 'retire', {'state': keep ? _retiredKeep : _retired, 'retired_at': FluentClock.millis, 'drain_sent': 0}, notIn: const [_deleting]);
 
-  /// Marks [id] closed (known, not active, not retired). Returns whether the id is known and not being deleted.
-  Future<bool> markClosed(String id) => _change(id, 'close', {'state': _closed, 'retired_at': null}, notIn: const [_deleting]);
+  /// Marks [id] closed (known, not active, not retired). [signedOut]: its user signed out and the data was kept, so nothing
+  /// of it is sent until [activate]. Returns whether the id is known and not being deleted.
+  Future<bool> markClosed(String id, {bool signedOut = false}) => _change(id, 'close', {'state': signedOut ? _signedOut : _closed, 'retired_at': null}, notIn: const [_deleting]);
+
+  /// The accounts whose data stays after a sign-out: those still draining ([retire] with `keep`) and those closed
+  /// ([markClosed] with `signedOut`). [FluentAccount.state] shows them as retired and closed.
+  Future<({Set<String> draining, Set<String> signedOut})> keptIds() => _run('read', (db) async {
+    final List<Map<String, Object?>> rows = await db.query(table.quotedIdentifier, columns: ['"id"', '"state"'], where: '"state" IN (?, ?)', whereArgs: [_retiredKeep, _signedOut]);
+    Set<String> of(String state) => {for (final Map<String, Object?> r in rows) if (r['state'] == state) r['id']! as String};
+    return (draining: of(_retiredKeep), signedOut: of(_signedOut));
+  });
 
   /// Marks [id] for deletion and stores [files], the database files to remove (each with its `-wal`, `-shm` and
-  /// `-journal`); files of an earlier mark are kept. Call it before deleting any file: a crash after this point is
-  /// finished from [pendingDeletes]. Returns whether the id is known.
+  /// `-journal`); files of an earlier mark are kept. The moves it takes part in end with the same write ([endMove]). Call
+  /// it before deleting any file: a crash after this point is finished from [pendingDeletes]. Returns whether the id is
+  /// known.
   Future<bool> markDeleting(String id, Iterable<String> files) => Future.sync(() {
     FluentAccountIds.check(id);
     final List<String> list = files.toList();
@@ -190,6 +216,7 @@ final class FluentAccountRegistry {
       if (rows.isEmpty) return false;
       final List<String> all = {..._files(rows.first['delete_files']), ...list}.toList();
       await txn.update(table.quotedIdentifier, {'"state"': _deleting, '"delete_files"': jsonEncode(all)}, where: '"id" = ?', whereArgs: [id]);
+      await txn.delete(movesTable.quotedIdentifier, where: '"source" = ? OR "target" = ?', whereArgs: [id, id]);
       FluentLog.debug('${FluentAccountIds.label(id)} marked for deletion (${all.length} file(s)).', tag: _tag);
       return true;
     }));
@@ -211,6 +238,15 @@ final class FluentAccountRegistry {
     ]);
   });
 
+  /// Whether an earlier sign-in of [id] ([drainKeysOf]) still has changes to send: its deletion has not begun.
+  Future<bool> stillSends(String id) async {
+    for (final String key in await drainKeysOf(id)) {
+      final FluentAccount? a = await get(key);
+      if (a != null && a.state != FluentAccountState.deleting) return true;
+    }
+    return (await pendingSplits()).any((String key) => FluentAccountIds.publicId(key) == id);
+  }
+
   /// Starts moving the retired database of [id] to [key] (a sign-in with `fresh: true`): adds [key]'s record, a copy of
   /// [id]'s (meta, times, retired time) in the state `splitting`, which reads as [FluentAccountState.deleting] (busy:
   /// nobody opens or syncs it). Call it before any file is renamed: a crash after this point is finished from
@@ -219,7 +255,7 @@ final class FluentAccountRegistry {
     FluentAccountIds.check(id);
     FluentAccountIds.check(key);
     return _run('split', (db) => db.transaction((txn) async {
-      final List<Map<String, Object?>> rows = await txn.query(table.quotedIdentifier, where: '"id" = ? AND "state" = ?', whereArgs: [id, _retired]);
+      final List<Map<String, Object?>> rows = await txn.query(table.quotedIdentifier, where: '"id" = ? AND "state" IN (?, ?)', whereArgs: [id, _retired, _retiredKeep]);
       if (rows.isEmpty) return false;
       final Map<String, Object?> record = {...rows.first, 'id': key, 'hash': FluentAccountIds.short(key), 'state': _splitting, 'delete_files': null};
       await txn.insert(table.quotedIdentifier, record.quotedKeys);
@@ -236,7 +272,7 @@ final class FluentAccountRegistry {
       await txn.update(table.quotedIdentifier, {'"state"': _retired}, where: '"id" = ? AND "state" = ?', whereArgs: [key, _splitting]);
       final int now = FluentClock.millis;
       final Map<String, Object?> fresh = {'state': _closed, 'retired_at': null, 'created_at': now, 'last_used': now, 'drain_sent': null};
-      await txn.update(table.quotedIdentifier, fresh.quotedKeys, where: '"id" = ? AND "state" = ?', whereArgs: [id, _retired]);
+      await txn.update(table.quotedIdentifier, fresh.quotedKeys, where: '"id" = ? AND "state" IN (?, ?)', whereArgs: [id, _retired, _retiredKeep]);
     }));
   });
 
@@ -325,19 +361,33 @@ final class FluentAccountRegistry {
   ]);
 
   /// Whether the registry file exists (reading it creates it otherwise).
-  Future<bool> exists() async => _db != null || await databaseFactory.databaseExists(await pathOf());
+  Future<bool> exists() async => _db != null || await databaseFactory.databaseExists(await path());
 
   /// Deletes the registry file, unless it still holds work to finish (a record, a move, a secrets removal). Returns
   /// whether it is gone.
   Future<bool> deleteIfEmpty() => _locked(() async {
-    final String path = await pathOf();
+    final String path = await this.path();
     if (_db == null && !await databaseFactory.databaseExists(path)) return true;
-    final Database db = _db ??= await _open();
+    final Database db = _db ??= await _openWhole();
     for (final String t in [table, movesTable, removalsTable]) {
       if ((await db.rawQuery('SELECT 1 FROM ${t.quotedIdentifier} LIMIT 1')).isNotEmpty) return false;
     }
     await _closeNow();
-    return (await deleteFiles([path])).isEmpty;
+    final Directory folder = File(path).parent;
+    final String aside = '${basename(path)}.corrupt-';
+    return (await deleteFiles([
+      path,
+      for (final FileSystemEntity f in folder.listSync()) if (basename(f.path).startsWith(aside)) f.path,
+    ])).isEmpty;
+  });
+
+  /// Writes a copy of the file to [target] (its folder is made); it appears there complete or not at all.
+  Future<void> copyTo(String target) => _locked(() async {
+    await (_db ??= await _openWhole()).rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    await _closeNow();
+    await Directory(dirname(target)).create(recursive: true);
+    final File copy = await File(await path()).copy('$target.partial');
+    await copy.rename(target);
   });
 
   /// Closes the file now (it also closes by itself after [idleClose]); the next call opens it again.
@@ -348,9 +398,9 @@ final class FluentAccountRegistry {
   /// Returns whether a file was deleted.
   Future<bool> deleteLegacyFile() => _locked(() async {
     if (_db != null) return false;
-    final String path = await pathOf();
+    final String path = await this.path();
     if (!await databaseFactory.databaseExists(path)) return false;
-    final Database db = await FluentLifecycleHooks.openConnection(path, readOnly: true, busyKey: 'fluent_system');
+    final Database db = await FluentLifecycleHooks.openConnection(path, readOnly: true, busyKey: _busyKey);
     final bool holdsAccounts;
     try {
       holdsAccounts = (await db.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [table])).isNotEmpty;
@@ -404,6 +454,11 @@ final class FluentAccountRegistry {
   static const String _active = 'active';
   static const String _closed = 'closed';
   static const String _retired = 'retired';
+
+  /// Retired and signed out accounts whose data stays. Versions before 2.0.0-dev.8.4 do not know them and read them as
+  /// closed: nothing is deleted there.
+  static const String _retiredKeep = 'retired_keep';
+  static const String _signedOut = 'signed_out';
   static const String _deleting = 'deleting';
   static const String _splitting = 'splitting';
 
@@ -420,7 +475,14 @@ final class FluentAccountRegistry {
   Future<T> _run<T>(String op, Future<T> Function(Database db) body) => _locked(() async {
     _idleAlarm?.cancel();
     try {
-      return await body(_db ??= await _open());
+      final Database db = _db ??= await _openWhole();
+      try {
+        return await body(db);
+      } on DatabaseException catch (e) {
+        if (!TableHelper.isCorrupt(e) || FluentLifecycleHooks.workerMode) rethrow;
+        await _setAside(e); // damage behind the first page
+        return await body(_db = await _open());
+      }
     } on FluentException catch (e) {
       throw FluentLog.raise(e, tag: _tag);
     } on DatabaseException catch (e, st) {
@@ -448,15 +510,49 @@ final class FluentAccountRegistry {
     if (db != null && db.isOpen) await db.close();
   }
 
+  /// [_open]; a damaged file is set aside and a new one made (the app only: a worker fails, and the app repairs it).
+  Future<Database> _openWhole() async {
+    try {
+      return await _open();
+    } catch (e) {
+      if (!TableHelper.isCorrupt(e) || FluentLifecycleHooks.workerMode) rethrow;
+      await _setAside(e);
+      return _open();
+    }
+  }
+
+  /// Renames the damaged file and its side files, so the app can start: the list of accounts is lost, their databases are
+  /// not (their names come from the ids).
+  Future<void> _setAside(Object error) async {
+    await _closeNow();
+    final String path = await this.path();
+    final String aside = '$path.corrupt-${FluentClock.millis}';
+    for (final String part in ['', '-wal', '-shm', '-journal']) {
+      final File f = File('$path$part');
+      if (f.existsSync()) f.renameSync('$aside$part');
+    }
+    FluentLog.issue(
+      FluentIssueKind.accountsRecreated,
+      'The list of accounts ($fileName) was damaged; it was set aside and a new one was made. Nobody is signed in.',
+      database: _busyKey,
+      tag: _tag,
+      hint: 'Sign the user in again with the same id: the databases of the accounts are untouched and are found by it. Changes of '
+          'signed-out users wait until they sign in again. The damaged file is kept as $fileName.corrupt-<time>.',
+      error: error,
+    );
+  }
+
   /// Opens the file (created when missing) and makes sure the account table is there.
   Future<Database> _open() async {
-    final String path = await pathOf();
+    final String path = await this.path();
+    if (space.isNotEmpty) await Directory(dirname(path)).create(recursive: true);
     // Android's default error handler deletes a damaged file and starts an empty one: refuse it first.
-    await FluentLifecycleHooks.refuseDamagedFile(path, 'fluent_system');
+    await FluentLifecycleHooks.refuseDamagedFile(path, _busyKey);
     // A call waits for another connection (a background worker) writing the file like every connection of the library
     // (FluentBusyWait: without a limit, warned after a while, stopped by FluentDb.close).
-    final Database db = await FluentLifecycleHooks.openConnection(path, busyKey: 'fluent_system');
+    final Database db = await FluentLifecycleHooks.openConnection(path, busyKey: _busyKey);
     try {
+      await db.rawQuery('PRAGMA secure_delete = ON'); // no ids and names of removed users in free pages
       final int version = (await db.rawQuery('PRAGMA user_version')).first.values.first! as int;
       if (version < schemaVersion) {
         await db.transaction((txn) async {
@@ -515,7 +611,7 @@ final class FluentAccountRegistry {
 
   static List<FluentAccount> _read(List<Map<String, Object?>> rows, bool Function(String id)? isOpen) => [
     for (final Map<String, Object?> r in rows)
-      if (isOpen != null && r['state'] == _closed && isOpen(r['id']! as String)) _account(r).withState(FluentAccountState.open) else _account(r),
+      if (isOpen != null && (r['state'] == _closed || r['state'] == _signedOut) && isOpen(r['id']! as String)) _account(r).withState(FluentAccountState.open) else _account(r),
   ];
 
   static FluentAccount _account(Map<String, Object?> r) {
@@ -534,7 +630,7 @@ final class FluentAccountRegistry {
   /// A stored state; one this version does not know (written by a newer one) reads as closed.
   static FluentAccountState _stateOf(String s) => switch (s) {
     _active => FluentAccountState.active,
-    _retired => FluentAccountState.retired,
+    _retired || _retiredKeep => FluentAccountState.retired,
     _deleting || _splitting => FluentAccountState.deleting, // splitting: busy, like a deletion
     _ => FluentAccountState.closed,
   };

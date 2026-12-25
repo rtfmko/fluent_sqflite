@@ -374,7 +374,7 @@ extension _FluentRowMapping<T extends FluentStorable> on FluentProvider<T> {
   /// [_FluentSlicer] as the preparation of a save: one frame budget of work, then a pause for the event loop).
   Future<List<T>> _mapRows(List<Map<String, dynamic>> rows) async {
     if (rows.isEmpty) return <T>[];
-    final _FluentSlicer slicer = _FluentSlicer(rows.length);
+    final _FluentSlicer slicer = _FluentSlicer(_globalConfig, rows.length);
     final List<FluentStorable> models = [];
     final List<_MappingWarning> warnings = [];
     try {

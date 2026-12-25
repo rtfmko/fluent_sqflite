@@ -6,7 +6,7 @@ part of '../fluent_db.dart';
 
 /// Maintenance of [FluentDb]: the start-up clean-up (expired rows, dangling references), [FluentDb.cleanOrphans] and
 /// the periodic trash purge.
-extension _FluentDbMaintenance on FluentDb {
+extension _FluentDbMaintenance on FluentSpace {
   /// [FluentDb.cleanOrphans] for one database: every table in one transaction, queued as a write (calls made before
   /// it finish first, nothing runs beside it), or joined when the caller's transaction of [dbName] is open. Every
   /// table it changed publishes a change event (after the commit inside a transaction). Inside another task of
@@ -128,7 +128,7 @@ extension _FluentDbMaintenance on FluentDb {
 
   /// Whether [dbName] was opened read-only (maintenance never writes to it).
   bool _isReadOnly(String dbName) =>
-      FluentDb._lastConfig?.any((g) => g.dbKey.dbName == dbName && g.readOnly && !g.inMemory) ?? false;
+      _lastConfig?.any((g) => g.dbKey.dbName == dbName && g.readOnly && !g.inMemory) ?? false;
 
   /// Deletes the trashed rows past their retention in every [FluentSoftDeletable] table (after `init` and on the
   /// `trashPurgeInterval` timer), or only in those of database [only] (after it was opened at run time). Databases the

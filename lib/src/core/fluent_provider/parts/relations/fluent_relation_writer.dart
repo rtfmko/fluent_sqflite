@@ -141,7 +141,7 @@ extension _FluentRelationWriter<T extends FluentStorable> on FluentProvider<T> {
 
       // 2. The rows themselves.
       final List<Map<String, dynamic>> rows = [];
-      final _FluentSlicer slicer = _FluentSlicer(todo.length); // long lists give the UI a frame between slices
+      final _FluentSlicer slicer = _FluentSlicer(_globalConfig, todo.length); // long lists give the UI a frame between slices
       for (final int i in todo) {
         final Map<String, dynamic> row = _prepareSqlJson(items[i]);
         for (final FluentRelationLink link in _links) {

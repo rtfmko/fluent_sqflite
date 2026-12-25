@@ -50,6 +50,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `readPoolFallback` | autoFix | — | every time | The read connections could not be opened; reads run on the main connection. |
 | `fullTextFallback` | autoFix | — | every time | The device has no FTS5 / FTS4; searches fall back (FTS4 or `LIKE`). |
 | `databaseRecreated` | autoFix | — | every time | A database was deleted and created again after a failed start (`resetOnSchemaError`). |
+| `accountsRecreated` | autoFix | — | every time | The list of accounts (`fluent_system.db`) was damaged: it was set aside (`.corrupt-<time>`) and a new one made. Nobody is signed in; signing in with the same id finds the user's databases. |
 | `columnArchived` | autoFix | — | every time | A column removed from the model was archived with its data. |
 | `columnKeptNullable` | autoFix | — | every time | A new NOT NULL column without a default stays nullable for the existing rows. Give it `backfill:` (the value old rows get while the table is rebuilt with NOT NULL) or a `defaultValue`. |
 | `relationDataMoved` | autoFix | — | every time | A relation changed how it is stored (e.g. many-to-many → owned list); its data was copied to the new place. |
@@ -63,6 +64,10 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `configFallback` | warning | — | once per run | A setting that cannot work was replaced by a safe one. |
 | `costlySetting` | warning | — | once per run | A setting is used as given though it likely costs more than it brings: `maxOpen` above 16, `closeIdleAfter` above 10 min, more read connections than help on the platform. |
 | `fileCheckOff` | warning | — | once per run | Android: the full check of a database file before its open is off (`fullFileCheck: false`): a damaged page met later makes Android delete the whole file. |
+| `spaceName` | warning | — | once per run | A `FluentSpace` was made with a name that is not the package calling it (debug builds only). |
+| `secondInit` | warning | — | once per run | `FluentDb.init` was called again with other databases; they were opened next to the first ones. Usually a package that needs a `FluentSpace` of its own. |
+| `unknownFile` | warning | — | once per run | A database file without an owner holds tables, but none of the group's: it was probably made by something else. Its tables are left alone. |
+| `previousFilesKept` | warning | — | every time | Files of `FluentSpace(previousName: ...)` stayed at their old place: the new name has such a file already, they are open there, or (`previousName: ''`) the file may be the app's: it has tables the group does not declare, or it is damaged. |
 | `duplicateGroup` | warning | — | once per run | The same database name was given twice to `init`. |
 | `noGroups` | warning | — | once per run | `init` got no group with providers. |
 | `sharedModelType` | warning | — | once per run | One model type is stored in several tables: calls by type cannot choose. |
@@ -87,7 +92,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `trashStays` | warning | — | once per run | Restored rows stay in the trash because their owner is deleted. |
 | `mappingValue` | warning | — | once per run | A stored value could not be read as the model expects; the field got a fallback. |
 | `precisionLost` | warning | — | once per run | A saved value lost part of itself in its stored form (the microseconds of a `DateTime` in the timestamp format, which keeps milliseconds; `FluentDateTimeFormat.timestampMicros` keeps them); the rest was saved. |
-| `pageKeysHeld` | warning | — | once per watch | A paged `watchRemote` with `store: mirror` / `replace` holds the server keys of all fetched pages until the last page and passed 50 000 keys (`FluentProviderInternals.pageKeysWarnAt`). Use `merge` or a narrower `where`. |
+| `pageKeysHeld` | warning | — | never | No longer reported (deprecated in 2.0.0-dev.8.4): the server keys of a big paged `watchRemote` answer are kept in a temporary table. |
 | `largeValue` | warning | — | once per run | A saved value is over 1 MB (`FluentSqlSanitizer.largeValueBytes`): Android reads rows through a 2 MB `CursorWindow`, so a row this big is read back in chunks there (slower), and a raw query that returns it can fail with `rowTooBig`. Also reported when the values of one row add up to over 1 MB (column `*`). Reported once per column. |
 | `batchKeysMismatch` | hint | — | once per run | Merged `findById` lookups read the keys of the stored rows (`FluentBatchKeys.fromRows`), but a returned row matched none of the requested keys (another form of the same key, e.g. case-insensitive); those keys were looked up call by call. |
 | `legacyNameAdopted` | autoFix | — | every time | A table, link table or column a 1.x database stored under its 1.x name (derived from a type or relation name with the old rule) was renamed to the current name; its data is kept. |
@@ -113,6 +118,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `secretsUnavailable` | warning | — | once per run | fluent_sqflite_background secrets: the key provider could not be reached for now; nothing is lost, the next call tries again. |
 | `secretsTooLarge` | warning | — | once per run | fluent_sqflite_background secrets: a value larger than `FluentSecretsConfig.maxValueBytes` was refused. |
 | `fileDeleteFailed` | error | — | every time | A database file could not be deleted (`deleteDatabases(reopen: false)`, `resetOnSchemaError`); `deleteDatabases(reopen: true)` throws instead, so signed-out data is never served. |
+| `secondInitRefused` | error | — | every time | A second `init` named a database that is open with other providers, or other databases for a space that is open; the first ones stay. |
 | `maintenanceFailed` | error | — | every time | Start-up or periodic maintenance failed (expired rows, dangling references, trash). |
 | `relationLoadFailed` | error | — | every time | Loading a relation failed; it was left unloaded. |
 | `callbackFailed` | error | — | every time | A callback of the app (`onSuccess`, ...) threw. |

@@ -52,7 +52,7 @@ retried on its own and stored when it arrives; a `fetching` event with the rows 
 `mirror` and `replace` delete the cached rows the server lacks only after the last page; a failing page, a cancel or
 a store error in between keeps the pages stored so far and deletes nothing. `store: none` collects all pages. A server
 that never says `hasMore: false` fails the fetch after 10000 pages. `store: mirror` compares the local keys in pages
-of 500, so memory stays small for big tables.
+of 500, and over 5000 keys of the answer wait in a temporary table for the last page, so memory stays small for big tables.
 
 ```dart
 posts.watchRemote(
@@ -86,7 +86,8 @@ print('${result.pushed} sent, ${result.pulled} received, ${result.conflicts} con
 * **Change tracking is automatic.** Every local write raises the row's `sync_version`; a push marks only the version
   it sent, so edits made meanwhile go with the next push. Rows received from the server are not sent back.
   `sync_changed_at` keeps since when the oldest unsent change waits (set in the same statement, 0 for rows changed
-  before the column existed). A partial index of the waiting rows (`idx_<table>_unsynced`) lets a sync find them
+  before the column existed). `sync_mark` is a random number each local change of a row sets anew, in the same statement:
+  it is part of the idempotency key (below). A partial index of the waiting rows (`idx_<table>_unsynced`) lets a sync find them
   without reading the synced ones: its cost follows what waits, not the size of the table.
 * **Push records:** every row and deletion a push sends or tries to send has a record in `__fluent_outbox`
   (attempts, status, last error, when it was sent, how long it waited). Only syncs write them, never a local write;
@@ -99,6 +100,12 @@ print('${result.pushed} sent, ${result.pulled} received, ${result.conflicts} con
 * **Pull:** `hasMore` + `cursor` page through big answers; each page is stored when it arrives, and the `since` of the
   next pull moves only after the last page (the `serverTime` of the first page, else the device time when the pull
   started — a device clock ahead of the server skips changes, so return `serverTime`; the `pullClock` hint says so).
+  A pull that stopped between pages (cancel, error, the end of a worker's budget, a killed app) goes on after its last
+  stored page: the next pull gets the same `since`, the kept `cursor` and the next `page`. When the server refuses the
+  kept cursor (any other 4xx, or an error without a status) the pull starts again from the first page in the same call. No answer, 401, 403, 408, 429
+  and 5xx say nothing about the cursor: it is kept, 5xx for a day after the pull's first page (then the pull starts over). Kept
+  are cursors JSON can hold (text, numbers, `bool`, lists, maps); any other starts over next time. Use a cursor that
+  stays right while rows change (the last key or change number, not an offset).
   An emptied table (`clearTable`, `FluentDb.clear`) is pulled in full again, and its pending deletions (tombstones) are
   dropped (counted in `unsentChangesDiscarded`).
 * **Push:** rows edited again while they are being sent go with the next sync (one sync never loops on them).
@@ -176,7 +183,7 @@ batch keeps the earlier batches synced; the next sync sends only the rest.
 A running sync can be stopped (a screen that closes, a sign-out): pass a `FluentCancelToken` and cancel it. The sync
 returns at once; an answer of `onPush` / `onPull` still on its way is ignored when it arrives (a pushed batch stays
 pending and is sent again, so the server should accept a repeated batch). Batches and pages stored before stay; a
-pull that did not reach its last page keeps its `since`, so the next sync asks for those changes again.
+pull that did not reach its last page keeps its `since` and its cursor, so the next sync goes on with the next page.
 
 ```dart
 final FluentCancelToken token = FluentCancelToken();
@@ -237,7 +244,9 @@ final List<FluentOutboxEntry<Object?>> queue = await sync.entries(); // every en
   a connection never makes entries dead): `retry(entry)`, `retryFailed()` or `discard(entry)`.
 * **Delivery is at least once.** Every entry has an idempotency key (`entry.key`; `FluentSyncBatch.idempotencyKey(model)`
   and `deletedIdempotencyKeys` for state routes): the same for every try, in every isolate. Send it; the server drops
-  repeats by it.
+  repeats by it. No other change has the same key, also after an older copy of the database file was put back
+  (`FluentDb.backup`): the row's versions count again from there, its random mark does not repeat. A change that waited
+  in the copy keeps its key, so a server that already has it drops it.
 * **Reachability without plugins.** Dart cannot hear the system's network changes without a plugin, so the engine
   asks only when something waits and only in the foreground: `host` opens a TCP connection (nothing is sent), `check`
   is your own call, `stream` takes your plugin's values. `FluentReachability.stream` is listened to while auto sync runs (and for a worker run); a restart listens again, so pass a broadcast stream (`stream.asBroadcastStream()`) or create the stream in the `autoSync` builder. Offline waits grow from `offlineRetry` (5 s) to 5 min;
@@ -271,6 +280,9 @@ final List<FluentOutboxEntry<Object?>> queue = await sync.entries(); // every en
 
 `FluentDb.runSync(syncSetup, budget: ...)` runs one sync in any isolate (a `workmanager` task, a background fetch) and
 closes the databases. The package `fluent_sqflite_background` registers it with WorkManager / BGTaskScheduler.
+The budget holds between any two calls to the server: event entries, push batches and pages of a pull. `cancel:` (a
+`FluentCancelToken`) is for a system that stops the task: no new call starts, running ones get 2 s, what has no answer by
+then goes back to the queue without counting as a try, and the databases are closed when the call returns.
 A worker opens its own connections; its close never touches the app's. A file the platform does not open (iOS before the
 first unlock) ends the run with `retryLater: true`.
 
@@ -278,7 +290,15 @@ first unlock) ends the run with `retryLater: true`.
   `leaseRenewEvery` (2 min) for `leaseFor` (5 min) with one single-row statement, and only while auto sync runs. A
   worker that finds a live claim does nothing (`skipped: appActive`); so does one that finds the database file locked when it opens it (the app or another connection holds it; debug log only, no retry inside the run: the next try is the worker's next period, and a lock held by something other than the app skips every run until released). A killed app never has to clear it: the claim
   runs out. An app that starts while a worker runs asks it to hand over: the worker finishes its call and stops.
-  Entries a sync is sending are leased too: a worker killed during a call leaves its entry, sent again (same key)
+  `syncWithServer` called by the app does the same for its database: the worker ends the call it is in, stores the answer
+  and goes on with its other databases (when it is sending from another one, it notices within half a second). The app waits for it at most 3 s, then sends itself with the same idempotency
+  keys, so a worker that hangs holds nobody up. A worker's own claim lasts 1 min, renewed every 20 s.
+  Such a call keeps the database until it ends, also when auto sync stops or the app goes to the background meanwhile;
+  calls at the same time share the claim, and cancelling one does not end the wait of the others.
+* **A late answer is dropped.** An executor that lost the database while a call ran (a frozen app, a hanging worker) does
+  not store the page it gets, nor the rows of `updated`: the other one may have stored newer ones. Only the server keys of
+  pushed rows are kept. Auto sync and workers ask again in the next run; `syncWithServer` fails with that reason (`retries` tries again).
+* **Entries in flight.** What a sync is sending is leased too: a worker killed during a call leaves its entry, sent again (same key)
   after the lease runs out.
 * **Both may write at once.** WAL lets reads and writes go on together; a write waits for the other's transaction
   instead of failing (`FluentDbConfig.busyTimeout`: by default as long as it takes, with a `databaseLocked` warning
@@ -289,19 +309,28 @@ first unlock) ends the run with `retryLater: true`.
   new schema migrate it once.
 * **A worker only syncs.** It changes no schema (a file the app has not migrated yet is skipped: `schemaOutdated`),
   starts no telemetry, hints, tuner or read pool, and deletes nothing (no start-up clean-up, trash or archive purge,
-  no timers); deletions the server sends are kept and applied by the app on its next start. An app started again
+  no timers); deletions the server sends are kept, in the transaction that stores their page, and applied by the app on its next start
+  (a row the server sent again, or accepted from this device, after its deletion stays). An app started again
   after being killed takes its old run's claim at once.
 * **Accounts.** With `accountRoutes` a worker syncs the shared routes, then every known account one after another
-  within the budget (the last active one, then signed-out ones still sending, then the others), opening and closing
+  within the budget (the last active one, then signed-out ones still sending, then the others; not those signed out with
+  `FluentAccountData.keep`), opening and closing
   each; it deletes none of them (the app does, after the drain). See [Accounts](accounts.md#background-worker).
 * **`fluent_sqflite_background`** (a separate package) schedules it with `workmanager`: its `handleTasks(syncSetup,
-  budget: ...)` runs in the callback dispatcher, with a budget per platform (see its README).
+  budget: ...)` runs in the callback dispatcher, with a budget per platform. Syncs of packages (`register`) and background
+  functions (`addFunction`) share the same task (see its README).
 * **Reports.** Every run that did something is stored (`FluentSyncRunReport`: sent, failed, dead, pulled, errors);
   empty runs write nothing. `retryLater` of the report a run returns says whether a later try may fix its errors (no
-  answer, 5xx / 408 / 429, a callback or the database that threw), not for 401 / 403 or refused data. The app reads the worker runs once (`sync.backgroundRuns()`, also on `status`);
+  answer, 5xx / 408 / 429, a callback or the database that threw), or, without an error, that the app took a database back
+  before all of it was synced; not for 401 / 403 or refused data. The app reads the worker runs once (`sync.backgroundRuns()`, also on `status`);
   `keepRuns: FluentRunRetention.untilSeen` (default) deletes them at the next start, at most 100 are kept.
-* Change events do not cross isolates: when the app comes back to the foreground it checks `PRAGMA data_version` and
-  tells the screens of synced tables to read again.
+* Change events do not cross isolates. A run of `fluent_sqflite_background` tells the open app which tables it changed:
+  their watches read again and unsent changes go out. Every Flutter engine of the process that called `FluentDb.init` hears
+  it, also a second one (a push handler). When the app comes back to the foreground it also checks
+  `PRAGMA data_version` and tells the screens of synced tables to read again.
+* **Pauses of the open app.** After a failure auto sync waits about 5 s, doubling up to 2 min; the network or the user coming
+  back ends the pause of a route. A single event entry keeps its own wait (up to 1 h), so an outage does not use up its
+  `maxAttempts`, and a `Retry-After` of the server always holds.
 
 ### Server answers, errors and run callbacks
 
@@ -348,7 +377,7 @@ first unlock) ends the run with `retryLater: true`.
 ### Sign-out: `reset`
 
 With account groups ([Accounts](accounts.md)) a sign-out is `FluentDb.signOut()`: each user's sync state lives in their
-own files, and unsent changes are sent before the files go. `reset` is for an app with one shared database.
+own files, and unsent changes are sent before the files go (`FluentAccountData` says what happens to both). `reset` is for an app with one shared database.
 
 `await sync.reset()` forgets everything of the sync, so the next user never sends the last one's changes: waiting,
 failed and refused entries, the changes of mirrored tables not sent yet (their rows stay and count as synced; an

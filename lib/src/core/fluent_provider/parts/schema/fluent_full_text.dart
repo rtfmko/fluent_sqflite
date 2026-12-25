@@ -81,7 +81,7 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
   /// The mode is the table's `fullText`, else [databaseMode] (the database's), else the global one.
   @internal
   Future<void> syncFullText(Transaction txn, FluentFullText? databaseMode, {List<FluentSchemaChange>? changes}) async {
-    final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? FluentEngine().config.fullText;
+    final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? _globalConfig.fullText;
     _ftsModule = null;
     // The meta table is created and read once per schema transaction, not once per table (see _ftsMetaOf).
     final Map<String, Map<String, Object?>> known = await _ftsMetaOf(txn);
@@ -153,7 +153,7 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
   @internal
   Future<void> adoptFullText(DatabaseExecutor executor, FluentFullText? databaseMode) async {
     _ftsModule = null;
-    final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? FluentEngine().config.fullText;
+    final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? _globalConfig.fullText;
     if (mode == FluentFullText.off || modelSample.withoutRowId) return;
     try {
       final Set<String> present = {
@@ -179,7 +179,7 @@ extension FluentFullTextSchema<T extends FluentStorable> on FluentProvider<T> {
   /// keep with the FTS modules of this SQLite. `false` when the module it was built with is gone, or when a module is
   /// there now for a table that has no index yet: the full sync then drops / builds it.
   Future<bool> _fullTextModuleUpToDate(DatabaseExecutor executor, FluentFullText? databaseMode, String? definition) async {
-    final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? FluentEngine().config.fullText;
+    final FluentFullText mode = _tableConfig.fullText ?? databaseMode ?? _globalConfig.fullText;
     final List<String> columns = fullTextColumns;
     if (columns.isEmpty || mode == FluentFullText.off || modelSample.withoutRowId) return definition == null;
     final String? module = await _ftsModuleFor(executor, mode);

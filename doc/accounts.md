@@ -39,7 +39,7 @@ FluentDb.account;                                        // the active id, or nu
 FluentDb.accountChanges.listen(showAvatar);              // the active id each time it changes
 
 await FluentDb.signOut();                                // the active user leaves: data deleted (see below)
-await FluentDb.signOut(account: 'u7', data: FluentAccountData.keep); // just close u7, keep its data
+await FluentDb.signOut(account: 'u7', data: FluentAccountData.keep); // just close u7, keep its data, send nothing
 await FluentDb.removeAccount('old-user');                // delete now, unsent changes dropped
 
 for (final FluentAccount a in await FluentDb.accounts()) print('${a.id} ${a.state} ${a.lastUsed}');
@@ -60,25 +60,44 @@ end of the last run), `FluentStartAccount.none`, or `FluentStartAccount.id('kios
   `FluentAccountsConfig.drainFor` (7 days; `null`: forever) it is deleted with what still waits (an
   `unsentChangesDiscarded` warning). Signing the same id in again meanwhile takes the database back;
   `signIn(id, fresh: true)` starts empty instead: the old database is set aside and keeps sending on its own (the same
-  deadline, `onDrained` with this id), `removeAccount(id)` drops it too.
+  deadline, `onDrained` with this id). When that was interrupted (a crash, a busy file), the next sign-in decides:
+  without `fresh:` it takes the database back, with it the database is set aside after all. A later `signOut()` leaves it sending; `deleteNow` and `removeAccount(id)` drop it too.
   A route with `afterSignOut: FluentAfterSignOut.drop` drops its changes at the sign-out (analytics). An account
   that `accountRoutes` gives no route has nothing that could send it and is deleted at once. Without `accountRoutes`
   the app can send itself (`syncWithServer(account: ...)`): the sync engine deletes the account at its next run once
   nothing is left.
   While it sends, a retired account can be read with `account:` but not written: writes fail with `accountClosed`
   (sign the id in again first). `FluentDrainReport.sent` counts what the app and background workers sent.
-* `keep`: its databases close; the data stays for the next sign-in.
-* `deleteNow`: files deleted at once, unsent changes dropped (`removeAccount` does this too).
+* `sendAndKeep`: unsent changes are sent the same way (retired, push only, `onDrained` with `FluentDrainReport.kept`), then
+  the account closes and its data stays for the next sign-in; without unsent changes it closes at once. When `drainFor`
+  runs out, sending stops and nothing is deleted: what still waits is sent after the next sign-in. `drop` routes drop
+  theirs at the sign-out here too. After `signIn(id, fresh: true)` during the drain the old database is set aside, sent
+  and deleted, as with `delete`.
+* `keep`: its databases close; the data stays for the next sign-in. Until then nothing of it is sent or pulled, neither by
+  the app (also when `account:` opens it) nor by a background worker; `signIn(id)` and `switchTo(id)` start its sync again.
+  Your own `syncWithServer(account: id)` still syncs it: only the automatic sync stops.
+* `deleteNow`: files deleted at once, unsent changes dropped, also those of an earlier sign-in that still sends
+  (`removeAccount` does this too).
 
-Files are deleted only after every connection closed, each with its `-wal` / `-shm` / `-journal`. The files are noted
-in the registry before any is removed: a crash in the middle is finished at the next start. A background worker that
-holds the claim to sync a file keeps it until a later start.
+With `keep` and `deleteNow` a background worker that syncs the account stops: it ends the call it is in and sends nothing
+more. An account that is only closed (another one became active, it was idle) did not sign out: workers go on syncing it.
+
+Files are deleted only after every connection closed, each with its `-wal` / `-shm` / `-journal`. The account is marked and
+its files are noted in the registry first, in one write: a crash after it is finished at the next start, or when the user signs in
+again. Files of an account group an update no longer declares go too, when they lie in the databases folder or in the
+folder of a declared group. A background worker that
+holds the claim to sync a file keeps it until a later start; so does a file that is busy for longer than `busyTimeout`,
+because nobody can tell then whether a worker syncs it.
 
 `FluentDb.deleteDatabases()` without `dbKey` is "erase everything", not a sign-out: it also deletes every account
 (open, closed, retired, unsent changes included), the registry and their secrets (never `FluentSecrets.main`).
 With a `dbKey` the accounts stay. To sign one user out use `signOut` / `removeAccount`. `FluentDb.restart` reopens
 the shared databases, the active account and the retired ones that still send; other accounts open on their next call.
 A shared group cannot be named `fluent_system` (the registry's file).
+
+When the registry itself is damaged, it is set aside as `fluent_system.db.corrupt-<time>` and a new one is made
+(`accountsRecreated`): the app starts, nobody is signed in, and signing in with the same id finds the user's databases. Changes
+an earlier sign-in (`fresh: true`) had not sent yet are not found again.
 
 ## Calls into another account
 
@@ -133,7 +152,7 @@ with their idempotency key (those of an event route the target account does not 
 `droppedEntries`, while the sync engine runs); deletions the source did not push yet are dropped. A row that clashes with a target row on
 another UNIQUE column is the same row (settled by the rule, else the target's is kept); a row that matches two
 different target rows fails the move with `uniqueViolation`. Every account group is checked before anything is
-written, and the source is read in pages. Each group moves in one transaction; the source is deleted only after all of
+written, and the source is read in pages (on Android also rows over 2 MB, in chunks). Each group moves in one transaction; the source is deleted only after all of
 them committed. A failure before the first commit leaves the source as it was; a failure after it keeps the source
 blocked (`accountBusy`) until `moveAccount` with the same accounts is called again, or the next start finishes it (a
 move with `onConflict` rules waits for your call: `moveUnfinished` warning).
@@ -177,7 +196,7 @@ out of logs). See [Sync](sync.md).
 
 `FluentDb.runSync` (and `FluentBackgroundSync.handleTasks` of fluent_sqflite_background) syncs the shared routes, then
 every known account, one after another within the budget: the last active one, then retired ones (push only), then the
-others. Each account opens, syncs and closes again; nothing is created (an account the app never synced is skipped).
+others; accounts signed out with their data kept are left out. Each account opens, syncs and closes again; nothing is created (an account the app never synced is skipped).
 The worker deletes nothing: a drained account is deleted by the app (and `onDrained` called there). It uses the
 `drainFor` the app's last `init` stored. While the app syncs, the worker does nothing; `runSync` called from the
 app's own isolate keeps the app's databases open.
@@ -188,7 +207,8 @@ Keep each user's token in `FluentSecrets.account(id)` (fluent_sqflite_background
 `FluentSecrets.open` ran in the app, deleting the account (sign-out with data, `removeAccount`, the end of a drain,
 `moveAccount` from it) removes its secrets too; an account deleted before that is remembered and its secrets are
 removed by the next `open`. An account with the id `main` is the exception: `FluentSecrets.main` is never removed. A retired account keeps its token until its drain ends, so its routes
-and a background task can still send.
+and a background task can still send; an earlier sign-in of the same id that still sends keeps it too. When the old secrets
+cannot be removed yet (a locked key store), `signIn` of that id fails with `accountBusy` instead of handing them to the new sign-in.
 
 ## Settings (`FluentAccountsConfig`)
 
@@ -202,7 +222,7 @@ and a background task can still send.
 An inactive account closes when idle (nothing queued or running, nothing unsent, no watch), the one used longest ago
 first, also at once while more than `maxOpen` are open; never the active or a retired one (over the limit with only
 busy ones: an `accountsOverLimit` warning). The system's memory warning closes every idle inactive account. A closed
-account opens again on its next call.
+account opens again on its next call. Only calls of the app count as use, not those of auto sync.
 
 ## Errors
 
@@ -210,7 +230,7 @@ account opens again on its next call.
 |---|---|
 | `noActiveAccount` | a call by type to an account table while nobody is signed in |
 | `unknownAccount` | an id that never signed in (or was removed) |
-| `accountBusy` | the account is being deleted or moved (also a move that did not finish), or `signIn(fresh: true)` of a retired one a background worker syncs now |
+| `accountBusy` | the account is being deleted or moved (also a move that did not finish), `signIn(fresh: true)` of a retired one a background worker syncs now, or a call into one whose `fresh: true` sign-in was interrupted (sign in again) |
 | `accountRemoved` | a pinned watch ends: its account was deleted |
 | `accountClosed` | a write into a retired account (signed out, still sending) |
 

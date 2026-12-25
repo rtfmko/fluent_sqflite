@@ -409,10 +409,10 @@ class FluentSyncRunReport {
   /// Changes waiting when the run started (rows, deletions, entries).
   final int waiting;
 
-  /// Whether a later try may fix an error of this run: no answer from the server, a 5xx / 408 / 429, a callback or the
-  /// database that threw. `false` when the run had no error, or only errors a retry repeats (401 / 403: the user must
+  /// Whether a later try may do what this run did not: no answer from the server, a 5xx / 408 / 429, a callback or the
+  /// database that threw, or (no error) a worker that left a database to the app before all of it was synced. `false` when the run had no error, or only errors a retry repeats (401 / 403: the user must
   /// sign in; other 4xx and refused entries: the data must change). A background task returns `false` (retry) only
-  /// then. Reports read back from the run history say `false`.
+  /// then; a periodic one only with errors. Reports read back from the run history say `false`.
   final bool retryLater;
 
   /// How long the run took.

@@ -30,7 +30,7 @@ dependencies:
   fluent_sqflite: ^2.0.0
 ```
 
-Until 2.0.0 is out, `^2.0.0` does not resolve a pre-release: name the version (`fluent_sqflite: 2.0.0-dev.8.2`) or use git
+Until 2.0.0 is out, `^2.0.0` does not resolve a pre-release: name the version (`fluent_sqflite: 2.0.0-dev.8.4`) or use git
 (`fluent_sqflite: {git: {url: https://github.com/rtfmko/fluent_sqflite, ref: beta}}`).
 
 Works on Android and iOS (sqflite). For desktop use [sqflite_common_ffi](https://pub.dev/packages/sqflite_common_ffi); for tests,
@@ -121,6 +121,7 @@ The same calls exist as statics (`FluentDb.find<Note>(...)`) and on models (`not
 | [Schema and migrations](doc/schema.md) | automatic schema sync, migration steps, archive, quarantine, reports |
 | [Sync](doc/sync.md) | `watchRemote`, `FluentSyncable` push / pull, conflicts, server keys, tombstones |
 | [Accounts](doc/accounts.md) | several users in one app: `FluentGroup.account`, `signIn` / `switchTo` / `signOut`, sync and status per account |
+| [Spaces](doc/spaces.md) | databases of a package, apart from the app's: `FluentSpace`; `addGroups` / `addProviders` while the app runs |
 | [Performance](doc/performance.md) | read pool, isolate mapping, analyzer hints, `fluent_sqflite_benchmark` |
 | [Security](doc/security.md) | SQL injection: what the library protects, raw SQL with `?`, the `sqlValues` / `sqlInjection` checks, data in logs |
 | [Errors and logging](doc/errors-and-logging.md) | `FluentException`, `FluentErrorCode`, `setupLogging`, hints |

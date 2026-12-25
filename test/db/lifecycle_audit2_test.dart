@@ -39,23 +39,23 @@ void main() {
       expect(FluentDb.isOpen(dbKey: FluentDbKey('ord_b')), isTrue);
     });
 
-    test('init(A), restart(), init(B): the later init still runs in order (B is dropped only because A is open again)', () async {
+    test('init(A), restart(), init(B): the later init still runs in order, and adds B to A', () async {
       final Future<void> a = FluentDb.init([gadgetGroup('rs_a')]);
       final Future<void> r = FluentDb.restart();
       final Future<void> b = FluentDb.init([gadgetGroup('rs_b')]);
       await Future.wait([a, r, b]).timeout(const Duration(seconds: 5));
       expect(FluentDb.isOpen(dbKey: FluentDbKey('rs_a')), isTrue);
-      expect(FluentDb.isOpen(dbKey: FluentDbKey('rs_b')), isFalse); // like any init after an init completed
+      expect(FluentDb.isOpen(dbKey: FluentDbKey('rs_b')), isTrue); // like any init after an init completed (dev.8.4)
     });
 
-    test('two concurrent inits without anything between still share one initialization', () async {
+    test('two concurrent inits without anything between: the second adds its databases to the first', () async {
       final GadgetProvider first = GadgetProvider();
       final GadgetProvider second = GadgetProvider();
       final Future<void> a = FluentDb.init([gadgetGroup('sh_a', [first])]);
       final Future<void> b = FluentDb.init([gadgetGroup('sh_b', [second])]);
       await Future.wait([a, b]).timeout(const Duration(seconds: 5));
       expect(FluentDb.isOpen(dbKey: FluentDbKey('sh_a')), isTrue);
-      expect(FluentDb.isOpen(dbKey: FluentDbKey('sh_b')), isFalse);
+      expect(FluentDb.isOpen(dbKey: FluentDbKey('sh_b')), isTrue);
     });
 
     test('a failing first init does not take the later init down with it', () async {

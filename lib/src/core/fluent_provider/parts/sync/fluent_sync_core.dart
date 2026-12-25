@@ -8,6 +8,18 @@ part of '../../fluent_provider.dart';
 const String _tombstoneTable = '__fluent_tombstones';
 const String _syncStateTable = '__fluent_sync_state';
 
+/// Deletions a background worker received (server keys): the app applies them. Whoever stores a row the server has takes
+/// its key off the list in the same transaction: the server brought the row back after it deleted it.
+const String _deferredTable = '__fluent_deferred_deletes';
+
+/// Where the pull of a table broke off: the `since`, and with [cursor] the next page and the time of the first one.
+typedef FluentPullState = ({DateTime? since, Object? cursor, int page, DateTime? started});
+
+/// What applying a pull does with the server's deletions: apply them, keep them for the app (a worker), or apply the
+/// ones a worker kept that still stand.
+@internal
+enum FluentPullDeletes { apply, defer, deferred }
+
 /// One record per row / deletion a push sent or tried to send (sync engine 2): attempts, status, error, when it was
 /// sent and how long it waited. Written only by syncs, never by a local write.
 const String _outboxTable = '__fluent_outbox';
@@ -28,7 +40,7 @@ typedef FluentPullStats = ({int pulled, int conflicts, int remoteDeleted});
 ///   permanent deletes of rows the server knows leave a tombstone with that key, which the next push reports.
 extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   FluentFilter get _unsynced {
-    final ({String version, String synced, String changed}) c = _syncColumns!;
+    final ({String version, String synced, String changed, String mark}) c = _syncColumns!;
     return FluentFilter('${c.version.quotedIdentifier} > ${c.synced.quotedIdentifier}');
   }
 
@@ -118,7 +130,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   @internal
   Future<List<Map<String, Object?>>> outboxRecords() => _run<List<Map<String, Object?>>>(
     FluentDbAction.relationRead,
-    data: () async => executor.query(_outboxTable, where: 'tbl = ?', whereArgs: [tableName], orderBy: 'id'),
+    data: () => FluentOutboxCore.outboxRows(executor, 'WHERE tbl = ? ORDER BY id', [tableName]),
   );
 
   /// Drops the outbox records of [table] (a local reset of the table).
@@ -127,16 +139,69 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
     await ex.delete(_outboxTable, where: 'tbl = ?', whereArgs: [table]);
   }
 
-  /// The tombstone and sync-state tables. Every sync write calls it: one look at the schema when both exist (it was two
+  /// The tombstone, sync-state and deferred-deletion tables. Every sync write calls it: one look at the schema when all exist (it was two
   /// `CREATE TABLE IF NOT EXISTS` writes per write transaction).
   static Future<void> _ensureSyncTables(DatabaseExecutor ex) async {
     final Set<String> found = {
-      for (final Map<String, Object?> r in await ex.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)", [_tombstoneTable, _syncStateTable])) r['name']! as String,
+      for (final Map<String, Object?> r in await ex.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?)", [_tombstoneTable, _syncStateTable, _deferredTable])) r['name']! as String,
     };
     if (!found.contains(_tombstoneTable)) {
       await ex.execute('CREATE TABLE IF NOT EXISTS $_tombstoneTable (tbl TEXT NOT NULL, key TEXT NOT NULL, deleted_at INTEGER NOT NULL, PRIMARY KEY (tbl, key))');
     }
-    if (!found.contains(_syncStateTable)) await ex.execute('CREATE TABLE IF NOT EXISTS $_syncStateTable (tbl TEXT PRIMARY KEY, last_pull INTEGER)');
+    if (!found.contains(_syncStateTable)) await ex.execute('CREATE TABLE IF NOT EXISTS $_syncStateTable (tbl TEXT PRIMARY KEY, last_pull INTEGER, $_cursorColumns)');
+    if (!found.contains(_deferredTable)) await ex.execute('CREATE TABLE IF NOT EXISTS $_deferredTable (tbl TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (tbl, key))');
+  }
+
+  /// The columns of an interrupted pull (dev.8.4; an older table gets them with its first pull in pages).
+  static const String _cursorColumns = 'cursor TEXT, cursor_page INTEGER, cursor_time INTEGER';
+
+  /// How often this isolate added [_cursorColumns] to a table. Part of the text of the read in [pullState]: the first run
+  /// of a statement Android 8 prepared before an `ADD COLUMN` still answers with the old columns.
+  static int _cursorUpgrades = 0;
+
+  /// Stores where the pull goes on ([rememberCursor] of [applyPull]). A worker does not change an older table: its pull
+  /// starts over until the app pulled once.
+  Future<void> _storeCursor(DatabaseExecutor ex, ({String cursor, int page, DateTime started}) next) async {
+    await _ensureSyncTables(ex);
+    final String sql = (await ex.rawQuery("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [_syncStateTable])).first['sql']! as String;
+    if (!sql.contains('cursor_time')) {
+      if (FluentLifecycleHooks.workerMode) return;
+      for (final String column in _cursorColumns.split(', ')) {
+        await ex.execute('ALTER TABLE $_syncStateTable ADD COLUMN $column');
+      }
+      _cursorUpgrades++;
+    }
+    await ex.rawInsert('INSERT OR IGNORE INTO $_syncStateTable (tbl) VALUES (?)', [tableName]);
+    await ex.rawUpdate('UPDATE $_syncStateTable SET cursor = ?, cursor_page = ?, cursor_time = ? WHERE tbl = ?', [next.cursor, next.page, next.started.millisecondsSinceEpoch, tableName]);
+  }
+
+  /// Takes the server keys of [rows] (prepared rows the server has) off the deletions a worker kept. [more]: models of
+  /// other rows the server has, prepared only when the list holds something (nearly never).
+  Future<void> _dropDeferred(DatabaseExecutor ex, List<Map<String, dynamic>> rows, [List<T> more = const []]) async {
+    if (rows.isEmpty && more.isEmpty) return;
+    await _ensureSyncTablesOnce(ex);
+    if ((await ex.rawQuery('SELECT 1 FROM $_deferredTable WHERE tbl = ? LIMIT 1', [tableName])).isEmpty) return;
+    final Set<String> keys = {
+      for (final Map<String, dynamic> row in [...rows, for (final T m in more) _prepareSqlJson(m)])
+        if (_serverKeyOf(row) case final Object key) _encodeKey(key),
+    };
+    await _takeDeferred(ex, keys);
+  }
+
+  /// Deletes [keys] (stored key texts) from the deletions a worker kept; returns the ones that were there.
+  Future<List<String>> _takeDeferred(DatabaseExecutor ex, Iterable<String> keys) async {
+    final List<String> all = keys.toList();
+    final List<String> taken = [];
+    const int step = _maxParamsPerChunk - 1;
+    for (int i = 0; i < all.length; i += step) {
+      final List<String> chunk = all.sublist(i, math.min(i + step, all.length));
+      final String where = 'WHERE tbl = ? AND key IN (${List.filled(chunk.length, '?').join(', ')})';
+      final List<Map<String, Object?>> found = await ex.rawQuery('SELECT key FROM $_deferredTable $where', [tableName, ...chunk]);
+      if (found.isEmpty) continue;
+      taken.addAll([for (final Map<String, Object?> r in found) r['key']! as String]);
+      await ex.rawDelete('DELETE FROM $_deferredTable $where', [tableName, ...chunk]);
+    }
+    return taken;
   }
 
   static String _encodeKey(Object id) => jsonEncode(id is FluentKey ? id.values : id);
@@ -154,7 +219,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
     FluentDbAction.relationRead,
     committedOnly: true,
     data: () async {
-      final ({String version, String synced, String changed}) c = _syncColumns!;
+      final ({String version, String synced, String changed, String mark}) c = _syncColumns!;
       final FluentFilter beyond = after == null ? _unsynced : _unsynced.and(_beyondKey(after));
       final FluentFilter pending = _resolveRelated(_scoped(where, beyond));
       await _flushValueLists();
@@ -163,7 +228,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       final Set<String> skipped = {for (final Object id in skip) _keyText(_storedId(id)!)}; // keyed like the stored rows
       final List<Map<String, Object?>> found = await executor.query(
         tableName.quotedIdentifier,
-        columns: [...keyColumnNames, c.version, c.changed].quotedAll,
+        columns: [...keyColumnNames, c.version, c.changed, c.mark].quotedAll,
         where: pending.whereClause,
         whereArgs: _sqlArgs(pending.whereArgs),
         orderBy: keyColumnNames.map((k) => k.quotedIdentifier).join(', '),
@@ -177,7 +242,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       final int step = keysPerChunk(_maxParamsPerChunk);
       for (int i = 0; i < versions.length; i += step) {
         final FluentFilter keys = keysFilter([for (final (Object id, int _) in versions.sublist(i, math.min(i + step, versions.length))) id]);
-        final List<Map<String, dynamic>> found = await executor.query(tableName.quotedIdentifier, where: keys.whereClause, whereArgs: _sqlArgs(keys.whereArgs));
+        final List<Map<String, dynamic>> found = await _wholeRows(executor, keys);
         models.addAll(await _assembleRows(found, FluentTask(action: FluentDbAction.find, table: tableName, dbName: dbName)));
       }
       final bool soft = _softDeleteColumn != null;
@@ -194,7 +259,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         versions: versions,
         tombstones: [for (final Map<String, Object?> t in tombstones) t['key']! as String],
         rowSince: [for (final Map<String, Object?> r in rows) r[c.changed] as int? ?? 0],
-        rowKeys: {for (final (Object id, int version) in versions) FluentSyncBatch.keyText(id): stateEntryKey(install, id, version)},
+        rowKeys: {for (int i = 0; i < rows.length; i++) FluentSyncBatch.keyText(versions[i].$1): stateEntryKey(install, versions[i].$1, versions[i].$2, rows[i][c.mark] as int?)},
         deletedIdempotencyKeys: [for (final Map<String, Object?> t in tombstones) '$install:$tableName:delete:${t['key']}:${t['deleted_at']}'],
         tombstoneSince: [for (final Map<String, Object?> t in tombstones) t['deleted_at'] as int? ?? 0],
         account: account,
@@ -232,7 +297,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   Future<int> markPushed(FluentSyncBatch<T> batch, {List<Object> rejected = const [], List<T> updated = const []}) => _run<int>(
     FluentDbAction.relationWrite,
     data: () => _write('Sync', (txn) async {
-      final ({String version, String synced, String changed}) c = _syncColumns!;
+      final ({String version, String synced, String changed, String mark}) c = _syncColumns!;
       final Set<String> refused = {for (final Object id in rejected) _keyText(id)};
       final Batch writes = txn.batch();
       final List<Object> sent = [];
@@ -268,6 +333,8 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         await again.commit(noResult: true);
         await _tombstonesOfGone(txn, unmarked, [...updated, ...batch.changed, ...batch.deleted]);
       }
+      // The server took the rows: one it had deleted (a worker kept that deletion) exists there again.
+      await _dropDeferred(txn, const [], [for (final T m in batch.changed) if (!refused.contains(_keyText((m.primaryKeyValue as Object?) ?? ''))) m]);
       await _recordPushed(txn, batch, refused);
       return marked;
     }),
@@ -289,14 +356,24 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
 
   /// The time of the last successful pull (the `since` of the next one), or `null`.
   @internal
-  Future<DateTime?> lastPull() => _run<DateTime?>(
+  Future<DateTime?> lastPull() async => (await pullState()).since;
+
+  /// The time of the last successful pull and, when a later one broke off, where it goes on ([applyPull]'s
+  /// `rememberCursor`).
+  @internal
+  Future<FluentPullState> pullState() => _run<FluentPullState>(
     FluentDbAction.relationRead,
     committedOnly: true,
     data: () async {
       await _ensureSyncTablesForRead();
-      final List<Map<String, Object?>> rows = await executor.query(_syncStateTable, where: 'tbl = ?', whereArgs: [tableName]);
-      final int? at = rows.isEmpty ? null : rows.first['last_pull'] as int?;
-      return at == null ? null : DateTime.fromMillisecondsSinceEpoch(at);
+      final List<Map<String, Object?>> rows = await executor.query(_syncStateTable, where: 'tbl = ?', whereArgs: [tableName], limit: 1 + _cursorUpgrades); // one row at most
+      final Map<String, Object?> row = rows.firstOrNull ?? const {};
+      DateTime? time(String column) => switch (row[column]) {
+        final int at => DateTime.fromMillisecondsSinceEpoch(at),
+        _ => null,
+      };
+      final Object? cursor = row['cursor'];
+      return (since: time('last_pull'), cursor: cursor is String ? jsonDecode(cursor) : null, page: row['cursor_page'] as int? ?? 0, started: time('cursor_time'));
     },
   );
 
@@ -324,7 +401,7 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       final int step = keysPerChunk(_maxParamsPerChunk);
       for (int i = 0; i < ids.length; i += step) {
         final FluentFilter keys = _keysFilterOf(ids.sublist(i, math.min(i + step, ids.length)), stored: true); // found holds stored keys
-        final List<Map<String, dynamic>> hits = await executor.query(tableName.quotedIdentifier, where: keys.whereClause, whereArgs: _sqlArgs(keys.whereArgs));
+        final List<Map<String, dynamic>> hits = await _wholeRows(executor, keys);
         for (final Map<String, dynamic> hit in hits) {
           versions[_keyText(idFromRow(hit)!)] = hit[versionColumn] as int;
           dartIds[_keyText(idFromRow(hit)!)] = _dartIdOf(hit)!;
@@ -355,7 +432,11 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
   /// Rows are matched by the server key, or by the primary key with [byKey] (the server's answer to a push). The
   /// answer to a push only updates rows that still exist; a row with a local change made meanwhile, or in the trash,
   /// only takes the server key columns (the change stays pending, the next push carries the key).
-  /// With [rememberAs], that time becomes the `since` of the next pull.
+  /// With [rememberAs], that time becomes the `since` of the next pull; with [rememberCursor] (a page that is not the
+  /// last one) the next pull goes on there. [deletes]: what happens to the deletions of [pull].
+  ///
+  /// [stillHeld] `false` (another executor synced the table while the call ran): a pull stores nothing; of the answer to a
+  /// push only the server key columns are stored (nobody sends them again), its other values may be old.
   @internal
   Future<FluentPullStats> applyPull(
     FluentPullResult<T> pull, {
@@ -366,7 +447,10 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
     FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto,
     FluentRelationSyncMode? relationSync,
     DateTime? rememberAs,
+    ({String cursor, int page, DateTime started})? rememberCursor,
     List<Object> serverHas = const [],
+    FluentPullDeletes deletes = FluentPullDeletes.apply,
+    Future<bool> Function(DatabaseExecutor ex)? stillHeld,
   }) => _run<FluentPullStats>(
     FluentDbAction.relationWrite,
     data: () async {
@@ -374,10 +458,16 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
       // lock is held only while the statements run. The models do not change inside it, so the rows stay valid.
       final List<Map<String, dynamic>> rows = await _prepareSqlJsons(remote);
       return _write('Pull', (txn) async {
+        final bool held = stillHeld == null || await stillHeld(txn);
+        if (!held && !byKey) return (pulled: 0, conflicts: 0, remoteDeleted: 0);
         final List<String> match = byKey ? keyColumnNames.toList() : _serverKey;
         final List<String>? conflictOn = setEquals(match.toSet(), keyColumnNames.toSet()) ? null : match;
         // Rows that got a local change since the conflicts were checked: the local change wins.
         final Set<int> busy = serverWins ? const <int>{} : await _busyRows(txn, match, rows);
+        if (!held) {
+          await _storeServerKeys(txn, rows, busy, {for (int i = 0; i < rows.length; i++) if (!busy.contains(i)) i});
+          return (pulled: 0, conflicts: 0, remoteDeleted: 0);
+        }
         // The server has the rows whose local change wins ([serverHas]: Dart keys; busy rows: by match): known from now
         // on, so deleting one later tells the server (it would keep its row otherwise, and never send it again).
         final String syncedColumn = _syncColumns!.synced.quotedIdentifier;
@@ -438,10 +528,28 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
         if (serverWins && tombstoned.isNotEmpty) await _dropTombstones(txn, rows, tombstoned);
         await store(await _unchangedMerges(txn, resolved), synced: false);
 
+        // The server has these rows (also the ones whose local change won): a deletion of them it sent before is over.
+        await _dropDeferred(txn, rows, pull.items.length > remote.length ? pull.items : const []);
+        List<Object> deletedKeys = pull.deletedKeys;
+        if (deletedKeys.isNotEmpty && deletes != FluentPullDeletes.apply) {
+          await _ensureSyncTablesOnce(txn);
+          if (deletes == FluentPullDeletes.deferred) {
+            // Only the ones that still wait: a pull may have brought a row back since the keys were read.
+            deletedKeys = [for (final String text in await _takeDeferred(txn, deletedKeys.map(_encodeKey))) _decodeKey(text)];
+          } else {
+            final Batch kept = txn.batch();
+            for (final Object key in deletedKeys) {
+              kept.rawInsert('INSERT OR IGNORE INTO $_deferredTable (tbl, key) VALUES (?, ?)', [tableName, _encodeKey(key)]);
+            }
+            await kept.commit(noResult: true);
+            deletedKeys = const [];
+          }
+        }
+
         int deleted = 0;
-        if (pull.deletedKeys.isNotEmpty && remoteDeletes != FluentRemoteDeleteBehavior.keep) {
+        if (deletedKeys.isNotEmpty && remoteDeletes != FluentRemoteDeleteBehavior.keep) {
           final List<Object> safe = []; // stored keys
-          await _forServerKeyChunks(pull.deletedKeys, (keys) async {
+          await _forServerKeyChunks(deletedKeys, (keys) async {
             // A local change not pushed yet wins, unless the server wins.
             safe.addAll(await _keysWhere(txn, serverWins ? keys : keys.and(_negate(_unsynced))));
           });
@@ -468,7 +576,9 @@ extension FluentSyncCore<T extends FluentStorable> on FluentProvider<T> {
 
         if (rememberAs != null) {
           await _ensureSyncTables(txn);
-          await txn.insert(_syncStateTable, {'tbl': tableName, 'last_pull': rememberAs.millisecondsSinceEpoch}, conflictAlgorithm: ConflictAlgorithm.replace);
+          await txn.insert(_syncStateTable, {'tbl': tableName, 'last_pull': rememberAs.millisecondsSinceEpoch}, conflictAlgorithm: ConflictAlgorithm.replace); // and no cursor
+        } else if (rememberCursor != null) {
+          await _storeCursor(txn, rememberCursor);
         }
         if (deletedLocally.isNotEmpty) {
           FluentLog.debug('${deletedLocally.length} server row(s) of "$tableName" were not stored: deleted locally, the deletion is not pushed yet', tag: 'sync:$tableName');

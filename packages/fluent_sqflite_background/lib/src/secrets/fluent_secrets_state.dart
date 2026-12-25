@@ -13,7 +13,7 @@ enum FluentSecretsState {
 
   /// The key provider could not be reached for now (a locked phone before its first unlock, a busy key store). Nothing
   /// is lost; reads give null, writes are refused, the next call tries again. When it never passes (a key store that
-  /// stays broken on a device), the app can start over with [FluentSecrets.reset]: a new key and an empty store.
+  /// stays broken on a device), the app can start over with [FluentSecrets.deleteWholeStore]: a new key and an empty store.
   unavailable,
 
   /// The key is gone or is another key (a reinstall, a reset key store): the secrets stored before cannot be read. The

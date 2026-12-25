@@ -82,9 +82,9 @@ void main() {
       final FluentTestDb db = FluentTestDb(name: name('startup'), persistent: true);
       try {
         final PersonProvider people = PersonProvider();
-        // The second commit of a new database is the one of the maintenance transaction (schema sync comes first; the
-        // file's version is stamped without a transaction since dev.8, see _stampVersion).
-        faults.failNth(1, where: (c) => c.isCommit);
+        // The third commit of a new database is the one of the maintenance transaction (the owner mark and the schema sync
+        // come first; the file's version is stamped without a transaction since dev.8, see _stampVersion).
+        faults.failNth(2, where: (c) => c.isCommit);
         await db.open([people, ProfileProvider()], config: const FluentDbConfig(enableForeignKeys: false));
         expect(faults.injected, hasLength(1));
         expect(db.issues.where((i) => i.kind == FluentIssueKind.maintenanceFailed), hasLength(1));

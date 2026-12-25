@@ -72,7 +72,7 @@ class FluentSyncSetup {
 
   /// An account signed out with unsent changes (`FluentDb.signOut()`) has sent them all ([FluentDrainReport.expired]
   /// `false`), or its drain ran out (`FluentAccountsConfig.drainFor`, `true`): its data is deleted right after this
-  /// returns, e.g. to revoke the old token on the server. Called in the app only. An exception thrown here is reported
+  /// returns (kept after `FluentAccountData.sendAndKeep`, [FluentDrainReport.kept]), e.g. to revoke the old token on the server. Called in the app only. An exception thrown here is reported
   /// and ignored.
   ///
   /// ```dart
@@ -99,6 +99,7 @@ class FluentSyncSetup {
   final Duration leaseRenewEvery;
 
   /// How long a claim holds without renewal (a killed app's claim simply runs out); at least 2 × [leaseRenewEvery].
+  /// A `syncWithServer` call of the app and a sign-out hold theirs for the library's own times (5 and 10 min).
   final Duration leaseFor;
 
   /// How long sent entries stay listed.
@@ -110,7 +111,7 @@ class FluentSyncSetup {
   /// How long reports of runs stay.
   final FluentRunRetention keepRuns;
 
-  /// First wait before probing again while offline (doubles up to 5 min).
+  /// First wait before probing again while offline (doubles up to 2 min).
   final Duration offlineRetry;
 
   /// How long "online" must hold before a sync starts (against flapping networks).
@@ -223,6 +224,9 @@ sealed class FluentRoute {
   /// route, [FluentSyncSetup.accountRoutes]): sent first ([FluentAfterSignOut.send], the default) or dropped.
   final FluentAfterSignOut afterSignOut;
 
+  /// The space whose sync runs the route (set by the library before it resolves the provider).
+  FluentSpace? space;
+
   /// The provider of the route's model (by the library).
   FluentProvider<FluentStorable> resolveProvider();
 
@@ -245,12 +249,12 @@ enum FluentAfterSignOut {
 /// What the drain of a signed-out account did ([FluentSyncSetup.onDrained]).
 class FluentDrainReport {
   /// A report (by the library).
-  const FluentDrainReport({this.sent = 0, this.dead = 0, this.left = 0, this.expired = false});
+  const FluentDrainReport({this.sent = 0, this.dead = 0, this.left = 0, this.expired = false, this.kept = false});
 
   /// Changes sent since the sign-out, by the app and by background workers.
   final int sent;
 
-  /// Entries the server refused for good: they are deleted with the account.
+  /// Entries the server refused for good: they are deleted with the account (or stay with it, [kept]).
   final int dead;
 
   /// Changes still waiting when the drain ran out ([expired]); 0 when drained.
@@ -259,8 +263,12 @@ class FluentDrainReport {
   /// The drain ran out (`FluentAccountsConfig.drainFor`) before everything was sent.
   final bool expired;
 
+  /// The account's data stays on the device for its next sign-in (`FluentAccountData.sendAndKeep`), with the changes
+  /// still waiting; `false`: it is deleted.
+  final bool kept;
+
   @override
-  String toString() => 'FluentDrainReport(sent: $sent, dead: $dead, left: $left${expired ? ', expired' : ''})';
+  String toString() => 'FluentDrainReport(sent: $sent, dead: $dead, left: $left${expired ? ', expired' : ''}${kept ? ', kept' : ''})';
 }
 
 /// A [FluentRoute.state] (by the library).
@@ -289,7 +297,7 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
   final FluentRelationSyncMode? relationSync;
 
   @override
-  FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey);
+  FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey, space: space);
 
   @override
   Type get modelType => T;
@@ -317,35 +325,32 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
 
   /// The provider as a syncable one, or `null` when [T] has no [FluentSyncable] provider (by the library).
   FluentSyncable<T>? get syncable {
-    final FluentProvider<T> p = FluentDb.providerOf<T>(dbKey: dbKey);
+    final FluentProvider<T> p = FluentDb.providerOf<T>(dbKey: dbKey, space: space);
     return p is FluentSyncable<T> ? p : null;
   }
 
   /// Runs `syncWithServer` with this route's settings (by the library). With [deferDeletes] (a worker), the server's
-  /// deletions are handed to it instead of being applied.
-  Future<FluentSyncResult<T>> run(FluentSyncStrategy strategy, {Future<void> Function(List<Object> keys)? deferDeletes}) {
-    final Future<FluentPullResult<T>> Function(FluentPullRequest request)? pull = onPull;
-    return syncable!.syncWithServer(
-      strategy: strategy,
-      onPush: onPush,
-      onPull: pull == null || deferDeletes == null
-          ? pull
-          : (FluentPullRequest q) async {
-              final FluentPullResult<T> a = await pull(q);
-              if (a.deletedKeys.isEmpty) return a;
-              await deferDeletes(a.deletedKeys);
-              return FluentPullResult<T>(items: a.items, serverTime: a.serverTime, hasMore: a.hasMore, cursor: a.cursor);
-            },
-      where: where,
-      batchSize: batchSize,
-      conflicts: conflicts,
-      remoteDeletes: deferDeletes == null ? remoteDeletes : FluentRemoteDeleteBehavior.keep,
-      relationSync: relationSync,
-    );
-  }
+  /// deletions are kept for the app instead of being applied. [stop], [stillHeld] and [cancel]: see
+  /// [FluentSyncableInternals.syncForEngine].
+  Future<FluentSyncResult<T>> run(FluentSyncStrategy strategy, {bool deferDeletes = false, Future<bool> Function()? stop, Future<bool> Function(DatabaseExecutor ex)? stillHeld, FluentCancelToken? cancel}) => syncable!.syncForEngine(
+    strategy: strategy,
+    onPush: onPush,
+    onPull: onPull,
+    where: where,
+    batchSize: batchSize,
+    conflicts: conflicts,
+    remoteDeletes: remoteDeletes,
+    relationSync: relationSync,
+    deferDeletes: deferDeletes,
+    stop: stop,
+    stillHeld: stillHeld,
+    cancel: cancel,
+  );
 
-  /// Applies deletions a worker received ([keys]: server keys) as [remoteDeletes] says (by the library).
-  Future<void> applyDeletes(List<Object> keys) => syncable!.applyPull(FluentPullResult<T>(deletedKeys: keys), remote: const [], remoteDeletes: remoteDeletes);
+  /// Applies the deletions a worker kept ([keys]: server keys) that still stand, as [remoteDeletes] says, and takes them
+  /// off the list in the same transaction (by the library).
+  Future<void> applyDeletes(List<Object> keys) =>
+      syncable!.applyPull(FluentPullResult<T>(deletedKeys: keys), remote: const [], remoteDeletes: remoteDeletes, deletes: FluentPullDeletes.deferred);
 }
 
 /// A [FluentRoute.event] (by the library).
@@ -372,7 +377,7 @@ final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
   final bool coalesce;
 
   @override
-  FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey);
+  FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey, space: space);
 
   @override
   Type get modelType => T;

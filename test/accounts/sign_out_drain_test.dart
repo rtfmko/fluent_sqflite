@@ -566,6 +566,337 @@ void main() {
     });
   });
 
+  // dev.8.4: signOut(sendAndKeep) sends the unsent changes like a drain, then closes the account and keeps its data.
+  group('signOut(sendAndKeep)', () {
+    Future<void> leave({String? account}) => FluentDb.signOut(account: account, data: FluentAccountData.sendAndKeep);
+
+    Future<void> closed(String id) => eventually(() async => await stateOf(id) == FluentAccountState.closed && !FluentDb.isOpen(dbKey: FluentDbKey(dbOf(id))), reason: 'closed once drained');
+
+    Future<void> restart({Duration? drainFor = const Duration(days: 7)}) async {
+      await sync?.stop();
+      sync = null;
+      await FluentDb.close();
+      FluentDbInternals.reset();
+      await init(drainFor: drainFor);
+    }
+
+    test('unsent changes are sent push only, then the account closes with its data; onDrained says so', () async {
+      await withUnsent();
+      final int pulls = api.pulls;
+      await leave();
+      expect(FluentDb.account, isNull);
+      expect(await stateOf('a'), FluentAccountState.retired);
+      await expectLater(FluentDb.save(Order(id: 9, status: 'x'), account: 'a'), failsWith(FluentErrorCode.accountClosed));
+      api.down = false;
+      await sync!.syncNow();
+      await closed('a');
+      expect(api.calls, ['status:a:1']);
+      expect(api.pulls, pulls);
+      expect((drained.single.$1.id, drained.single.$2.sent, drained.single.$2.left, drained.single.$2.expired, drained.single.$2.kept), ('a', 1, 0, false, true));
+      expect(issues.where((i) => i.kind == FluentIssueKind.unsentChangesDiscarded), isEmpty);
+      await FluentDb.signIn('a');
+      expect((await FluentDb.find<Order>()).map((o) => (o.id, o.status)), [(1, 'new')]);
+      await sync!.syncNow();
+      expect(api.calls, ['status:a:1'], reason: 'nothing is sent twice');
+    });
+
+    test('nothing unsent, or only changes of drop routes: closed at once, no onDrained', () async {
+      await init();
+      await start();
+      await FluentDb.signIn('a');
+      await Order(id: 1, status: 'new').save();
+      await sync!.syncNow();
+      final int calls = api.calls.length;
+      await leave();
+      expect(await stateOf('a'), FluentAccountState.closed);
+      expect(File(await fileOf('a')).existsSync(), isTrue);
+      await FluentDb.signIn('a');
+      api.down = true;
+      await Order(id: 1, status: 'new').save(); // no status change: analytics (drop) only
+      await leave();
+      expect(await stateOf('a'), FluentAccountState.closed);
+      api.down = false;
+      await sync!.syncNow();
+      expect((api.calls.length, drained.length), (calls, 0));
+    });
+
+    test('drainFor over: sending stops, nothing is deleted, the changes go after the next sign-in', () async {
+      await withUnsent();
+      await leave();
+      clock.advance(const Duration(days: 7, seconds: 1));
+      await sync!.syncNow();
+      await closed('a');
+      expect((drained.single.$2.expired, drained.single.$2.left, drained.single.$2.kept), (true, 1, true));
+      expect(issues.where((i) => i.kind == FluentIssueKind.unsentChangesDiscarded), isEmpty);
+      api.down = false;
+      await sync!.syncNow();
+      expect(api.calls, isEmpty);
+      await FluentDb.signIn('a');
+      await sync!.syncNow();
+      expect(api.calls, contains('status:a:1'));
+    });
+
+    test('over a restart: still draining it goes on and is kept; run out it is closed at the start', () async {
+      await withUnsent();
+      await leave();
+      await restart();
+      expect(await stateOf('a'), FluentAccountState.retired);
+      clock.advance(const Duration(days: 8));
+      await restart();
+      expect(await stateOf('a'), FluentAccountState.closed);
+      expect(FluentDb.isOpen(dbKey: FluentDbKey(dbOf('a'))), isFalse);
+      await FluentDb.signIn('a');
+      expect(await FluentDb.count<Order>(), 1);
+      await leave();
+      await restart();
+      api.down = false;
+      await start();
+      await sync!.syncNow();
+      await closed('a');
+      expect(api.calls, ['status:a:1']);
+    });
+
+    test('the last sign-out decides: delete after it deletes, it after delete keeps, removeAccount deletes', () async {
+      await withUnsent();
+      await leave();
+      await FluentDb.signOut(account: 'a');
+      await leave(account: 'a');
+      expect(await stateOf('a'), FluentAccountState.retired);
+      api.down = false;
+      await sync!.syncNow();
+      await closed('a');
+      await FluentDb.signIn('a');
+      api.down = true;
+      await Order(id: 2, status: 'new').save();
+      await leave();
+      await FluentDb.signOut(account: 'a');
+      api.down = false;
+      await sync!.syncNow();
+      await eventually(() async => await stateOf('a') == null, reason: 'deleted once drained');
+      expect(drained.map((d) => d.$2.kept), [true, false]);
+      await FluentDb.signIn('a');
+      api.down = true;
+      await Order(id: 3, status: 'new').save();
+      await leave();
+      await FluentDb.removeAccount('a');
+      expect(File(await fileOf('a')).existsSync(), isFalse);
+    });
+
+    test('signed in again while it sends: active, nothing lost; a later delete is a delete', () async {
+      await withUnsent();
+      await leave();
+      await FluentDb.signIn('a');
+      expect(await stateOf('a'), FluentAccountState.active);
+      await FluentDb.signOut();
+      api.down = false;
+      await sync!.syncNow();
+      await eventually(() async => await stateOf('a') == null);
+    });
+
+    test('signIn(fresh: true) while it sends: empty; the old database is sent from its copy, then deleted', () async {
+      await withUnsent();
+      await leave();
+      await FluentDb.signIn('a', fresh: true);
+      expect(await FluentDb.count<Order>(), 0);
+      api.down = false;
+      await sync!.syncNow();
+      expect(api.calls, contains('status:a:1'));
+      await eventually(() => drained.isNotEmpty);
+      expect(drained.single.$2.kept, isFalse);
+      await eventually(() async => (await FluentAccountRegistry.instance.drainKeysOf('a')).isEmpty);
+      expect(await stateOf('a'), FluentAccountState.active);
+    });
+
+    test('an account without a route: nothing could send it, so it closes with its changes', () async {
+      await init();
+      await start();
+      await FluentDb.signIn('a');
+      api.down = true;
+      await Todo(title: 'x').save();
+      await sync!.stop();
+      sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], routes: const [], accountRoutes: (a) => const [], stableFor: Duration.zero));
+      await leave();
+      await sync!.syncNow();
+      await closed('a');
+      await FluentDb.signIn('a');
+      expect(await FluentDb.count<Todo>(), 1);
+    });
+  });
+
+  // dev.8.4: after signOut(keep) nothing of the account is sent until it signs in again.
+  group('signOut(keep) sends nothing', () {
+    test('opened with account: it is read and written, not sent or pulled; signed in again everything goes', () async {
+      await withUnsent();
+      api.down = false;
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      final int pulls = api.pulls;
+      expect(await FluentDb.count<Order>(account: 'a'), 1);
+      await FluentDb.save(Order(id: 2, status: 'new'), account: 'a');
+      await sync!.syncNow();
+      clock.advance(const Duration(hours: 1));
+      await sync!.syncNow();
+      expect(api.calls, isEmpty);
+      expect(api.pulls, pulls);
+      await FluentDb.signIn('a');
+      await eventually(() => api.calls.contains('status:a:1') && api.calls.contains('status:a:2'), reason: 'sent without a further call');
+      await eventually(() => api.pulls > pulls, reason: 'pulled too');
+    });
+
+    test('a sign-out that cannot be stored fails and changes nothing: still signed in and syncing', () async {
+      await withUnsent();
+      final Database registry = await databaseFactory.openDatabase('${await getDatabasesPath()}/${FluentAccountRegistry.fileName}', options: OpenDatabaseOptions(singleInstance: false));
+      addTearDown(registry.close);
+      await registry.execute("CREATE TRIGGER full BEFORE UPDATE ON ${FluentAccountRegistry.table} WHEN NEW.state = 'signed_out' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      await expectLater(FluentDb.signOut(data: FluentAccountData.keep), throwsA(isA<FluentException>()));
+      expect(FluentDb.account, 'a');
+      expect(await stateOf('a'), FluentAccountState.active);
+      api.down = false;
+      clock.advance(const Duration(hours: 1));
+      await sync!.syncNow();
+      expect(api.calls, contains('status:a:1'));
+      await registry.execute('DROP TRIGGER full');
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      expect(await stateOf('a'), FluentAccountState.closed);
+    });
+
+    test('syncWithServer(account:) of the app still syncs it', () async {
+      await init();
+      await start();
+      await FluentDb.signIn('a');
+      api.down = true;
+      await Todo(id: 1, title: 'x').save();
+      await sync!.syncNow();
+      api.down = false;
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      final FluentSyncResult<Todo> r = await FluentDb.syncWithServer<Todo>(strategy: FluentSyncStrategy.push, onPush: api.push, account: 'a');
+      expect((r.isSuccess, r.pushed), (true, 1));
+      expect(api.pushed, ['x']);
+    });
+
+    test('over a restart too; switchTo counts as a sign-in', () async {
+      await withUnsent();
+      api.down = false;
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      await sync!.stop();
+      await FluentDb.close();
+      FluentDbInternals.reset();
+      await init();
+      await start();
+      expect(await FluentDb.count<Order>(account: 'a'), 1);
+      clock.advance(const Duration(hours: 1)); // past the wait after the failed try
+      await sync!.syncNow();
+      expect(api.calls, isEmpty);
+      await FluentDb.switchTo('a');
+      await eventually(() => api.calls.contains('status:a:1'));
+    });
+
+    test('its unsent changes do not hold its database open; other accounts still send', () async {
+      await withUnsent();
+      api.down = false;
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      expect(await FluentDb.count<Order>(account: 'a'), 1);
+      await FluentDb.signIn('b');
+      await Order(id: 5, status: 'new').save();
+      await sync!.syncNow();
+      expect(api.calls, ['status:b:5', 'analytics:b:5']);
+      for (int i = 0; i < 50 && FluentDb.isOpen(dbKey: FluentDbKey(dbOf('a'))); i++) {
+        clock.advance(const Duration(minutes: 6));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(FluentDb.isOpen(dbKey: FluentDbKey(dbOf('a'))), isFalse, reason: 'idle: closed');
+      expect(api.calls, ['status:b:5', 'analytics:b:5']);
+    });
+  });
+
+  // dev.8.4: the calls of auto sync itself (its claim is renewed every 2 min, routes are run) are no use of an account.
+  group('closeIdleAfter while auto sync runs', () {
+    for (final bool pulls in [false, true]) {
+      test('an open account nobody uses closes (state route: $pulls); a call of the app opens it again', () async {
+        await init();
+        sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], routes: const [], stableFor: Duration.zero, accountRoutes: (a) => [
+          FluentRoute.event<Order>('status', when: (o, n) => n != null, send: api.sender('status'), window: FluentWindow.immediate),
+          if (pulls) FluentRoute.state<Todo>(onPush: api.push, onPull: api.pull, window: FluentWindow.immediate),
+        ]));
+        await FluentDb.signIn('a');
+        await FluentDb.save(Order(id: 1, status: 'x'));
+        await sync!.syncNow();
+        await FluentDb.signIn('b');
+        await sync!.syncNow();
+        for (int m = 0; m < 4; m++) {
+          clock.advance(const Duration(minutes: 1));
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+        expect(FluentDbInternals.openAccounts, contains('a'), reason: 'not before closeIdleAfter (5 min)');
+        for (int m = 0; m < 30 && FluentDbInternals.openAccounts.contains('a'); m++) {
+          clock.advance(const Duration(minutes: 1));
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+        expect(FluentDbInternals.openAccounts, isNot(contains('a')));
+        expect(FluentDbInternals.openAccounts, contains('b'), reason: 'the active one stays');
+        expect(await FluentDb.count<Order>(account: 'a'), 1);
+      });
+    }
+
+    test('an account the app reads every 2 min stays open', () async {
+      await init();
+      await start();
+      await FluentDb.signIn('a');
+      await FluentDb.signIn('b');
+      await sync!.syncNow();
+      for (int m = 0; m < 30; m++) {
+        clock.advance(const Duration(minutes: 1));
+        if (m.isEven) await FluentDb.count<Order>(account: 'a');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(FluentDbInternals.openAccounts, contains('a'));
+      }
+    });
+  });
+
+  // dev.8.4: a file that cannot be asked who syncs it may be a worker's: it is not deleted under it.
+  group('removeAccount of a file another connection holds', () {
+    for (final bool open in [true, false]) {
+      test('its files stay (${open ? 'open' : 'closed'}) and go at the start after', () async {
+        await FluentDb.init([
+          FluentGroup.account(name: 'user', providers: [OrderProvider.new, TodoProvider.new], config: const FluentDbConfig(busyTimeout: Duration(milliseconds: 300))),
+        ], accounts: const FluentAccountsConfig(startAccount: FluentStartAccount.none));
+        await start();
+        await FluentDb.signIn('a');
+        await FluentDb.save(Order(id: 1, status: 'x'));
+        await sync!.syncNow();
+        await sync!.stop();
+        sync = null;
+        if (!open) {
+          await FluentDb.signIn('b');
+          await FluentDbInternals.closeAccount('a');
+        }
+        final Database raw = await databaseFactory.openDatabase(await fileOf('a'), options: OpenDatabaseOptions(singleInstance: false));
+        await raw.execute('BEGIN IMMEDIATE');
+        clock.reset(); // the real one: Android waits 2.5 s in each open of a locked file, which counts as waiting
+        await FluentDb.removeAccount('a').timeout(const Duration(seconds: 12));
+        final bool there = File(await fileOf('a')).existsSync();
+        await raw.execute('ROLLBACK');
+        await raw.close();
+        expect(there, isTrue);
+        expect(await stateOf('a'), FluentAccountState.deleting);
+        await FluentDb.close();
+        await init();
+        expect(File(await fileOf('a')).existsSync(), isFalse);
+        expect(await stateOf('a'), isNull);
+      });
+    }
+
+    test('a damaged file is deleted at once: no worker syncs it', () async {
+      await init();
+      await FluentDb.signIn('a');
+      await FluentDb.save(Order(id: 1, status: 'x'));
+      await FluentDb.signIn('b');
+      await FluentDbInternals.closeAccount('a');
+      File(await fileOf('a')).writeAsStringSync('not a database ' * 400);
+      await FluentDb.removeAccount('a');
+      expect(File(await fileOf('a')).existsSync(), isFalse);
+    });
+  });
+
   group('interrupted deletions', () {
     test('a background worker holding the claim keeps the files, also over a start; the start after its claim ran out deletes them', () async {
       await init();

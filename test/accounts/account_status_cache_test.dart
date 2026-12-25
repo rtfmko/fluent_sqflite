@@ -78,6 +78,14 @@ void main() {
     await FluentDb.signOut(data: FluentAccountData.keep);
   }
 
+  /// Gives the files of 'a' the time [at] (`null`: an hour ago, a file nobody wrote for a while).
+  Future<void> stamp([DateTime? at]) async {
+    final String path = await fileOf('a');
+    for (final File f in [File(path), File('$path-wal')]) {
+      if (f.existsSync()) f.setLastModifiedSync(at ?? DateTime.now().subtract(const Duration(hours: 1)));
+    }
+  }
+
   /// Adds one pending todo to the closed file of 'a' through a connection of its own (a background worker).
   Future<void> writeFromOutside() async {
     final Database raw = await databaseFactory.openDatabase(await fileOf('a'), options: OpenDatabaseOptions(singleInstance: false));
@@ -114,6 +122,7 @@ void main() {
   test('hit: a closed file nobody wrote is not opened again', () async {
     await init();
     await closedWith(2);
+    await stamp();
     expect((await FluentDb.accountStatus('a')).pending, 2);
     expect(FluentDbInternals.closedCountsKept, 1);
     final int before = opens();
@@ -136,11 +145,60 @@ void main() {
   test('a write of another connection makes the next count read the file again', () async {
     await init();
     await closedWith(1);
+    await stamp();
     expect((await FluentDb.accountStatus('a')).pending, 1);
     await writeFromOutside();
     final int before = opens();
     expect((await FluentDb.accountStatus('a')).pending, 2);
     expect(opens(), greaterThan(before));
+  });
+
+  test('a write in the same tick of the file clock is not missed (coarse file times)', () async {
+    await init();
+    await closedWith(1);
+    final DateTime tick = DateTime.now();
+    await stamp(tick);
+    expect((await FluentDb.accountStatus('a')).unsent, 1);
+    await writeFromOutside(); // the size stays, and so does the time the file system stores
+    await stamp(tick);
+    expect((await FluentDb.accountStatus('a')).unsent, 2);
+  });
+
+  test('a stale count deletes nothing: signOut and moveAccount look into the open databases', () async {
+    for (final bool move in [false, true]) {
+      await init();
+      await FluentDb.signIn('b');
+      await FluentDb.signIn('a');
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      // Some phones (Samsung) leave the `-wal` after a close; the next writer removes it, which changes the signature.
+      final Database fold = await databaseFactory.openDatabase(await fileOf('a'), options: OpenDatabaseOptions(singleInstance: false));
+      await fold.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      await fold.close();
+      final DateTime hourAgo = DateTime.now().subtract(const Duration(hours: 1));
+      await stamp(hourAgo);
+      expect((await FluentDb.accountStatus('a')).unsent, 0); // kept
+      expect(FluentDbInternals.closedCountsKept, 1);
+      final Database raw = await databaseFactory.openDatabase(await fileOf('a'), options: OpenDatabaseOptions(singleInstance: false));
+      await raw.execute("INSERT INTO todos (id, title) VALUES (7, 'late')");
+      await raw.close();
+      await stamp(hourAgo); // a file time set back by hand: the only way to a stale count now
+      expect((await FluentDb.accountStatus('a')).unsent, 0, reason: 'stale');
+      if (move) {
+        await FluentDb.moveAccount(from: 'a', to: 'b');
+        expect((await FluentDb.of('b').findAll<Todo>()).single.title, 'late'); // under a new automatic key
+        expect((await FluentDb.accountStatus('b')).unsent, 1);
+      } else {
+        await FluentDb.signIn('a');
+        await FluentDb.signOut(); // delete, once everything is sent
+        expect((await FluentDb.accountStatus('a')).state, FluentAccountState.retired);
+        expect(File(await fileOf('a')).existsSync(), isTrue);
+        expect((await FluentDb.of('a').findById<Todo>(7))?.title, 'late');
+      }
+      await FluentDb.deleteDatabases(reopen: false);
+      await FluentDb.close();
+      FluentDbInternals.reset();
+      await FluentAccountRegistry.instance.reset();
+    }
   });
 
   test('a write during the read is not hidden: nothing is kept, the next count sees it', () async {
@@ -162,6 +220,7 @@ void main() {
   test('close and restart forget the counts; another model set counts its own tables', () async {
     await init();
     await closedWith(1);
+    await stamp();
     await FluentDb.accountStatus('a');
     expect(FluentDbInternals.closedCountsKept, 1);
     await FluentDb.close();
@@ -170,6 +229,7 @@ void main() {
     await FluentDb.switchTo('a');
     await Note(id: 1, text: 'n').save();
     await FluentDb.signOut(data: FluentAccountData.keep);
+    await stamp();
     expect((await FluentDb.accountStatus('a')).pending, 2, reason: 'todos and notes');
     expect(FluentDbInternals.closedCountsKept, 1);
     await FluentDb.restart();
@@ -190,6 +250,7 @@ void main() {
   test('removing the account forgets its counts', () async {
     await init();
     await closedWith(1);
+    await stamp();
     await FluentDb.signIn('b');
     await FluentDb.accountStatus('a');
     expect(FluentDbInternals.closedCountsKept, 1);

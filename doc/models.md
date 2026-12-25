@@ -137,7 +137,9 @@ Where SQLite or the platform would lose part of a value, the library keeps it an
   a local `DateTime` stored as ISO text: a note in the row's `_fs_metadata`, only in rows that need it. A note follows a
   column renamed with `oldName` and a value brought back with `restoreColumns`. Raw queries see the stored form, and so do the `groupBy` columns of an `aggregate` and
   `min` / `max` when one call asks for several of them;
-* a text with a NUL character on iOS / macOS: stored escaped; a filter value is escaped the same way.
+* a text with a NUL character on iOS / macOS: stored escaped; a filter value is escaped the same way. An app that wraps
+  sqflite's `databaseFactory` (to log calls with `SqfliteDatabaseFactoryLogger`, for example) sets `FluentConfig(escapeNul: true)`: behind a wrapper the
+  library cannot see that the text would be cut, so it does not escape it by itself.
 
 `FluentTableConfig.dateTimeFormat` decides how the `DateTime`s of a table are stored:
 
@@ -290,4 +292,18 @@ class Draft extends FluentStorable with FluentSoftDeletable {
   @override
   FluentTableConfig get tableConfig => const FluentTableConfig(trashRetention: Duration(days: 2));
 }
+```
+
+### When the device loses power
+
+The defaults (WAL, `FluentSynchronous.normal`) are fast: a commit reaches the storage a little later. An app that crashes
+or is killed loses nothing. A device that loses power (an empty battery, a hard reset) can lose the last commits: new
+saves as well as the "sent" marks of a sync, whose changes then go out again with the same idempotency key. The file
+itself stays intact.
+
+For a database whose every save matters, such as payments, write each commit at once. It costs time per write, so keep
+it to that database and put many saves into one `saveAll` or transaction:
+
+```dart
+FluentGroup(dbKey: AppDb.payments, providerList: [...], config: const FluentDbConfig(synchronous: FluentSynchronous.full));
 ```

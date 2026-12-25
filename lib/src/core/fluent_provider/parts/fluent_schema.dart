@@ -57,7 +57,7 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
 
     // Sync: the rows that wait to be pushed, in key order (push batches, counting, the oldest change), without passing
     // the synced ones: a sync run looked at every row of the table, also when nothing waited.
-    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
     if (sync != null) {
       result.add(FluentIndex(
         [for (final FluentDbColumn c in primaryKeyColumns) c.name, sync.changed],
@@ -175,12 +175,22 @@ extension FluentSchema<T extends FluentStorable> on FluentProvider<T> {
     }
 
     // Sync bookkeeping (FluentSyncable): a local change raises sync_version, a push records synced_version.
-    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
     if (sync != null) {
       finalMap[sync.version] = FluentDbColumn.integer(sync.version, isNotNull: true, defaultValue: 1);
       finalMap[sync.synced] = FluentDbColumn.integer(sync.synced, isNotNull: true, defaultValue: 0);
       // 0: nothing waits, or the change was made before the column existed (an older database).
       finalMap[sync.changed] = FluentDbColumn.integer(sync.changed, isNotNull: true, defaultValue: 0);
+      // The newest of these columns: a model may have had one of this name before the library did.
+      final String? own = finalMap.keys.where((c) => c.toLowerCase() == sync.mark.toLowerCase()).firstOrNull;
+      if (own != null) {
+        throw FluentConfigException(
+          'The column "$own" of "$tableName" has the name of a column FluentSyncable keeps for itself.',
+          hint: "Override syncMarkColumn in $runtimeType with a free name (e.g. '${sync.mark}_fluent'), or rename the column of ${model.runtimeType}.",
+        );
+      }
+      // Null: no local change yet, or none since the column exists.
+      finalMap[sync.mark] = FluentDbColumn.integer(sync.mark);
     }
 
     final List<FluentDbColumn> keyColumns = _resolvePrimaryKeys(finalMap, model);

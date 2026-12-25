@@ -69,8 +69,9 @@ extension _FluentEngineExecution on FluentEngine {
     if (_isIdle(dbName)) {
       _observe('tunerIdle', () => FluentTuner().onIdle(dbName));
       final bool wrote = _wroteSinceIdle.remove(dbName);
-      final void Function(String dbName, bool wrote)? idle = onDatabaseIdle;
-      if (idle != null) _observe('databaseIdle', () => idle(dbName, wrote));
+      final bool used = _usedSinceIdle.remove(dbName);
+      final void Function(String dbName, bool wrote, bool used)? idle = onDatabaseIdle;
+      if (idle != null) _observe('databaseIdle', () => idle(dbName, wrote, used));
     }
   }
 

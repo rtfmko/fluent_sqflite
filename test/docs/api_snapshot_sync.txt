@@ -165,9 +165,11 @@ sealed class FluentRoute
   FluentRoute bindTo(FluentDbKey dbKey)
   FluentRoute event<T extends FluentStorable>(String name, {required bool Function(T?, T?) when, required FluentSend<T> send, List<String> after = const [], FluentWindow window = const FluentWindow(), int maxAttempts = 10, bool coalesce = false, int concurrency = 1, FluentDbKey? dbKey, FluentAfterSignOut afterSignOut = FluentAfterSignOut.send})
   FluentRoute state<T extends FluentStorable>({Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, String? name, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, FluentWindow window = const FluentWindow(maxItems: 500, quiet: Duration(seconds: 2)), FluentDbKey? dbKey, FluentAfterSignOut afterSignOut = FluentAfterSignOut.send})
+  FluentSpace? get space
   FluentWindow get window
   String get name
   Type get modelType
+  set space(FluentSpace? value)
 class FluentRouteStats
   DateTime? get lastPullAt
   DateTime? get lastSentAt

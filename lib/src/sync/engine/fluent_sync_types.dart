@@ -8,6 +8,8 @@
 import 'dart:async';
 import 'dart:io' show HttpDate, Socket;
 
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+
 import '../../accounts/fluent_account.dart';
 import '../../core/core.dart';
 import '../../core/fluent_sqflite_internal.dart';

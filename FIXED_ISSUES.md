@@ -4,6 +4,62 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## dev.8.4 spaces and databases added at run time (2026-12-25)
+
+* `FluentSpace` (own folder, queue, accounts, settings, secrets), owner mark, `private`, `previousName`, `addGroups`, `addProviders`:
+  `doc/spaces.md`. Tests: `test/spaces`, `packages/fluent_sqflite_background/test/secrets/space_secrets_test.dart`.
+* Found on the way, Android: after a schema change of an open database each connection answered the next read with the old column
+  names. Test: `test/spaces/growth_test.dart`, "reads made before an addition ..." (on a device).
+* `FluentDb.accountStatus` of a closed account could keep an old count of unsent changes when another connection wrote to its file
+  within the resolution of the file time (seen on Android 8.0). The count of a file written in the last 2 s is not kept. No data was
+  at risk: `signOut` and `moveAccount` look into the open databases. Tests: `test/accounts/account_status_cache_test.dart`.
+
+## dev.8.4 audits of spaces, accounts, secrets and the shared run (2026-12-25)
+
+* Spaces: `previousName: ''` took a file of the app that had one table name in common; two spaces opening one file at once closed it
+  for each other; `resetOnSchemaError` deleted a damaged file whose owner cannot be read; `accounts()` before `init` made the
+  registry and so blocked its move; a `close` called right after a second `init` made that one fail; the app's registry was not
+  taken over without declared account groups; a full disk failed the start of a file that only lacked the mark. Tests: `test/spaces/space_edges_test.dart`.
+* Accounts, some older than 8.4: a killed sign-out left data and secrets; a plain sign-out dropped unsent changes of an earlier
+  sign-in and their token; no sign-in after a sign-out during a background sync; a damaged registry stopped every start; a late drain
+  check, a move cut at its end, a worker on a moving account. Tests: `test/accounts/account_edges_test.dart`, `account_registry_test.dart`.
+* Account removal: a put-off split of `signIn(fresh: true)` took the database of the user signed in by then, and outlived `removeAccount`;
+  a call with `account:` made a deleted file again, or failed while the account opened; the warning of a deadline that ran out while the app was
+  closed counted 0 changes; a claim written before the clock went back held up removal and sign-in. Tests: `test/accounts/account_edges_test.dart`.
+* Shared background run: `whenPending` waited for the slowest clock task; an unreadable list cancelled the task; a function hanging in a
+  transaction kept the run open; one killed process switched a sync off. Tests: `packages/fluent_sqflite_background/test/shared_run_test.dart`.
+* Secrets: a move made an expiring token permanent and could replace a newer one; a refresh wrote over a newer value. Test:
+  `packages/fluent_sqflite_background/test/secrets/secret_life_test.dart`.
+
+## dev.8.4 sync and background audit (2026-12-24)
+
+* H1 / H2: a row over Android's window failed the push and the entries of an event route. Tests: `test/provider/sync/sync_big_rows_test.dart`; on a device `packages/fluent_sqflite_background/example/integration_test/worker_stop_test.dart`.
+* H3: deletions a worker leaves for the app were stored after their page and could outlive the row's return. Test: `test/provider/sync/sync_deferred_deletes_test.dart`.
+* H4, M2, M3, M6: budget, handover and a lost claim were looked at between tables only; an answer could be stored for an entry another run had taken. Tests: `test/provider/sync/sync_stop_rule_test.dart`, `test/db/busy_wait_test.dart`.
+* M1: an interrupted paged pull started from the first page every time. Test: `test/provider/sync/sync_resume_pull_test.dart`.
+* M5: a task WorkManager stopped went on syncing and kept the claim. Tests: `packages/fluent_sqflite_background/test/fluent_background_sync_test.dart`, `worker_stop_test.dart` (a device).
+* L1: the app's `syncWithServer` and a worker sent the same changes at once. Test: `test/provider/sync/sync_give_way_test.dart`.
+* L4: an idempotency key could repeat after an older copy of the file was put back. Test: `test/provider/sync/sync_mark_test.dart`.
+* M4: a skipped one-off run (`syncWhenOnline`) counted as done and was lost. Test: `packages/fluent_sqflite_background/test/background_task_rules_test.dart`.
+* L2: a task in the app's isolate (iOS) closed the `FluentSecrets` the app had open. Test: the same file.
+* L3: a worker read the claim of every database before every call. Test: `test/provider/sync/sync_worker_cost_test.dart`.
+* L5: a paged `watchRemote` held the answered keys in memory; over 5000 go to a temporary table. Test: `test/provider/sync/remote_pages_keys_test.dart`.
+* The secrets store had a busy wait of its own that knew no budget and did not cover its open; it uses `FluentBusyWait`. Test: `packages/fluent_sqflite_background/test/secrets/secret_busy_wait_test.dart`.
+* `FluentDb.moveAccount` failed on rows and entries over Android's window. Test: `test/accounts/move_big_rows_test.dart`.
+* A worker went on sending an account after `signOut` with `keep` / `deleteNow`. Test: `test/accounts/account_worker_test.dart`.
+* Android 8: after a database of dev.8.3 got the cursor columns, the next pull did not go on from its last page (a statement
+  prepared before `ADD COLUMN` answers with the old columns once). Test: `test/provider/sync/sync_resume_pull_test.dart` on a device.
+* Audit of the step: an executor that lost its claim during a call still stored the page or the `updated` rows it got; the claim is
+  asked for in the storing transaction. A `syncWithServer` of the app lost the claim when auto sync gave it back; it counts as
+  a user of it now. The limit for "a clock that went back" was `leaseFor` x 2, below the library's own claims of 5 and 10 min.
+  A cancelled call ended the wait of another one. A worker that gave a database up reported a plain success. Tests: `test/provider/sync/sync_claim_test.dart`, `packages/fluent_sqflite_background/test/background_task_rules_test.dart`.
+* Audit of the step: a 5xx answer to a kept cursor started the pull over. Test: `test/provider/sync/sync_resume_pull_test.dart`.
+* Audit of the step: the files of a removed account were deleted when its database could not be asked who syncs it; the calls of auto sync
+  kept idle accounts open past `closeIdleAfter`. Tests: `test/accounts/sign_out_drain_test.dart`.
+* Audit of the step: `moveAccount` read up to 500 unsent entries at once, however big. Test: `test/accounts/move_big_rows_test.dart`.
+* Audit of the step: a model's own column `sync_mark` was taken over without a word. Test: `test/provider/sync/sync_mark_test.dart`.
+* Work finished: `FluentAccountData.sendAndKeep`, and `keep` sends nothing until the next sign-in. Tests: `test/accounts/sign_out_drain_test.dart`, `account_worker_test.dart`, `account_registry_test.dart`.
+
 ## dev.8.3 values (2026-12-24)
 
 * `-0.0` read back as `0.0` (SQLite before 3.55), a local ISO time in the repeated hour one hour early; both get a note in `_fs_metadata`. Test: `test/provider/mapping/value_notes_test.dart`.

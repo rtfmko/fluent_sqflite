@@ -32,6 +32,41 @@ void main() {
     expect(FluentSqlSanitizer.nulCutsText, isFalse);
   });
 
+  group('FluentConfig.escapeNul', () {
+    final bool apple = Platform.isIOS || Platform.isMacOS;
+    tearDown(() {
+      FluentEngine()
+        ..applyConfig(const FluentConfig())
+        ..applyConfig(const FluentConfig(), space: 'pack');
+    });
+
+    test('true: escapes on iOS and macOS whatever the factory is, and nowhere else', () {
+      databaseFactory = databaseFactoryFfi; // stands for a wrapper of the app
+      FluentEngine().applyConfig(const FluentConfig(escapeNul: true));
+      expect(FluentSqlSanitizer.nulCutsText, apple);
+    });
+
+    test('false: never; null again: the factory decides', () {
+      databaseFactory = databaseFactorySqflitePlugin;
+      FluentEngine().applyConfig(const FluentConfig(escapeNul: false));
+      expect(FluentSqlSanitizer.nulCutsText, isFalse);
+      FluentEngine().applyConfig(const FluentConfig());
+      expect(FluentSqlSanitizer.nulCutsText, apple);
+    });
+
+    test('a space can set it (the factory is one for the process), the app wins', () {
+      databaseFactory = databaseFactoryFfi;
+      FluentEngine().applyConfig(const FluentConfig(escapeNul: true), space: 'pack');
+      expect(FluentSqlSanitizer.nulCutsText, apple);
+      FluentEngine().applyConfig(const FluentConfig(escapeNul: false));
+      expect(FluentSqlSanitizer.nulCutsText, isFalse);
+    });
+
+    test('kept when an interval of the same config is corrected', () {
+      expect(const FluentConfig(escapeNul: true, pauseWatchdog: Duration.zero).withSafeIntervals((_, _, _) {}).escapeNul, isTrue);
+    });
+  });
+
   test('an explicit nulCuts wins over the platform and the factory', () {
     databaseFactory = databaseFactoryFfi;
     FluentSqlSanitizer.nulCuts = true;

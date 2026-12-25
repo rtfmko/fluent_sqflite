@@ -1,3 +1,48 @@
+## 2.0.0-dev.8.4
+
+* Added: `FluentSpace('package_name')`: databases of a package apart from those of the app and of other packages, with an own folder, providers, queue, accounts, settings, sync and `close`. `event.save()` and `FluentDb.find<Event>()` find the space by the model class; `space:` names it when a class is stored in several places. `private: true` leaves only the calls of the object. See `doc/spaces.md`.
+* Added: `FluentSpace(previousName:)`: takes over the files of a renamed package (accounts, `-wal` files, secrets), or of one that called `FluentDb.init` itself. A start that was cut is continued by the next one.
+* Added: `FluentDb.addGroups` / `addProviders` (also on a space): databases, and tables of an open database, added while the app runs.
+* Added: every writable database file carries the name of its space (table `__fluent_owner`). A file of another space fails with `foreignDatabase` before anything in it changes, also with `resetOnSchemaError`. Existing files get the mark at their next open; nothing in them is migrated.
+* Changed: a second `FluentDb.init` with other databases opens them and warns (`secondInit`); before, it did nothing. With an open database and other providers it logs an error (`secondInitRefused`), and calls of those models say why they fail.
+* Added: error codes `spaceTaken`, `foreignDatabase`; issue kinds `spaceName`, `secondInit`, `secondInitRefused`, `unknownFile`, `previousFilesKept`.
+* Fixed (sync): a background run kept to its budget, the app's wish to sync and the loss of its claim only between tables; now it does between any two calls: event entries, push batches and pages of a pull. A run whose claim another one took sends and stores nothing more.
+* Fixed (sync): `syncWithServer` called by the app while a worker synced the same database sent the same changes next to it. The worker gives that database up after the call it is in; the app waits at most 3 s, then sends with the same idempotency keys.
+* Added (accounts): `signOut(data: FluentAccountData.sendAndKeep)`: unsent changes are sent like with `delete`, then the account closes and its data stays for the next sign-in, also when `drainFor` ran out. `FluentDrainReport.kept` tells `onDrained` which of the two it was.
+* Changed (accounts): after `signOut(data: FluentAccountData.keep)` nothing of the account is sent or pulled until it signs in again. Before, background runs and an open through `account:` went on syncing it. `delete` stays the default; `delete` and `deleteNow` did not change.
+* Fixed (accounts): `signOut` with `keep` or `deleteNow` stops a background worker that still sends the account's changes.
+* Added: `FluentDb.runSync(cancel:)`: ends a worker's sync when the system stops its task.
+* Fixed (Android): a row over 2 MB could not be pushed by `syncWithServer`, and an event route failed the save of such a row or could not read its entry. They are read in chunks now.
+* Fixed (sync): deletions a worker leaves for the app were stored after their page: a worker killed in between lost them for good. They are stored in the page's transaction. A kept deletion no longer removes a row the server sent again, or accepted from this device, later.
+* Changed (sync): a paged pull that stopped goes on after its last stored page instead of starting over, so a big first pull ends also in short background runs. When the server refuses the kept cursor it starts from the first page; a missing answer, 401 / 403 / 408 / 429 and 5xx keep it (5xx for a day).
+* Fixed (sync): after an older copy of the file was put back, a new change could get the idempotency key of an earlier one, and the server dropped it. Every local change sets a random mark (new column `sync_mark`), which is part of the key; it costs no extra statement.
+* Changed (sync): between two calls a worker reads the claim of the database it sends for; the claims of its other databases are read at most twice a second instead of before every call, and not right after they were taken.
+* Changed: a paged `watchRemote` with `mirror` / `replace` keeps the server keys of a big answer (over 5000) in a temporary table instead of memory. `FluentIssueKind.pageKeysHeld` is deprecated: nothing reports it any more.
+* Fixed (Android): `FluentDb.moveAccount` failed with `rowTooBig` when a row or an unsent event entry was over 2 MB. They are read in chunks; the check before the move reads only keys and unique columns. Unsent entries are read about 4 MB at a time.
+* Fixed (sync): the answer of a call that ended after another executor had taken the database (an app frozen past its claim, a worker that hung) could overwrite newer rows and move the pull back. It is dropped; only the server keys of pushed rows are kept.
+* Fixed (sync): `syncWithServer` lost its claim when auto sync stopped or the app went to the background during the call, so a worker could send the same rows.
+* Fixed (sync): a worker with a `leaseFor` under 5 minutes took the database from a sign-out, under 2.5 minutes also from a running `syncWithServer`.
+* Fixed (sync): cancelling one of two `syncWithServer` calls that waited for a worker sent the other one at once, next to the worker.
+* Fixed (background): a one-off run (`syncWhenOnline`) that gave a database back to the app halfway counted as done. It is tried again; `FluentSyncRunReport.retryLater` is `true` for such a run.
+* Fixed (accounts): `removeAccount` and a sign-out that deletes removed the files of an account whose database was busy past `busyTimeout`, also under a running worker. They are deleted at the next start.
+* Fixed (accounts): `accountStatus` of a closed account could show an old number of unsent changes when a background worker wrote to its file right after the count.
+* Fixed (accounts): with auto sync running, an open account nobody used was not closed after `closeIdleAfter`.
+* Fixed (accounts): an app killed during a sign-out or removal that deletes left the data and the secrets behind: the account is marked for deletion first, in one write.
+* Fixed (accounts): `signOut()` dropped the unsent changes of an earlier sign-in (`signIn(fresh: true)`) without a word, and removed the token they are sent with. Only `deleteNow` and `removeAccount` drop them, and the secrets go with the last copy.
+* Fixed (accounts): after a sign-out during a background sync the same user could not sign in until a restart.
+* Fixed (accounts): a damaged account registry stopped every start. It is set aside and a new one is made (new issue kind `accountsRecreated`); signing in again finds the user's data.
+* Fixed (accounts): a drain check that began before a later sign-out could end that one; a call into a deleted account after `deleteDatabases` could make its file again; `moveAccount` that failed at its end left the source usable, so its data was sent twice; a worker could send the source while it moved; files of an account group no longer declared stayed after a deletion.
+* Fixed (accounts): a `signIn(id, fresh: true)` that a crash or a busy file had interrupted could, at a later start, set aside the database of the user who had signed in again meanwhile, and delete it once its changes were sent. Signing in without `fresh:` takes the database back and forgets the interrupted one; with `fresh:` it is finished.
+* Fixed (accounts): a call with `account:` during `removeAccount` or a sign-out that deletes made the file again. It fails with `unknownAccount`; a call while the account opens again waits for it instead of failing with `databaseNotOpen`.
+* Fixed (accounts): the `unsentChangesDiscarded` warning of a deadline that ran out while the app was closed said 0 changes. When the file cannot be read, it says that the number is not known.
+* Fixed (accounts): `removeAccount` left an interrupted `signIn(fresh: true)` behind, which could still send the dropped changes.
+* Fixed (accounts): after the clock was set back, a background run's claim held up a removal, a sign-out and a fresh sign-in until the old time came again.
+* Added (background): one background task for the app and its packages (`fluent_sqflite_background`: `register`, `addFunction`, `status`, `wakeUps`, `runNow`, `flush`); see its changelog.
+* Added: the open app hears which tables a background run changed: only their watches read again, and unsent changes go out. Every Flutter engine that opened the databases hears it. The check when the app comes back stays.
+* Added (iOS / macOS): `FluentConfig.escapeNul`: keeps a text with a NUL character whole when the app wraps sqflite's `databaseFactory`; before, it was cut there without a word.
+* Changed (sync): the open app waits at most 2 minutes between tries of a failing route or a missing network (before: 1 hour and 5 minutes), and a route's pause ends when the user comes back.
+* Changed (sync): a syncable model with a column of its own named `sync_mark` fails at the start with a `FluentConfigException`; override `syncMarkColumn`.
+
 ## 2.0.0-dev.8.3 (in work)
 
 * Fixed: `-0.0` reads back with its sign on every SQLite version (before 3.55 it came back as `0.0`).

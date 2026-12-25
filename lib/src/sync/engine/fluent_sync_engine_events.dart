@@ -50,6 +50,8 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
       return false;
     }
     final int maxAll = math.max(1, setup.maxConcurrency);
+    final String db = group.first.db;
+    _sending = group.first.provider;
     int total = 0;
     bool halt = false;
     Completer<void> finished = Completer<void>();
@@ -69,13 +71,13 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
     try {
       for (int round = 0; round < 1000000; round++) {
         // The claim first: answers that come in meanwhile are stored before new calls start (progress counts them).
-        if (!halt && round > 0 && await _mustYield()) halt = true;
+        if (!halt && round > 0 && await _mustYield(db)) halt = true;
         await store();
         if (!halt && (_stopped || (deadline != null && FluentClock.millis >= deadline))) halt = true;
         bool launched = false;
         if (!halt) {
           for (final _Route r in eligible) {
-            if (done.contains(r) || drained.contains(r) || halt || waitsFor(r)) continue;
+            if (r.gone || done.contains(r) || drained.contains(r) || halt || waitsFor(r)) continue;
             final FluentEventRoute<FluentStorable> route = r.route as FluentEventRoute<FluentStorable>;
             final int free = math.min(math.max(1, route.concurrency) - inFlight[r]!, maxAll - total);
             if (free <= 0) continue;
@@ -108,20 +110,27 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
               unawaited(_send(r, route, taken).then((_Answer a) {
                 answered.add(a);
                 _progressAnswered();
-                if ((a.failure != null && a.failure != _Failure.auth && a.failure != _Failure.client) || (a.results?.any((x) => x.kind == FluentSendOutcome.retryLater) ?? false)) {
+                if (a.abandoned) {
+                  halt = true;
+                } else if ((a.failure != null && a.failure != _Failure.auth && a.failure != _Failure.client) || (a.results?.any((x) => x.kind == FluentSendOutcome.retryLater) ?? false)) {
                   _retryLater = true;
                 }
                 final ({int sent, int failed, int dead, int pulled, _Failure? failure, String? error}) o = out[r]!;
-                if (a.failure == _Failure.network) {
+                if (a.abandoned) {
+                  // no answer to learn from
+                } else if (a.failure == _Failure.network) {
                   net.lost(r);
                   if (net.down) halt = true; // every route would fail the same way
                 } else if (a.failure != _Failure.other) {
                   net.answer();
                 }
                 final Duration? wait = a.throttled;
+                if (wait != null) _watch?.wait(wait);
                 if (wait != null) r.throttledUntil = math.max(r.throttledUntil, FluentClock.millis + wait.inMilliseconds);
                 _Failure? f;
-                if (a.failure == _Failure.auth || a.failure == _Failure.other) {
+                if (a.abandoned) {
+                  // the entry goes back untouched, the route did not fail
+                } else if (a.failure == _Failure.auth || a.failure == _Failure.other) {
                   f = a.failure;
                 } else if (a.failure == _Failure.network || a.failure == _Failure.server || wait != null) {
                   // About this entry, until the route fails several times in a row: then its server is the problem.
@@ -131,7 +140,7 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
                   inARow[r] = 0;
                 }
                 if (f != null) done.add(r);
-                out[r] = (sent: o.sent, failed: o.failed, dead: o.dead, pulled: 0, failure: o.failure ?? f, error: o.error ?? a.text);
+                out[r] = (sent: o.sent, failed: o.failed, dead: o.dead, pulled: 0, failure: o.failure ?? f, error: o.error ?? (a.abandoned ? null : a.text));
                 inFlight[r] = inFlight[r]! - 1;
                 total--;
                 drained.remove(r); // its next entries of these rows may go now
@@ -167,6 +176,8 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
         FluentLog.report(e, stackTrace: st, tag: 'sync:store'); // the leases run out: sent again later
       }
       rethrow;
+    } finally {
+      _sending = null;
     }
     await store();
     return out;
@@ -176,10 +187,12 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
   /// waits for have nothing earlier for that row, not taken by a live lease of another sync.
   Future<List<Map<String, Object?>>> _take(_Route r, FluentEventRoute<FluentStorable> route, {required bool force, required int limit}) {
     final String table = r.provider.tableName;
-    final int lease = math.max(setup.leaseFor.inMilliseconds, 60000);
+    // A worker renews the leases of its calls ([_renewLeases]); the app's hold for the whole call.
+    final int lease = runner == FluentSyncRunner.worker ? _leaseFor.inMilliseconds : math.max(setup.leaseFor.inMilliseconds, 60000);
     return r.provider.bookkeeping((ex) async {
       final int now = FluentClock.millis;
-      final int dueBy = force ? (1 << 62) : now; // syncNow ignores the backoff of failed entries
+      // syncNow ignores the backoff of failed entries; a background run trying again within one wake-up keeps it.
+      final int dueBy = force && !(_watch?.again ?? false) ? (1 << 62) : now;
       final String waitsFor = route.after.isEmpty
           ? ''
           : " AND NOT EXISTS (SELECT 1 FROM $_outbox a WHERE a.kind = 'event' AND a.row_key = o.row_key AND a.route IN (${List.filled(route.after.length, '?').join(', ')}) "
@@ -212,7 +225,7 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
         "WHERE id IN ($marks) AND (status IN ('pending', 'failed') OR lease_until < ?)",
         [owner, now + lease, now, _runId, ...ids, now],
       );
-      return ex.rawQuery("SELECT * FROM $_outbox WHERE id IN ($marks) AND lease_owner = ? AND status = 'sending' ORDER BY id", [...ids, owner]);
+      return FluentOutboxCore.outboxRows(ex, "WHERE id IN ($marks) AND lease_owner = ? AND status = 'sending' ORDER BY id", [...ids, owner]);
     }, write: true);
   }
 
@@ -240,7 +253,7 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
     Object? error;
     StackTrace? stack;
     try {
-      results = await route.sendRecords(taken, r.provider);
+      results = await _orAbandoned<List<FluentSendResult>>(route.sendRecords(taken, r.provider));
       if (results.length != taken.length) {
         error = FluentSyncException('The send callback of route "${route.name}" answered ${results.length} result(s) for ${taken.length} entries.', hint: 'Return one FluentSendResult per entry, in the order given.');
         results = null;
@@ -263,13 +276,13 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
     for (final List<_Answer> group in byDb.values) {
       final Map<_Answer, ({int sent, int failed, int dead})> each = {};
       try {
-        await group.first.r.provider.bookkeeping((ex) async {
+        await FluentBusyWait.storing(() => group.first.r.provider.bookkeeping((ex) async {
           final Batch b = ex.batch();
           for (final _Answer a in group) {
             each[a] = _outcomes(b, a);
           }
           await b.commit(noResult: true);
-        }, write: true);
+        }, write: true));
       } catch (e, st) {
         // Not stored (a closing database): the leases run out and the entries go again, with the same keys.
         FluentLog.report(e, stackTrace: st, tag: 'sync:store');
@@ -286,7 +299,7 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
         sent += c.sent;
         failed += c.failed;
         dead += c.dead;
-        _afterCall(a.r, a.route, a.taken, a.results, a.error, a.stack);
+        if (!a.abandoned) _afterCall(a.r, a.route, a.taken, a.results, a.error, a.stack);
       }
       _progressDone(sent, failed, dead); // one step per stored batch
     }
@@ -294,12 +307,16 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
   }
 
   /// The statements that store the outcome of every entry of [a] (into [b]) and their counts.
+  ///
+  /// A success is always stored: the server has the change, whoever holds the entry now. Any other outcome only while
+  /// the entry is still leased by this engine: a late error must not undo what another executor sent meanwhile.
   ({int sent, int failed, int dead}) _outcomes(Batch b, _Answer a) {
     int sent = 0, failed = 0, dead = 0;
     final int at = a.at;
     final _Failure? failure = a.failure;
     final String? text = a.text;
     final FluentEventRoute<FluentStorable> route = a.route;
+    const String mine = "id = ? AND lease_owner = ? AND status = 'sending'";
     for (int i = 0; i < a.taken.length; i++) {
       final Map<String, Object?> t = a.taken[i];
       final int id = t['id']! as int;
@@ -312,28 +329,33 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
           [at, created > 0 ? math.max(0, at - created) : null, id],
         );
         sent++;
+      } else if (a.abandoned) {
+        // The worker was stopped: tried (the server may have it), due at once, the try does not count.
+        b.rawUpdate("UPDATE $_outbox SET status = 'failed', attempts = attempts - 1, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE $mine", [at, id, owner]);
+        continue;
       } else if ((res != null && res.kind == FluentSendOutcome.rejected) || (failure == _Failure.client && a.taken.length == 1) || (res == null && failure != _Failure.auth && failure != _Failure.network && attempts >= route.maxAttempts && a.taken.length == 1) ||
           (res != null && res.kind == FluentSendOutcome.retryLater && attempts >= route.maxAttempts)) {
-        b.rawUpdate("UPDATE $_outbox SET status = 'dead', last_error = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?", [res?.reason ?? text ?? 'out of attempts', id]);
+        b.rawUpdate("UPDATE $_outbox SET status = 'dead', last_error = ?, lease_owner = NULL, lease_until = NULL WHERE $mine", [res?.reason ?? text ?? 'out of attempts', id, owner]);
         dead++;
       } else if (failure == _Failure.auth) {
         // Not the entry's fault: it waits for the route to be allowed again, the try does not count.
-        b.rawUpdate("UPDATE $_outbox SET status = 'pending', attempts = attempts - 1, last_error = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?", [text, id]);
+        b.rawUpdate("UPDATE $_outbox SET status = 'pending', attempts = attempts - 1, last_error = ?, lease_owner = NULL, lease_until = NULL WHERE $mine", [text, id, owner]);
         failed++;
       } else if (failure == _Failure.network) {
         // No answer: not the entry's fault either (a phone without a connection must never make entries dead), so the
         // try does not count; it waits about 30 s, then the wait for the network decides.
         b.rawUpdate(
-          "UPDATE $_outbox SET status = 'failed', attempts = attempts - 1, last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?",
-          [text, at + fluentRetryDelay(const Duration(seconds: 30), 0).inMilliseconds, id],
+          "UPDATE $_outbox SET status = 'failed', attempts = attempts - 1, last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE $mine",
+          [text, at + fluentRetryDelay(const Duration(seconds: 30), 0).inMilliseconds, id, owner],
         );
         failed++;
       } else {
         final Duration? asked = res?.after;
         final Duration wait = asked != null ? _serverWait(asked) : fluentRetryDelay(const Duration(seconds: 5), attempts - 1);
+        _watch?.wait(wait);
         b.rawUpdate(
-          "UPDATE $_outbox SET status = 'failed', last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?",
-          [text ?? 'the server asked to try later', at + wait.inMilliseconds, id],
+          "UPDATE $_outbox SET status = 'failed', last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL WHERE $mine",
+          [text ?? 'the server asked to try later', at + wait.inMilliseconds, id, owner],
         );
         failed++;
       }
@@ -465,7 +487,7 @@ extension _FluentSyncEngineEvents on FluentSyncEngine {
         if (s == 408 || s == 429 || s >= 500) return _Failure.server;
         if (s >= 400) return _Failure.client;
       }
-      if (e is SocketException || e is TimeoutException || e is HandshakeException || e is TlsException || e is HttpException) return _Failure.network;
+      if (fluentIsNoAnswer(e)) return _Failure.network;
       e = e is FluentException ? e.cause : null;
     }
     return _Failure.other;

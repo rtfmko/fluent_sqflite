@@ -103,7 +103,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Where batched lookups take the keys of their rows from: table → database → global setting.
-  FluentBatchKeys get _batchKeys => _tableConfig.batchKeys ?? FluentEngine().dbConfig(dbName)?.batchKeys ?? FluentEngine().config.batchKeys;
+  FluentBatchKeys get _batchKeys => _tableConfig.batchKeys ?? FluentEngine().dbConfig(dbName)?.batchKeys ?? _globalConfig.batchKeys;
 
   /// The comparable key text (see [_keyTuple]) of a stored [row]: its key columns decoded to Dart values (converter or
   /// codec, as the mapping does); `null` when a key column is missing or null.

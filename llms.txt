@@ -17,7 +17,7 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` (models, reads, writes) pl
 ## Agent skills (install: dart run skills@ get -p fluent_sqflite)
 
 - [Models](skills/fluent-sqflite-models/SKILL.md): FluentStorable, FluentProvider, FluentProvider.table, keys, column types and options, enums, converters, expiry, mixins
-- [Setup and lifecycle](skills/fluent-sqflite-setup/SKILL.md): FluentDb.init, FluentGroup (dbKey optional: fluent.db), FluentConfig / FluentDbConfig (pragmas) / FluentTableConfig, diagnostics and tuner, ExecutionPolicy, pauseQueue, close / restart / deleteDatabases
+- [Setup and lifecycle](skills/fluent-sqflite-setup/SKILL.md): FluentDb.init, FluentGroup (dbKey optional: fluent.db), FluentConfig / FluentDbConfig (pragmas) / FluentTableConfig, diagnostics and tuner, ExecutionPolicy, FluentSpace (databases of a package), addGroups / addProviders, pauseQueue, close / restart / deleteDatabases
 - [Reading](skills/fluent-sqflite-queries/SKILL.md): find, findOne, FluentFilter, typed columns (FluentColumn, FluentTextColumn, FluentOrder), relation filters, search, aggregates, findPage / FluentCursor, watch, rawQuery
 - [Writing](skills/fluent-sqflite-writes/SKILL.md): save strategies, FluentSaveResult, conflictOn, updates, soft delete, transactions, clear
 - [Relations](skills/fluent-sqflite-relations/SKILL.md): one, oneOwned, many, manyToMany, through, oneOf, auto, relations found in buildJson, loading, attach / detach
@@ -43,6 +43,7 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` (models, reads, writes) pl
 - [Schema and migrations](doc/schema.md)
 - [Sync](doc/sync.md)
 - [Accounts](doc/accounts.md): several signed-in users, each with its own files
+- [Spaces](doc/spaces.md): databases of a package apart from the app's (FluentSpace), addGroups / addProviders at run time
 - [Performance](doc/performance.md)
 - [Security](doc/security.md): SQL injection, raw SQL with `?`, the sqlValues / sqlInjection checks, data in logs
 - [Errors and logging](doc/errors-and-logging.md)

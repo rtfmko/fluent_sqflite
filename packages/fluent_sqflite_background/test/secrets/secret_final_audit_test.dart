@@ -102,7 +102,14 @@ void main() {
     return db;
   }
 
-  Future<SecretStoreCore> other(FluentKeyProvider p, {bool app = false}) async => SecretStoreCore.open(await raw(), p, app: app);
+  /// A connection as the store opens it (it waits for a busy file).
+  Future<Database> store() async {
+    final Database db = await SecretStoreCore.openFile(file());
+    others.add(db);
+    return db;
+  }
+
+  Future<SecretStoreCore> other(FluentKeyProvider p, {bool app = false}) async => SecretStoreCore.open(await store(), p, app: app);
 
   group('core', () {
     test('update repairs a values table dropped from outside instead of waiting for itself', () async {

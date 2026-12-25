@@ -26,16 +26,18 @@ hint and continue, never crash the host app, no destructive self-healing, docume
 - [ ] D6 with a real workmanager worker (another process) on Android and iOS: what `runSync` returns while the app holds the file.
 - [ ] `FluentBenchmark` and the probes on a real iPhone in a profile build (the simulator is done); compare with the simulator (`doc/device_performance_ios.md`).
 - [ ] Tuner levers (gain of auto indexes, memory give-back, frame-rate budget) and analyzer thresholds (false positives) on real workloads, Android and iOS.
+- [ ] `FluentWake.whenPending` on a real iPhone: the refresh task is set before the first unsent change and cancelled by the run that sent the last one
+      (the simulator refuses BGTask requests; checked there only with `runNow` and in tests with a fake waker).
 
 ### Planned
-- [ ] **dev.8.4 (sync and background, after the device probes):** Android: read a row over the 2 MB window in chunks for the push of a syncable table and for
-      the before / after rows of an event route (`KNOWN_BUGS.md`); a paged `watchRemote` with `mirror` / `replace` keeps the answered keys in a temporary table instead of memory;
-      the secrets store item below.
-- [ ] dev.8.4: the secrets store (`fluent_sqflite_background`) keeps its own busy loop (100 ms native, Dart retries up to 10 s) and opens without `busyKey`: move it to `FluentBusyWait`.
 - [ ] Device-verify `INSERT ... RETURNING` through `execute` (a query now) on Android, and `FluentDb.backup` on a device (see "dev.11: backup / restore").
 - [ ] **Release** (nothing happens without the owner's word), in this order: iPhone day, then the first green `ci.yml` and `fuzz.yml` on GitHub, then RTFM's guide review,
       then the version bump to 2.0.0 (library and both packages; `2.0.0-dev.N` to `2.0.0`, path dependencies to `fluent_sqflite: 2.0.0`, the test package the exact version,
       remove `publish_to: none`), the CHANGELOG heading with a short summary on top; publish the library first, then the packages.
+- [ ] **dev.9, first:** no wait after a crash or a kill (agreed 2026-12-25). Today the claim of a dead background run holds the next sync up to 1 min
+      (saves and reads go on). The claim names its process; when that process is surely gone, the next one takes over at once; when in doubt it waits as
+      today (two syncs at a time are worse than a minute). Check first what Android and iOS reliably show about another process (a pid used again, a reboot,
+      a worker in a process of its own), and repeat the kill and crash trials on the emulators.
 - [ ] **dev.9:** offline-first (limits A8, B3, C6, D1).
 - [ ] **dev.10 / dev.10.1:** not written down in this repository yet (the plan file is outside it): fill in from the plan.
 - [ ] Write path: move the match-key / outcome loops of `_writeRows` before `BEGIN` (they run inside the transaction now); many-to-many saves with the same owner share lists repeated per owner (measure first).

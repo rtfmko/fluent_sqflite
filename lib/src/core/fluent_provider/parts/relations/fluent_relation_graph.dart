@@ -162,6 +162,7 @@ void _buildFluentRelationGraph(
       }
       final List<FluentProvider> targets = byModel[r.childType] ?? const [];
       if (targets.isEmpty) {
+        _refuseOtherSpace(owner, r, r.childType);
         skip(owner, r, 'no provider for ${r.childType} in this database.', 'Add the provider of ${r.childType} to the same FluentGroup as ${owner.runtimeType}.');
         continue;
       }
@@ -179,6 +180,7 @@ void _buildFluentRelationGraph(
       if (r.linkModel != null) {
         final List<FluentProvider> vias = byModel[r.linkModel] ?? const [];
         if (vias.length != 1) {
+          if (vias.isEmpty) _refuseOtherSpace(owner, r, r.linkModel!);
           skip(
             owner,
             r,
@@ -495,6 +497,17 @@ List<String> _oneOfColumns(String name, FluentProvider target) {
   return keys.length == 1 ? ['${prefix}_id'] : [for (final String k in keys) '${prefix}_$k'];
 }
 
+/// Fails when [target], a model [relation] of [owner] needs and its database does not store, belongs to another space: a
+/// reference cannot leave the database, and skipping the relation would hide that it never works.
+void _refuseOtherSpace(FluentProvider owner, FluentRelation relation, Type target) {
+  final FluentSpace? other = FluentDbInternals.otherSpaceOf(target, owner.dbNameOrNull ?? '');
+  if (other == null) return;
+  throw FluentRelationException(
+    'Relation "${relation.name}" of "${owner.tableName}" points to $target, which is stored in ${other.name.isEmpty ? 'the databases of the app' : 'the space "${other.name}"'}; a relation cannot leave its database.',
+    hint: 'Store the id of the $target as a plain column of ${owner.modelType} and read the model with its own call.',
+  );
+}
+
 /// Validates a [FluentRelation.oneOf] declaration: every type needs exactly one provider.
 _Declaration? _oneOfDeclaration(FluentProvider owner, FluentRelation r, Map<Type, List<FluentProvider>> byModel, void Function(FluentProvider, FluentRelation, String, String) skip) {
   if (r.types.isEmpty) {
@@ -505,6 +518,7 @@ _Declaration? _oneOfDeclaration(FluentProvider owner, FluentRelation r, Map<Type
   for (final Type t in r.types) {
     final List<FluentProvider> providers = byModel[t] ?? const [];
     if (providers.length != 1) {
+      if (providers.isEmpty) _refuseOtherSpace(owner, r, t);
       skip(
         owner,
         r,

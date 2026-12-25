@@ -81,7 +81,7 @@ void main() {
     expect((await notes.watchSyncStatus().first).state, FluentSyncState.idle);
   });
 
-  test('cancel between pages: earlier pages stay stored, since does not move, the next sync starts over', () async {
+  test('cancel between pages: earlier pages stay stored, since does not move, the next sync goes on there', () async {
     final FluentCancelToken token = FluentCancelToken();
     final List<int> pages = [];
     final FluentSyncResult<CNote> r = await notes.syncWithServer(
@@ -108,7 +108,7 @@ void main() {
       },
     );
     expect(again.isSuccess, isTrue);
-    expect(cursors, [null], reason: 'starts from the first page');
+    expect(cursors, [1], reason: 'goes on after the last stored page (dev.8.4)');
     expect(await notes.lastPull(), isNotNull);
   });
 

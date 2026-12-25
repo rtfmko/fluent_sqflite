@@ -167,8 +167,9 @@ void main() {
       await items.save(Item.of(id: 1));
       await items.save(Item.of(id: 2, timeToLive: const Duration(hours: 2)));
       final List<Map<String, Object?>> rows = await rawRows();
-      expect(rows.first.keys.toSet(), {...modelFields, '_fs_metadata', 'expiry_date', 'created_at', 'updated_at', 'deleted_at', 'sync_version', 'synced_version', 'sync_changed_at'}, reason: 'G29: no other column appears');
+      expect(rows.first.keys.toSet(), {...modelFields, '_fs_metadata', 'expiry_date', 'created_at', 'updated_at', 'deleted_at', 'sync_version', 'synced_version', 'sync_changed_at', 'sync_mark'}, reason: 'G29: no other column appears');
       expect(rows[0]['sync_changed_at'], isA<int>().having((v) => v, 'a local save waits since its write', greaterThan(0)));
+      expect(rows[0]['sync_mark'], isA<int>());
       expect(rows[0]['expiry_date'], isNull, reason: 'G29: no timeToLive, no expiry');
       expect(rows[1]['expiry_date'], isA<int>());
       expect(rows[1]['expiry_date'] as int, greaterThan(DateTime.now().millisecondsSinceEpoch), reason: 'the expiry lies in the future');
@@ -195,7 +196,7 @@ void main() {
           continue;
         }
         final Set<String> changed = {for (final String k in before[i].keys) if ('${before[i][k]}' != '${after[i][k]}') k};
-        expect(changed.difference({'qty', 'updated_at', 'sync_version'}), isEmpty, reason: 'G29: a patch of qty changed $changed');
+        expect(changed.difference({'qty', 'updated_at', 'sync_version', 'sync_mark'}), isEmpty, reason: 'G29: a patch of qty changed $changed');
         expect(after[i]['qty'], 99);
       }
 
@@ -206,7 +207,7 @@ void main() {
       for (int i = 0; i < mid.length; i++) {
         final Set<String> changed = {for (final String k in mid[i].keys) if ('${mid[i][k]}' != '${after[i][k]}') k};
         if (mid[i]['id'] == 2) {
-          expect(changed.difference({'note', 'updated_at', 'sync_version'}), isEmpty, reason: 'G29: updateById changed $changed');
+          expect(changed.difference({'note', 'updated_at', 'sync_version', 'sync_mark'}), isEmpty, reason: 'G29: updateById changed $changed');
           expect(after[i]['note'], 'edited');
         } else {
           expect(changed, isEmpty, reason: 'G29: updateById(2) changed row ${mid[i]['id']}');
@@ -218,7 +219,7 @@ void main() {
       for (int i = 0; i < beforeWhere.length; i++) {
         final Set<String> changed = {for (final String k in beforeWhere[i].keys) if ('${beforeWhere[i][k]}' != '${after[i][k]}') k};
         if ((beforeWhere[i]['qty'] as int) >= 5) {
-          expect(changed.difference({'qty', 'flag', 'updated_at', 'sync_version'}), isEmpty, reason: 'G29: updateWhere changed $changed');
+          expect(changed.difference({'qty', 'flag', 'updated_at', 'sync_version', 'sync_mark'}), isEmpty, reason: 'G29: updateWhere changed $changed');
           expect(after[i]['flag'], 0);
         } else {
           expect(changed, isEmpty, reason: 'G29: updateWhere changed a row that does not match: ${beforeWhere[i]['id']}');

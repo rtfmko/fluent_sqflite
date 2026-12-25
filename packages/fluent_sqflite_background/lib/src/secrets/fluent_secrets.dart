@@ -10,7 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 
 // ignore: implementation_imports
-import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClock, FluentDbInternals, FluentClockTimer, FluentException, FluentIssueKind, FluentLifecycleHooks, FluentLog, FluentQueryException;
+import 'package:fluent_sqflite/src/internal.dart' show FluentArgumentException, FluentClock, FluentDbInternals, FluentClockTimer, FluentErrorCode, FluentException, FluentIssueKind, FluentLifecycleHooks, FluentLog, FluentQueryException, FluentSpace;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 import 'package:sqflite/sqflite.dart';
@@ -73,7 +73,8 @@ final class FluentSecretEntry {
 /// Open it in `main` ([open]: the app makes the key on the first start); a background task opens it itself through
 /// `FluentBackgroundSync.handleTasks` and never makes a key. Every value belongs to an account ([account]; the static
 /// calls use [main]). The store lives apart from the app's databases: `FluentDb.close` / `restart` never touch it;
-/// deleting a FluentDb account removes its values (never [main]); [reset] and [deleteStore] clear the whole store.
+/// deleting a FluentDb account removes its values (never [main]); [reset] and [deleteStore] clear the secrets of the app, or
+/// those of one space.
 ///
 /// ```dart
 /// await FluentSecrets.open();
@@ -117,6 +118,12 @@ abstract final class FluentSecrets {
   /// by value) closes the store and opens it with them. Returns the state: anything but `ready` is also reported as an
   /// issue.
   static Future<FluentSecretsState> open({FluentKeyProvider? keyProvider, FluentSecretsConfig config = const FluentSecretsConfig(), String? directory}) async {
+    // The app opens the store while a task runs in its isolate: the store is the app's from now on.
+    final bool takenBack = _background && _tasks > 0 && !_insideTask;
+    if (takenBack) {
+      _background = false;
+      _restoreApp = null; // the end of the task puts nothing back over the settings below
+    }
     final bool reopen = _opening != null && (!_sameProvider(keyProvider, _provider) || directory != _directory || config.keepLostFor != _config.keepLostFor);
     final bool timer = config.watchInterval != _config.watchInterval;
     // The settings first: a call made while the old store closes opens the new one.
@@ -139,7 +146,11 @@ abstract final class FluentSecrets {
       return c.state;
     });
     // Accounts FluentDb deleted before the store was open (e.g. a drain that ran out at start) lose their secrets now.
-    if (!_background) await FluentDbInternals.runPendingAccountRemovals();
+    if (!_background) {
+      for (final FluentSpace space in FluentDbInternals.spaces) {
+        await FluentDbInternals.runPendingAccountRemovals(space: space);
+      }
+    }
     return state;
   }
 
@@ -152,6 +163,57 @@ abstract final class FluentSecrets {
     if (_linked) return;
     _linked = true;
     FluentLifecycleHooks.accountDeleted.add(_accountDeleted);
+    FluentLifecycleHooks.spaceAccountDeleted.add(_spaceAccountDeleted);
+  }
+
+  /// The stored id of the account [id] of the space named [space]: the app's ids stay as they are, a space's carry its
+  /// name, so equal ids of an app and of its packages never meet.
+  static String _storedId(String space, String id) => space.isEmpty ? id : '\u0001$space\u0001$id';
+
+  static Future<void> _spaceAccountDeleted(String space, String id) async {
+    if (id == 'main') return; // the space's own store, like the app's below
+    final FluentSpace? own = FluentDbInternals.spaces.where((s) => s.name == space).firstOrNull;
+    if (own != null) await account(id, space: own).remove();
+  }
+
+  /// Spaces whose secrets left their previous name in this isolate, and the moves that run.
+  static final Set<String> _renamed = {};
+  static Future<void>? _renaming;
+
+  /// Brings the secrets a space kept under its `previousName` to its name, before any other call of this isolate reads
+  /// them. Each account moves in one transaction ([SecretStoreCore.moveAccount]).
+  /// The app only, like the move of the files.
+  static Future<void> _takeRenamed(SecretStoreCore core) async {
+    if (_background || _insideTask) return;
+    while (_renaming != null) {
+      await _renaming;
+    }
+    final List<FluentSpace> todo = [
+      for (final FluentSpace s in FluentDbInternals.spaces)
+        // A space that is there under its own name keeps what is its own.
+        if ((s.previousName ?? '').isNotEmpty && !_renamed.contains(s.name) && !FluentDbInternals.spaces.any((o) => o.name == s.previousName)) s,
+    ];
+    if (todo.isEmpty) return;
+    final Completer<void> done = Completer<void>();
+    _renaming = done.future;
+    try {
+      final List<String> all = await core.accounts();
+      for (final FluentSpace s in todo) {
+        final String old = _storedId(s.previousName!, '');
+        bool ready = true;
+        for (final String id in all) {
+          if (!id.startsWith(old)) continue;
+          if (!await core.moveAccount(id, _storedId(s.name, id.substring(old.length)))) {
+            ready = false; // the key is not there now: tried again by a later call
+            break;
+          }
+        }
+        if (ready && core.state == FluentSecretsState.ready) _renamed.add(s.name);
+      }
+    } finally {
+      _renaming = null;
+      done.complete();
+    }
   }
 
   static Future<void> _accountDeleted(String id) async {
@@ -195,13 +257,34 @@ abstract final class FluentSecrets {
   /// (`FluentDb.signOut()` with its data, `removeAccount`, the end of a drain, `moveAccount` from it) removes its
   /// secrets too. A signed-out account that still sends its changes keeps them until its drain ends, so its routes (and
   /// a background task) can still read its token.
-  static FluentSecretStore account(String id) => FluentSecretStore._(id);
+  ///
+  /// A package with a [FluentSpace] passes it as [space]: its ids are its own, also when the app or another package uses
+  /// the same ones, and `account('main', space: db)` is its store for values of no account.
+  ///
+  /// The secrets of a space are reached only with its object: an [id] that spells the stored form of one is refused.
+  static FluentSecretStore account(String id, {FluentSpace? space}) {
+    if (space == null || space.name.isEmpty) {
+      if (id.startsWith('\u0001')) {
+        throw FluentLog.raise(
+          FluentArgumentException('account id', 'it starts with a SOH (\\u0001) character, which marks the secrets of a space.', hint: "Pass the app's user id. Secrets of a FluentSpace are reached with its object: FluentSecrets.account(id, space: db)."),
+          tag: 'FluentSecrets',
+        );
+      }
+    }
+    return FluentSecretStore._(id, space);
+  }
 
   /// The account the static calls use: `account('main')`.
   static FluentSecretStore get main => const FluentSecretStore._('main');
 
-  /// The ids of the accounts that have a store.
-  static Future<List<String>> accounts() => _use((SecretStoreCore c) => c.accounts());
+  /// The ids of the accounts that have a store: the app's, or those of [space].
+  static Future<List<String>> accounts({FluentSpace? space}) => _use((SecretStoreCore c) async {
+    final String own = _storedId(space?.name ?? '', '');
+    return [
+      for (final String id in await c.accounts())
+        if (own.isEmpty ? !id.startsWith('\u0001') : id.startsWith(own)) id.substring(own.length),
+    ];
+  });
 
   /// The state now (a call out of a state that is not `ready` tries again).
   static Future<FluentSecretsState> state() => _use((SecretStoreCore c) async {
@@ -221,10 +304,12 @@ abstract final class FluentSecrets {
     if (to != null) _provider = to;
   }
 
-  /// Forgets every key, account and value: a new key, an empty store that goes on working. Sessions end. The app
-  /// only: in a background task it does nothing (a warning).
-  static Future<void> reset() async {
+  /// Forgets every account, value and import of the app, or of [space] when it is passed; the store goes on working and
+  /// sessions of them end. Other spaces keep theirs. While no space has secrets in the store, the app's reset also
+  /// makes a new key. In a background task it does nothing (a warning).
+  static Future<void> reset({FluentSpace? space}) async {
     if (_ignoredInBackground('reset') || _ignoredInCall('reset')) return;
+    if (await _sharedWithSpaces(space)) return _resetSpace(space);
     try {
       // Alone: the calls running end first (a reset under them would drop the key they use), new ones wait.
       await _exclusive(
@@ -239,11 +324,44 @@ abstract final class FluentSecrets {
     }
   }
 
-  /// Deletes the whole store: every account, the file (with its WAL and journal) and the provider's key. The next
-  /// call opens a new store (the app makes a new key). For "delete my data" flows. `FluentDb.deleteDatabases()` never
-  /// deletes the store (only the values of the accounts it deletes). The app only: in a background task it does nothing (a warning).
-  static Future<void> deleteStore() async {
+  /// Whether a reset of [space] (`null`: the app) must leave secrets of others in the store: always for a space, for
+  /// the app when a space has secrets there.
+  static Future<bool> _sharedWithSpaces(FluentSpace? space) async {
+    if (space != null && space.name.isNotEmpty) return true;
+    final bool? holds = await SecretStoreCore.holdsSpaces(await _path());
+    if (holds != null) return holds;
+    if (FluentDbInternals.spaces.every((s) => s.name.isEmpty)) return false;
+    throw FluentLog.raise(
+      FluentQueryException(
+        'The secrets store cannot be read now, and it may hold secrets of a package (FluentSpace); nothing was deleted.',
+        hint: 'Try again. When it never opens, FluentSecrets.deleteWholeStore() starts over for the app and every space.',
+      ),
+      tag: 'FluentSecrets',
+    );
+  }
+
+  /// Ends every account of [space] (`null`: the app). Not alone like a reset of the whole store: the calls of others go on.
+  static Future<void> _resetSpace(FluentSpace? space) async {
+    for (final String id in await _use((SecretStoreCore c) => c.resetSpace(_storedId(space?.name ?? '', '')))) {
+      _signOuts[id] = (_signOuts[id] ?? 0) + 1;
+      _changed(id);
+    }
+  }
+
+  /// Deletes the secrets of the app for "delete my data" flows, or those of [space] when it is passed. Other spaces keep
+  /// theirs. While no space has secrets in the store, the app's call deletes it like [deleteWholeStore]; else the same as
+  /// [reset]. In a background task it does nothing (a warning).
+  static Future<void> deleteStore({FluentSpace? space}) async {
     if (_ignoredInBackground('deleteStore') || _ignoredInCall('deleteStore')) return;
+    return await _sharedWithSpaces(space) ? _resetSpace(space) : deleteWholeStore();
+  }
+
+  /// Deletes the whole store, for the app and every space: every account, the file (with its WAL and journal, and
+  /// damaged ones moved aside) and the provider's key. The next call opens a new store (the app makes a new key). For the app only, never for a package:
+  /// the way out of a store that stays broken, or of an app that must leave nothing. `FluentDb.deleteDatabases()` never
+  /// deletes the store (only the values of the accounts it deletes). In a background task it does nothing (a warning).
+  static Future<void> deleteWholeStore() async {
+    if (_ignoredInBackground('deleteWholeStore') || _ignoredInCall('deleteWholeStore')) return;
     try {
       // Alone: a call made meanwhile waits and opens the new store after the key was forgotten (else the forget
       // would drop the key that call made).
@@ -264,6 +382,14 @@ abstract final class FluentSecrets {
           for (final String suffix in ['', '-wal', '-shm', '-journal']) {
             final File f = File('${store.path}$suffix');
             if (f.existsSync()) await f.delete();
+          }
+          // Damaged stores moved aside earlier ([_moveAside]), with their WAL and journal.
+          final File file = File(store.path);
+          final String aside = '${file.uri.pathSegments.last}.corrupt-';
+          if (file.parent.existsSync()) {
+            for (final FileSystemEntity f in file.parent.listSync()) {
+              if (f is File && f.uri.pathSegments.last.startsWith(aside)) await f.delete();
+            }
           }
         } on FileSystemException catch (e, st) {
           throw FluentLog.raise(
@@ -325,7 +451,7 @@ abstract final class FluentSecrets {
   // ------------------------------------------------------------------------------------------------ inside --
 
   static bool _ignoredInBackground(String call) {
-    if (!_background) return false;
+    if (!_background && !_insideTask) return false;
     FluentLog.issue(
       FluentIssueKind.ignoredCall,
       'FluentSecrets.$call() was called in a background task and did nothing.',
@@ -350,10 +476,13 @@ abstract final class FluentSecrets {
     return true;
   }
 
-  static final Object _callZone = Object(), _exclusiveZone = Object();
+  static final Object _callZone = Object(), _exclusiveZone = Object(), _taskZone = Object();
   static Future<void>? _busy;
 
   static bool get _insideCall => Zone.current[_callZone] == true;
+
+  /// Called by the code of a background task ([secretsForTask]), also of one in the app's isolate.
+  static bool get _insideTask => Zone.current[_taskZone] == true;
 
   /// Runs [f] alone ([reset], [deleteStore]): new calls wait until it ends (calls made by [f] itself and by calls
   /// already running do not).
@@ -417,7 +546,13 @@ abstract final class FluentSecrets {
       );
     }
     try {
-      return await runZoned(() => core.inCall(() => f(core)), zoneValues: {_callZone: true});
+      return await runZoned(
+        () => core.inCall(() async {
+          await _takeRenamed(core);
+          return f(core);
+        }),
+        zoneValues: {_callZone: true},
+      );
     } on FluentException catch (e, st) {
       Error.throwWithStackTrace(FluentLog.raise(e, tag: 'FluentSecrets'), st);
     } on DatabaseException catch (e, st) {
@@ -447,7 +582,7 @@ abstract final class FluentSecrets {
     SecretStoreCore core;
     try {
       core = await _openCore(path, provider);
-    } on DatabaseException catch (e) {
+    } catch (e) {
       if (!_isCorrupt(e)) rethrow;
       await _moveAside(path, 'SQLite reports it as damaged', error: e);
       core = await _openCore(path, provider);
@@ -465,7 +600,7 @@ abstract final class FluentSecrets {
   }
 
   static Future<SecretStoreCore> _openCore(String path, FluentKeyProvider provider) async {
-    final Database db = await FluentLifecycleHooks.openConnection(path);
+    final Database db = await SecretStoreCore.openFile(path);
     try {
       return await SecretStoreCore.open(db, provider, app: !_background && _opened, keepLostFor: _config.keepLostFor, onState: _states.add);
     } catch (_) {
@@ -484,7 +619,10 @@ abstract final class FluentSecrets {
     }
   }
 
-  static bool _isCorrupt(DatabaseException e) {
+  /// Whether [e] says that the file is damaged: SQLite's own error, or the library's (its check before an Android open).
+  static bool _isCorrupt(Object e) {
+    if (e is FluentException) return e.code == FluentErrorCode.databaseCorrupt;
+    if (e is! DatabaseException) return false;
     final int code = (e.getResultCode() ?? 0) & 0xff;
     return code == 11 || code == 26 || '$e'.contains('malformed') || '$e'.contains('not a database');
   }
@@ -611,6 +749,29 @@ void Function() secretsInBackground({FluentKeyProvider? keyProvider, String? dir
   };
 }
 
+/// Runs [task], a background task of this isolate, with its secrets: a store the app has opened here (iOS runs one-off
+/// tasks in the app's isolate) is used as it is and left open; else the store is the task's own ([secretsInBackground]
+/// with [keyProvider] and [directory]) and is closed when the task ends.
+Future<R> secretsForTask<R>(Future<R> Function() task, {FluentKeyProvider? keyProvider, String? directory}) async {
+  _tasks++;
+  try {
+    Future<R> run() => runZoned(task, zoneValues: {FluentSecrets._taskZone: true});
+    if (FluentSecrets._opened && !FluentSecrets._background) return await run();
+    await FluentSecrets.close(); // opened by a call before `open`: with other settings than the task's
+    final void Function() restore = secretsInBackground(keyProvider: keyProvider, directory: directory);
+    try {
+      return await run();
+    } finally {
+      if (FluentSecrets._background) await FluentSecrets.close(); // else the app opened it meanwhile
+      restore();
+    }
+  } finally {
+    _tasks--;
+  }
+}
+
+/// The tasks running now ([secretsForTask]).
+int _tasks = 0;
 int _backgroundRuns = 0;
 void Function()? _restoreApp;
 
@@ -634,7 +795,9 @@ Future<void> secretsResetForTests() async {
   FluentSecrets._appPaused = false;
   FluentSecrets._busy = null;
   FluentLifecycleHooks.accountDeleted.remove(FluentSecrets._accountDeleted);
+  FluentLifecycleHooks.spaceAccountDeleted.remove(FluentSecrets._spaceAccountDeleted);
+  FluentSecrets._renamed.clear();
   FluentSecrets._linked = false;
-  _backgroundRuns = 0;
+  _tasks = _backgroundRuns = 0;
   _restoreApp = null;
 }

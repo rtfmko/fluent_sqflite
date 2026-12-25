@@ -116,15 +116,20 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
       await _claim();
       await _refreshFromOtherIsolates();
       if (!_foreground || _stopped) return; // paused again meanwhile: the pause stopped the timers, they stay off
+      for (final _Route r in _routes) {
+        r.retryAt = r.throttledUntil; // the user is back: a failed route does not wait out its pause (a server's own wait it does)
+      }
       _startForegroundTimers();
       unawaited(run(pull: true));
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden || state == AppLifecycleState.detached) {
       if (!_foreground) return;
       _foreground = false;
-      // Going away: what waits goes now; then nothing runs (and the claim runs out) until the app comes back.
+      // Going away: what waits goes now; then nothing runs until the app comes back, and the claim is given back (a
+      // background worker may start at once).
       await run(force: true);
       if (_foreground) return; // back meanwhile: the resume started the timers, they stay on
       _stopForegroundTimers();
+      await _releaseInBackground();
       await _rememberDataVersions();
     }
   }
@@ -213,11 +218,11 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
     if (_online == false) {
       final int pending = await _pendingTotal();
       if (pending == 0) return null;
-      final int wait = math.min(setup.offlineRetry.inMilliseconds * (1 << math.min(_offlineTries, 10)), _maxOfflineWait.inMilliseconds);
+      final int wait = math.min(setup.offlineRetry.inMilliseconds * (1 << math.min(_offlineTries, 10)), _maxPause.inMilliseconds);
       return now + wait;
     }
     for (final _Route r in _routes) {
-      if (r.needsAttention || r.gone) continue;
+      if (r.needsAttention || r.gone || FluentSyncEngine._silent(r)) continue;
       final FluentRoute route = r.route;
       final ({int count, int oldest, int newest}) w;
       r.changedSince = 0; // before the look: a change it may miss is counted again

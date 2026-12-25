@@ -46,6 +46,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
     final List<String> match = conflictOn ?? keys.toList();
     // Event routes (sync engine 2): the changes of this write become outbox entries in its transaction.
     if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturingRows(ex, rows, match, () => _writeRows(ex, rows, strategy, conflictOn: conflictOn, calls: calls));
+    if (!synced && (_syncColumns != null || _eventCaptures[this] != null)) await _announceUnsent();
     // FluentSingle: one row per call, the calls of a merged batch one after another ([single]: already prepared).
     if (_single && !single) {
       final List<_WrittenRow> written = [];
@@ -77,7 +78,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
     // Which row is written for each distinct match value.
     final List<String?> matchKeys = List<String?>.filled(n, null);
     final Map<String, int> writer = {};
-    final _FluentSlicer slicer = _FluentSlicer(n, budgetFactor: FluentProviderInternals.phaseBudgetFactor); // 100 000 rows of keys were one 200 ms block of the UI isolate
+    final _FluentSlicer slicer = _FluentSlicer(_globalConfig, n, budgetFactor: FluentProviderInternals.phaseBudgetFactor); // 100 000 rows of keys were one 200 ms block of the UI isolate
     for (int i = 0; i < n; i++) {
       await slicer.tick();
       final List<Object?> values = [for (final String c in match) rows[i][c]];
@@ -206,7 +207,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
     }
 
     if (toUpdate.isNotEmpty) {
-      final _SlicedBatch updates = _SlicedBatch(ex, toUpdate.length, keepResults: true);
+      final _SlicedBatch updates = _SlicedBatch(_globalConfig, ex, toUpdate.length, keepResults: true);
       // patch: the type tags of the patched fields are merged into the stored ones afterwards (see _mergePatchTags).
       const String meta = _metadataColumn;
       final bool patch = strategy == FluentSaveStrategy.patch;
@@ -265,15 +266,15 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
       // Results (row ids) are only read back when a generated key is needed: skipping them saves a lot on big batches.
       final bool rowIdKey = !hasCompositeKey && primaryKeyColumns.first.type == FluentDbDataType.integer;
       final bool needIds = rowIdKey && toInsert.any((i) => ids[i] == null);
-      final _SlicedBatch inserts = _SlicedBatch(ex, toInsert.length, keepResults: needIds);
-      final ({String version, String synced, String changed})? sync = _syncColumns;
+      final _SlicedBatch inserts = _SlicedBatch(_globalConfig, ex, toInsert.length, keepResults: needIds);
+      final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
       final _StatementCache cache = _StatementCache();
       final String table = tableName.quotedIdentifier;
       for (final int i in toInsert) {
         final Map<String, Object?> row = {
           ...rows[i],
           if (times != null) ...{times.created: now, times.updated: now},
-          if (sync != null) ...{sync.version: 1, sync.synced: synced ? 1 : 0, sync.changed: synced ? 0 : now},
+          if (sync != null) ...{sync.version: 1, sync.synced: synced ? 1 : 0, sync.changed: synced ? 0 : now, sync.mark: synced ? null : _FluentCrudHelper._newMark()},
         };
         if (row.isEmpty) {
           inserts.batch.insert(table, row);
@@ -435,7 +436,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
   Future<Map<String, Object?>> _existingByMatch(DatabaseExecutor ex, List<String> match, List<Map<String, dynamic>> rows, {FluentFilter? scope, Map<String, Object?>? expired}) async {
     final Map<String, Object?> found = {};
     if (rows.isEmpty) return found;
-    final _FluentSlicer slicer = _FluentSlicer(rows.length, budgetFactor: FluentProviderInternals.phaseBudgetFactor);
+    final _FluentSlicer slicer = _FluentSlicer(_globalConfig, rows.length, budgetFactor: FluentProviderInternals.phaseBudgetFactor);
     final String expiry = _expiryColumn.quotedIdentifier;
     final List<String> columns = [
       ...{...keyColumnNames, ...match}.toList().quotedAll,
@@ -528,7 +529,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _injectKeys(List<FluentStorable> items, List<_WrittenRow> written) async {
     if (hasCompositeKey) return;
     final String key = primaryKeyColumns.first.name;
-    final _FluentSlicer slicer = _FluentSlicer(items.length, budgetFactor: FluentProviderInternals.phaseBudgetFactor); // `buildJson` is called again for every item here
+    final _FluentSlicer slicer = _FluentSlicer(_globalConfig, items.length, budgetFactor: FluentProviderInternals.phaseBudgetFactor); // `buildJson` is called again for every item here
     for (int i = 0; i < items.length; i++) {
       await slicer.tick();
       final Object? stored = written[i].$2;
@@ -550,8 +551,8 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
   /// Why [column] cannot be set by a field update (a column the library keeps), or `null` when it can.
   String? _libraryColumnHint(String column) {
     if (column == _softDeleteColumn) return 'Use delete() / deleteWhere() to move rows to the trash and trash.restore() / trash.restoreWhere() to bring them back.';
-    final ({String version, String synced, String changed})? sync = _syncColumns;
-    if (sync != null && (column == sync.version || column == sync.synced || column == sync.changed)) {
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
+    if (sync != null && (column == sync.version || column == sync.synced || column == sync.changed || column == sync.mark)) {
       return 'Sync versions are kept by the library: every local write marks the row changed, syncWithServer marks it pushed.';
     }
     if (column == _expiryColumn) return "The expiry comes from the model's timeToLive: save the model again to renew it; clearExpired() removes expired rows.";

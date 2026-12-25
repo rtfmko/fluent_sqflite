@@ -59,14 +59,14 @@ void main() {
   StreamSubscription<FluentIssue>? listener;
 
   setUp(() async {
-    await FluentSecrets.deleteStore();
+    await FluentSecrets.deleteWholeStore();
     issues.clear();
     listener = FluentDb.onIssue().listen(issues.add);
   });
 
   tearDown(() async {
     await listener?.cancel();
-    await FluentSecrets.deleteStore();
+    await FluentSecrets.deleteWholeStore();
   });
 
   testWidgets('the platform key works: write, close, read again, rotate, delete', (WidgetTester tester) async {
@@ -83,6 +83,24 @@ void main() {
     expect(File(await _storePath()).existsSync(), isFalse);
     expect(await _hasKeys(), isFalse, reason: 'deleteStore forgets the platform key');
     expect(await FluentSecrets.read('token'), isNull);
+  });
+
+  testWidgets('secrets of a package: the calls of the app and of the package clear only their own', (WidgetTester tester) async {
+    await FluentSecrets.open();
+    final FluentSpace pack = FluentSpace('secrets_pack');
+    await FluentSecrets.write('k', 'app');
+    await FluentSecrets.account('main', space: pack).write('k', 'pack');
+    await FluentSecrets.deleteStore();
+    expect(await FluentSecrets.read('k'), isNull);
+    await FluentSecrets.close();
+    expect(await FluentSecrets.account('main', space: pack).read('k'), 'pack', reason: 'the file and the platform key stay');
+    await FluentSecrets.write('k', 'app');
+    await FluentSecrets.reset(space: pack);
+    expect(await FluentSecrets.account('main', space: pack).read('k'), isNull);
+    expect(await FluentSecrets.read('k'), 'app');
+    await FluentSecrets.deleteWholeStore();
+    expect(await _hasKeys(), isFalse);
+    expect(File(await _storePath()).existsSync(), isFalse);
   });
 
   testWidgets('a background isolate reads what the app wrote with the same platform key and makes none', (WidgetTester tester) async {

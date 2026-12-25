@@ -8,6 +8,8 @@ import 'dart:io';
 import 'package:fluent_sqflite/src/internal.dart';
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common/sqflite_logger.dart';
 
 import '../../helpers/schema_models.dart';
 
@@ -132,6 +134,23 @@ void main() {
     expect(await notes.pluck<String>('body', orderBy: 'id'), texts);
     expect([for (final Map<String, Object?> m in await notes.findMaps(orderBy: 'id')) m['body']], texts);
     expect(db.issues.where((i) => i.kind == FluentIssueKind.precisionLost), isEmpty);
+  });
+
+  test('a factory wrapped by the app: with FluentConfig.escapeNul the text is whole on iOS and macOS', () async {
+    final DatabaseFactory own = databaseFactory;
+    addTearDown(() {
+      databaseFactory = own;
+      FluentDb.configure(const FluentConfig());
+    });
+    // ignore: experimental_member_use (sqflite's own logging factory, what an app would use)
+    databaseFactory = SqfliteDatabaseFactoryLogger(own, options: SqfliteLoggerOptions(log: (_) {}));
+    await open('nul_wrapped');
+    expect(FluentSqlSanitizer.nulCutsText, isFalse, reason: 'the library cannot see what is behind the wrapper');
+    FluentDb.configure(const FluentConfig(escapeNul: true));
+    await notes.save(notes.row({'id': 1, 'body': 'a\u0000b'}));
+    expect(await stored(1), Platform.isIOS || Platform.isMacOS ? 'a\uE0000b\uE000\uE001' : 'a\u0000b');
+    expect((await notes.findById(1))?.values['body'], 'a\u0000b');
+    expect(await notes.find(where: FluentFilter.eq('body', 'a\u0000b')), hasLength(1));
   });
 
   test('texts without a NUL are stored unchanged and carry no metadata, the escape character included', () async {

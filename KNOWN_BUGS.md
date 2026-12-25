@@ -22,6 +22,27 @@ None.
   `DatabaseErrorHandler` deletes the file (sqflite gives no way to set another one for a writable connection). The same
   holds for damage that happens while the database is open. The header, the size and the schema are always checked, and
   the read connections never delete. Test: `db/android_corrupt_file_test.dart`.
+- iOS: a one-off background run (`FluentBackgroundSync.syncWhenOnline`) that was skipped or failed is not tried again:
+  workmanager runs it once in the app's isolate. The app's auto sync and the periodic task send what is left.
+- A device that loses power (not an app that is killed or crashes) can lose the last commits, new saves included: in WAL mode with
+  `synchronous = NORMAL` (the default, decided 2026-12-25) SQLite writes the log to the storage only at a checkpoint. The file stays
+  intact. `FluentSynchronous.full` per database writes every commit (`doc/models.md`). Changes the server already has are sent again
+  with the same idempotency key. Tried on an Android 16 emulator switched off during a sync: 8 of 15 sent changes went out twice, the
+  server applied each once.
+- Background: workmanager keeps one dispatcher per app. A package or plugin that calls its `initialize` itself takes the task
+  away from everybody else; call `FluentBackgroundSync.initialize` after it.
+- Background: when the app is killed within about 3 s after a background run ended, a change it wrote in that time does not
+  wake the app by itself (`FluentWake.whenPending`); the next start sets the task again.
+- `FluentSpace(previousName: '')`: a file of the app whose table names are all names of the package's group cannot be told from
+  the package's own (both were made by `FluentDb`) and moves. `doc/spaces.md` says when not to use it.
+- Accounts: after a damaged registry, databases an earlier `signIn(fresh: true)` set aside are not found again (their names come
+  from a number only the registry knew); files of an account group no longer declared that had a `directory` of its own stay after
+  the account is deleted.
+- The owner of a database file is read twice at a start that writes the mark or checks it (before the first change, and when the
+  file is claimed): two small queries per file. One read would leave a gap in which another process could claim it.
+- iOS: `FluentWake.whenPending` uses the app refresh task: the system decides when it runs, and cannot be asked to wait for a network.
+- The keys a paged `watchRemote` (`mirror` / `replace`) keeps in a temporary table are in SQLite's memory, not on disk, while
+  `FluentDbConfig.tempStoreInMemory` is on (the default).
 - The read pool has a fixed size (default 2, `readConnections`, set at start); it does not grow or shrink at run time
   (decided 2026-12-17, D2). Measured: 2 → 4 readers adds 1–3% in read-heavy loads, so the races of a resize are not worth
   a few MB. `doc/read_pool_sizing.md`.
@@ -35,9 +56,7 @@ None.
 
 - Android: a row over ~2 MB can fail with `rowTooBig` on a platform that has the `CursorWindow` limit. `find*`, `findById`,
   `findMaps`, `pluck` and relation reads re-read such a row in chunks; a raw query, a ranked search or an aggregate that
-  returns the big column cannot, and keeps the typed error. So do two internal reads of whole rows, planned for dev.8.4: the
-  push of a syncable table and the before / after rows of an event route (a row over the window cannot be pushed from
-  Android). Measured: the window is 2 MB on the Android 7.0 to 17 emulators and 3–4 MB on a Samsung S22 Ultra (Android 16);
+  returns the big column cannot, and keeps the typed error.  Measured: the window is 2 MB on the Android 7.0 to 17 emulators and 3–4 MB on a Samsung S22 Ultra (Android 16);
   the chunk path is also tested with a simulated window. Android 7.0 to 8.1 returns `null`s instead of an error; the library
   finds them (`FluentSilentWindow`), but a query on the app's own sqflite connection is not checked.
   The save reports `largeValue` from 1 MB (a value, or a row of several values).
@@ -72,11 +91,12 @@ None.
   full-text index see that form, and it sorts after other texts. A `defaultValue` with a NUL is stored that way on every
   platform (elsewhere a filter with such a text does not match it). A text the app itself writes in exactly that form reads
   back unescaped.
+- iOS / macOS: behind a wrapper of sqflite's `databaseFactory` (an app's logging factory, sqflite's own `SqfliteDatabaseFactoryLogger` too) the library cannot see that a text is cut
+  at a NUL: the app sets `FluentConfig(escapeNul: true)`.
 - Raw SQL that writes `0.0` over a `-0.0` leaves the note: the column reads back as `-0.0` until the library writes it.
 - A soft-delete stamp is `max(now, last + 1)`: after the clock goes back, a stamp can be later than now.
 - Rows a new constraint rejects go to a quarantine table; their children stay in place and are reported as
   `danglingReferences` until the parent row is moved back (the one exception to "`foreign_key_check` is empty").
-- A paged `watchRemote` with `mirror` / `replace` holds the answered keys of all pages until the last page; past 50 000 keys it reports `pageKeysHeld` (once per watch). `merge` holds none.
 - An edited `onMigrate` body cannot be detected (a running app cannot read its code).
 - A bootstrapped archive's retention starts at adoption (no older date exists).
 - `FluentException.cause` stays the raw error (its `toString` is redacted).

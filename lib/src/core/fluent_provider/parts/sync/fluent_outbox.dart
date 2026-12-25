@@ -82,9 +82,10 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     _captureDepth[this] = 1;
     try {
       await _flushValueLists(ex);
-      final List<Map<String, Object?>> before = await ex.query(tableName.quotedIdentifier, where: where.whereClause.isEmpty ? null : where.whereClause, whereArgs: _args(where));
+      final List<Map<String, Object?>> before = await _wholeRows(ex, where);
       final int n = await write();
       if (before.isEmpty) return n;
+      await _announceUnsent();
       final List<Map<String, Object?>> after = deletes ? const [] : await _rowsByStoredKeys(ex, [for (final Map<String, Object?> r in before) idFromRow(r)!]);
       await _captureChanges(ex, captures, before, after);
       return n;
@@ -98,7 +99,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   Future<void> _captureCascaded(DatabaseExecutor ex, FluentFilter where) async {
     final List<FluentEventCapture>? captures = _captures;
     if (captures == null) return;
-    final List<Map<String, Object?>> before = await ex.query(tableName.quotedIdentifier, where: where.whereClause.isEmpty ? null : where.whereClause, whereArgs: _sqlArgs(where.whereArgs));
+    final List<Map<String, Object?>> before = await _wholeRows(ex, where);
     if (before.isNotEmpty) await _captureChanges(ex, captures, before, const []);
   }
 
@@ -110,11 +111,11 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     try {
       final List<Map<String, dynamic>> keyed = [for (final Map<String, dynamic> r in rows) if (match.every((c) => r[c] != null)) r];
       final Map<String, Object?> existing = _single || keyed.isEmpty ? const {} : await _existingByMatch(ex, match, keyed);
-      final List<Map<String, Object?>> before = _single ? await ex.query(tableName.quotedIdentifier, limit: 1) : await _rowsByStoredKeys(ex, existing.values.whereType<Object>().toList());
+      final List<Map<String, Object?>> before = _single ? await _wholeRows(ex, const FluentFilter(''), limit: 1) : await _rowsByStoredKeys(ex, existing.values.whereType<Object>().toList());
       final List<_WrittenRow> written = await write();
       final List<Object> ids = [for (final _WrittenRow w in written) if (w.$2 != null && w.$1 != FluentRowOutcome.skipped) w.$2!];
       final List<Map<String, Object?>> after = _single
-          ? await ex.query(tableName.quotedIdentifier, limit: 1)
+          ? await _wholeRows(ex, const FluentFilter(''), limit: 1)
           : [
               // A skipped row is still there: without it here its entry would say "delete".
               if (written.any((w) => w.$1 == FluentRowOutcome.skipped)) ...await _rowsByStoredKeys(ex, existing.values.whereType<Object>().toList()),
@@ -134,7 +135,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     final List<Map<String, Object?>> rows = [];
     if (ids.isEmpty) return rows;
     await _forKeyChunks(ids, (FluentFilter keys) async {
-      rows.addAll(await ex.query(tableName.quotedIdentifier, where: keys.whereClause, whereArgs: _sqlArgs(keys.whereArgs)));
+      rows.addAll(await _wholeRows(ex, keys));
       return 0;
     }, stored: true);
     return rows;
@@ -144,7 +145,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     final List<Map<String, Object?>> rows = [];
     if (ids.isEmpty) return rows;
     await _forKeyChunks(ids, (FluentFilter keys) async {
-      rows.addAll(await ex.query(tableName.quotedIdentifier, where: keys.whereClause, whereArgs: _sqlArgs(keys.whereArgs)));
+      rows.addAll(await _wholeRows(ex, keys));
       return 0;
     });
     return rows;
@@ -224,8 +225,37 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     await writes.commit(noResult: true);
   }
 
+  /// The outbox records of `SELECT * FROM __fluent_outbox` + [tail] (`WHERE` / `ORDER BY` / `LIMIT`), whole. A payload is
+  /// a whole row as text: when a record does not fit into Android's window, the other columns are read first and the
+  /// payloads in chunks (a payload never changes; a record deleted meanwhile is left out).
+  @internal
+  static Future<List<Map<String, Object?>>> outboxRows(DatabaseExecutor ex, String tail, List<Object?> args) async {
+    try {
+      return await ex.rawQuery('SELECT * FROM $_outboxTable $tail', args);
+    } on DatabaseException catch (e) {
+      if (!_FluentBigRows.isRowTooBig(e)) rethrow;
+    }
+    final List<Map<String, Object?>> records = await ex.rawQuery('SELECT $_smallOutboxColumns, LENGTH(CAST(payload AS BLOB)) AS bytes FROM $_outboxTable $tail', args);
+    final int chunk = FluentProviderInternals.chunkBytes;
+    final List<Map<String, Object?>> rows = [];
+    for (final Map<String, Object?> record in records) {
+      final int? length = record['bytes'] as int?;
+      final BytesBuilder bytes = BytesBuilder(copy: false);
+      for (int start = 1; length != null && start <= length; start += chunk) {
+        final Object? part = (await ex.rawQuery('SELECT SUBSTR(CAST(payload AS BLOB), ?, $chunk) AS v FROM $_outboxTable WHERE id = ?', [start, record['id']])).firstOrNull?['v'];
+        if (part is! Uint8List) break;
+        bytes.add(part);
+      }
+      if (bytes.length == (length ?? 0)) rows.add({...record, 'payload': length == null ? null : utf8.decode(bytes.takeBytes(), allowMalformed: true)}..remove('bytes'));
+    }
+    return rows;
+  }
+
+  static const String _smallOutboxColumns =
+      'id, tbl, kind, row_key, route, version, status, attempts, created_at, last_attempt_at, next_attempt_at, sent_at, waited_ms, last_error, lease_owner, lease_until, entry_key, op, run_id';
+
   static bool _sameRow(Map<String, Object?> a, Map<String, Object?> b) {
-    const Set<String> skip = {'sync_version', 'synced_version', 'sync_changed_at', 'updated_at'};
+    const Set<String> skip = {'sync_version', 'synced_version', 'sync_changed_at', 'sync_mark', 'updated_at'};
     for (final MapEntry<String, Object?> e in a.entries) {
       if (skip.contains(e.key)) continue;
       final Object? other = b[e.key];
@@ -279,7 +309,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   Future<({int count, int oldest, int newest})> pendingWindow() => _ownTask(() => _run<({int count, int oldest, int newest})>(
     FluentDbAction.relationRead,
     data: () async {
-      final ({String version, String synced, String changed}) c = _syncColumns!;
+      final ({String version, String synced, String changed, String mark}) c = _syncColumns!;
       final String at = c.changed.quotedIdentifier;
       final Map<String, Object?> rows = (await executor.rawQuery(
         'SELECT COUNT(*) AS n, MIN($at) AS o, MAX($at) AS m FROM ${tableName.quotedIdentifier} WHERE ${c.version.quotedIdentifier} > ${c.synced.quotedIdentifier}',
@@ -301,7 +331,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
       await FluentSyncCore._ensureSyncTables(txn);
       await txn.delete(_syncStateTable, where: 'tbl = ?', whereArgs: [tableName]);
       if (keepPending) return 0;
-      final ({String version, String synced, String changed}) c = _syncColumns!;
+      final ({String version, String synced, String changed, String mark}) c = _syncColumns!;
       final int rows = await txn.rawUpdate(
         'UPDATE ${tableName.quotedIdentifier} SET ${c.synced.quotedIdentifier} = ${c.version.quotedIdentifier}, ${c.changed.quotedIdentifier} = 0 '
         'WHERE ${c.version.quotedIdentifier} > ${c.synced.quotedIdentifier}',
@@ -326,7 +356,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   String rowKeyText(Object key) => FluentSyncCore._encodeKey(key);
 
   /// The idempotency key of the state record of the row [id] at [version]: stable across retries and isolates, new
-  /// for every new change.
+  /// for every new change. [mark]: the row's `sync_mark` (`null` for a change made before the column existed).
   @internal
-  String stateEntryKey(String install, Object id, int version) => '$install:$tableName:${FluentSyncCore._encodeKey(id)}:$version';
+  String stateEntryKey(String install, Object id, int version, int? mark) => '$install:$tableName:${FluentSyncCore._encodeKey(id)}:$version${mark == null ? '' : ':$mark'}';
 }

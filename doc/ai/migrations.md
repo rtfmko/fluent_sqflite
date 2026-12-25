@@ -42,6 +42,7 @@ No longer exported: `FluentValueKind`, `FluentUpdateOperation`, `FluentRedactedE
 | `FluentProvider.isolateFromJson` (and the old `isolateFactory`) | removed (no replacement: big lists are sliced on the UI isolate) | 2.0.0-dev.7 (`isolateFactory`) | 2.0.0-dev.8.1 | `isolateFromJson`, `isolateFactory` | delete the override: `Note Function(Map<String, dynamic> json)? get isolateFromJson => Note.fromJson;` → nothing |
 | `FluentConfig.isolateMapping`, `FluentTableConfig.isolateMapping`, `FluentIsolateMapping` | removed | — | 2.0.0-dev.8.1 | `isolateMapping`, `FluentIsolateMapping` | `FluentConfig(isolateMapping: FluentIsolateMapping.always)` → `FluentConfig()`; the isolate never beat the sliced UI isolate (Samsung, iOS simulator, Windows) |
 | `FluentIssueKind.isolate`, `FluentIssueKind.isolateFallback` | removed (nothing reports them any more) | — | 2.0.0-dev.8.1 | `FluentIssueKind.isolate`, `isolateFallback` | delete the `case` / comparison; `isolate:` hint keys no longer appear |
+| `FluentIssueKind.pageKeysHeld` | deprecated (nothing reports it any more) | 2.0.0-dev.8.4 | — | `pageKeysHeld` | delete the `case` / comparison |
 
 ## Reading
 
@@ -488,3 +489,30 @@ These compile unchanged but act differently; check the code that depends on them
   old worst case: 4 tries of 5 s). A negative `busyTimeout` now falls back to `null`. The app's own main connection
   keeps sqflite's `rollbackActiveTransactionOnOpen` default (debug builds roll back a transaction a hot restart left
   open); every other connection still opens with `false` (2.0.0-dev.8).
+* Syncable tables get the column `sync_mark` (added at start, nullable, no data rewritten): a random number per local change,
+  part of the idempotency key of rows changed from now on (`...:<version>:<mark>`). A change already waiting keeps its key.
+  Code that takes the key apart must allow the extra part. A model with a column of its own named `sync_mark` fails at the start:
+  override `syncMarkColumn` in its provider (2.0.0-dev.8.4).
+* A paged pull that stopped goes on after its last stored page: `onPull` can get a `cursor` and a `page` above 0 on the
+  first call of a sync. A server that no longer knows the cursor answers with a 4xx (not 401 / 403 / 408 / 429)
+  and the pull starts over; a 5xx keeps the cursor for a day (2.0.0-dev.8.4).
+* `FluentBackgroundSync.runTask` returns `false` for a one-off run (`syncWhenOnline`) that was skipped because the app was
+  syncing, the server could not be reached or no time was left, or that gave a database back to the app halfway, so Android tries it again; before it returned `true` (2.0.0-dev.8.4).
+* `FluentDb.signOut(data: FluentAccountData.keep)` sends nothing of the account until it signs in again (`signIn` /
+  `switchTo`); before, background runs went on sending its unsent changes. To send them first and keep the data use the new
+  `FluentAccountData.sendAndKeep`; a `switch` over `FluentAccountData` needs a case for it. Accounts signed out with `keep`
+  by an older version go on syncing in the background until their next sign-out (2.0.0-dev.8.4).
+* A second `FluentDb.init` with other databases opens them next to the first ones, with a `secondInit` warning; before, it did
+  nothing and their models had no provider. With a database that is open with other providers it keeps the first one and logs
+  a `secondInitRefused` error. A package calls `init` of its own `FluentSpace` instead ([doc/spaces.md](https://github.com/rtfmko/fluent_sqflite/blob/master/doc/spaces.md)) (2.0.0-dev.8.4).
+* Every writable database file gets the table `__fluent_owner` (whose file it is) at its next open; nothing is migrated and
+  older versions of the library open such a file as before (2.0.0-dev.8.4).
+* `fluent_sqflite_background` runs one task for the app and its packages; `initialize`, `schedule`, `syncWhenOnline`, `cancel`,
+  `handleTasks` and `runTask` compile and work as before. What changed: `cancel()` stops the app's part only (`cancel(all: true)`: also
+  what packages registered); the default Android budget is 5 min instead of 9, and a run ends after 1 min unless something is
+  still sent or received; a failed sync is tried again within the run after 1 to 8 s; after a task of `otherTasks` unsent
+  changes are sent; with `schedule(every:)` a run that comes early and has nothing to send does not sync (2.0.0-dev.8.4).
+* Auto sync in the open app waits at most 2 min between tries of a route or of the network; before 1 h and 5 min (2.0.0-dev.8.4).
+* `signOut()` with `delete` no longer drops the unsent changes of an earlier sign-in (`signIn(fresh: true)`); `deleteNow` and
+  `removeAccount` do. A damaged account registry no longer fails `init` with `databaseCorrupt`: it is set aside and a new one is made
+  (`accountsRecreated`) (2.0.0-dev.8.4).

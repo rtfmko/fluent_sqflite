@@ -239,11 +239,12 @@ class FluentEngine {
   /// Running writes per database (0 or 1: a write runs alone).
   final Map<String, int> _activeWritesPerDb = {};
 
-  /// Whether the whole engine is paused: nothing starts until [resumeQueue] is called without a database.
-  bool _isGlobalPaused = false;
+  /// The spaces ([fluentSpaceOf]; `''`: the app) paused as a whole: nothing of theirs starts until [resumeQueue] is
+  /// called for the space without a database. Without other spaces that is every database.
+  final Set<String> _pausedSpaces = {};
 
-  /// Completed when a global [pauseQueue] has drained the running tasks (its caller awaits it).
-  Completer<void>? _globalPauseCompleter;
+  /// Completed when the [pauseQueue] of a whole space has drained its running tasks (its caller awaits it).
+  final Map<String, Completer<void>> _spacePauseCompleters = {};
 
   /// Databases whose queue is paused: their tasks stay queued until [resumeQueue].
   final Set<String> _pausedDbs = {};
@@ -295,7 +296,7 @@ class FluentEngine {
   @visibleForTesting
   String debugState() {
     final StringBuffer sb = StringBuffer('accepting: $_accepting, generation: $_generation, pending: ${_pendingRequests.keys.toList()}\n');
-    sb.writeln('paused: global $_isGlobalPaused, dbs $_pausedDbs, pause waiters: ${_dbPauseCompleters.keys.toList()}${_globalPauseCompleter != null ? ' + global' : ''}');
+    sb.writeln('paused: spaces $_pausedSpaces, dbs $_pausedDbs, pause waiters: ${_dbPauseCompleters.keys.toList()}${_spacePauseCompleters.isNotEmpty ? ' + global' : ''}');
     sb.writeln('active reads: $_activeReadsPerDb, active writes: $_activeWritesPerDb, held by pause: ${_heldByPause()}');
     if (_backgroundDbs.isNotEmpty) sb.writeln('background: $_backgroundDbs, held since: $_heldSince, nested calls: $_nestedCalls');
     for (final MapEntry<String, _FluentDbQueue> e in _queues.entries) {
@@ -348,6 +349,22 @@ class FluentEngine {
   @internal
   int readConnectionCount(String dbName) => _readers[dbName]?.length ?? 0;
 
+  /// Makes every connection of [dbName] forget its prepared statements, after a schema change while it is open. Android
+  /// keeps up to 25 per connection (100 at most) with their column names, and the first run after a change still answers
+  /// with the old names. It has no call for it, so new statements push the old ones out. They read a table, so that each
+  /// connection also loads the new schema: a statement prepared against the old one has the old names too. Other
+  /// platforms: nothing.
+  Future<void> forgetStatements(String dbName, Database main) async {
+    if (!Platform.isAndroid) return;
+    for (final Database db in [main, ...?_readers[dbName]]) {
+      final Batch batch = db.batch();
+      for (int i = 0; i < 100; i++) {
+        batch.rawQuery('SELECT $i FROM sqlite_master LIMIT 1');
+      }
+      await batch.commit(noResult: true);
+    }
+  }
+
   /// Takes the read pool of [dbName] away: reads then run on its main connection. Free connections close now, a
   /// connection a running read borrows closes when that read ends. Nothing happens without a pool.
   @internal
@@ -363,10 +380,17 @@ class FluentEngine {
   }
 
   /// Called with a database's name when it has nothing queued or running after a task (the accounts close idle
-  /// account databases from there), and whether a write ended on it since the last call. A failing callback is
-  /// reported.
+  /// account databases from there), whether a write ended on it since the last call, and whether the app made a call
+  /// ([libraryCall]) on it since then. A failing callback is reported.
   @internal
-  void Function(String dbName, bool wrote)? onDatabaseIdle;
+  void Function(String dbName, bool wrote, bool used)? onDatabaseIdle;
+
+  /// Zone key of the library's own calls ([asLibraryTask], the runs of the sync engine): they are no use of the database by
+  /// the app, so they do not keep an idle account open.
+  static final Object libraryCall = Object();
+
+  /// Databases the app called since their last [onDatabaseIdle] call.
+  final Set<String> _usedSinceIdle = {};
 
   /// Databases a write ended on since their last [onDatabaseIdle] call.
   final Set<String> _wroteSinceIdle = {};
@@ -382,7 +406,7 @@ class FluentEngine {
   @internal
   Future<R> asLibraryTask<R>(String dbName, Future<R> Function() call) {
     _libraryTasks[dbName] = libraryTasksOf(dbName) + 1;
-    return call().whenComplete(() => _libraryTasks[dbName] = libraryTasksOf(dbName) - 1);
+    return runZoned(call, zoneValues: {libraryCall: true}).whenComplete(() => _libraryTasks[dbName] = libraryTasksOf(dbName) - 1);
   }
 
   /// How many of [tasksOf] are the library's own.
@@ -395,11 +419,13 @@ class FluentEngine {
 
   /// Closes the read pools. A connection a running read still borrows (a shutdown from inside a task does not wait)
   /// is closed by that read when it gives the connection back.
-  Future<void> _closeReaders() async {
-    final Set<Database> free = {for (final List<Database> list in _freeReaders.values) ...list};
-    final List<Database> all = [for (final List<Database> list in _readers.values) ...list];
-    _readers.clear();
-    _freeReaders.clear();
+  /// Only those of [space] when given.
+  Future<void> _closeReaders({String? space}) async {
+    bool concerned(String db) => space == null || fluentSpaceOf(db) == space;
+    final Set<Database> free = {for (final MapEntry<String, List<Database>> e in _freeReaders.entries) if (concerned(e.key)) ...e.value};
+    final List<Database> all = [for (final MapEntry<String, List<Database>> e in _readers.entries) if (concerned(e.key)) ...e.value];
+    _readers.removeWhere((db, _) => concerned(db));
+    _freeReaders.removeWhere((db, _) => concerned(db));
     // Lent ones are marked first: a read that ends while a free one closes must find its connection an orphan.
     _orphanReaders.addAll(all.where((db) => !free.contains(db)));
     for (final Database db in all.where(free.contains)) {
@@ -422,7 +448,7 @@ class FluentEngine {
   }
 
   final Map<String, Timer> _dbPauseTimers = {};
-  Timer? _globalPauseTimer;
+  final Map<String, Timer> _spacePauseTimers = {};
 
   /// Broadcast bus of the change events of every database.
   final StreamController<FluentChangeEvent<dynamic>> _changeEventBus = StreamController.broadcast();
@@ -431,12 +457,27 @@ class FluentEngine {
   /// and the watch calls, which filter it.
   Stream<FluentChangeEvent<dynamic>> get changeStream => _changeEventBus.stream;
 
-  /// The global settings (`FluentDb.init(config:)` / `FluentDb.configure`).
+  /// The global settings of the app (`FluentDb.init(config:)` / `FluentDb.configure`).
   FluentConfig _config = const FluentConfig();
 
-  /// The global settings in use.
+  /// The global settings of the other spaces, by name (`FluentSpace.init(config:)` / `configure`).
+  final Map<String, FluentConfig> _spaceConfigs = {};
+
+  /// The global settings of the app in use. Code that works for one database reads [configFor].
   @internal
   FluentConfig get config => _config;
+
+  /// The global settings of [space] (`''`: the app).
+  @internal
+  FluentConfig configOf(String space) => space.isEmpty ? _config : _spaceConfigs[space] ?? const FluentConfig();
+
+  /// The global settings that apply to database [dbName]: those of its space.
+  @internal
+  FluentConfig configFor(String dbName) => _spaceConfigs.isEmpty ? _config : configOf(fluentSpaceOf(dbName));
+
+  /// `FluentConfig.escapeNul` for the process (asked for every text written): the app's, else the first a space set.
+  bool? get escapeNul => _escapeNul;
+  bool? _escapeNul;
 
   /// The settings of database [dbName] (`FluentGroup.config`), `null` before it was initialized.
   @internal
@@ -447,7 +488,7 @@ class FluentEngine {
   ///
   /// A background worker (`FluentLifecycleHooks.workerMode`) measures, hints and tunes nothing.
   FluentDiagnostics diagnosticsOf(String? dbName) =>
-      FluentLifecycleHooks.workerMode ? FluentDiagnostics.none : (dbName == null ? null : _configs[dbName]?.diagnostics) ?? _config.diagnostics;
+      FluentLifecycleHooks.workerMode ? FluentDiagnostics.none : (dbName == null ? null : _configs[dbName]?.diagnostics ?? configFor(dbName).diagnostics) ?? _config.diagnostics;
 
   /// Calculates the sum of all currently active read operations across all databases.
   int get _globalActiveReads => _activeReadsPerDb.values.fold(0, (a, b) => a + b);
@@ -456,7 +497,7 @@ class FluentEngine {
   int get _globalActiveWrites => _activeWritesPerDb.values.fold(0, (a, b) => a + b);
 
   /// Starts accepting tasks for the databases of [dbNameWithDb] (their main connections), replacing the previous
-  /// settings, connections and read pools.
+  /// settings, connections and read pools of [space]; those of other spaces go on.
   ///
   /// * [configs]: the settings of each database.
   /// * [dbRelationsCount]: relations per table, added to the weight of reads that load relations.
@@ -468,22 +509,24 @@ class FluentEngine {
     required Map<String, Database> dbNameWithDb,
     Map<String, List<Map<String, Object?>>> stats = const {},
     Set<String> persistStats = const {},
+    String space = '',
   }) async {
     _accepting = true;
-    _closedDbs.clear();
-    _backgroundDbs.clear();
-    _heldSince.clear();
-    _configs.clear();
-    _dbRelationsCount.clear();
-    _databases.clear();
-    await _closeReaders();
+    bool own(String db) => fluentSpaceOf(db) == space;
+    _closedDbs.removeWhere(own);
+    _backgroundDbs.removeWhere(own);
+    _heldSince.removeWhere((db, _) => own(db));
+    _configs.removeWhere((db, _) => own(db));
+    _dbRelationsCount.removeWhere((db, _) => own(db));
+    _databases.removeWhere((db, _) => own(db));
+    await _closeReaders(space: space);
 
     _configs.addAll(configs);
     _dbRelationsCount.addAll(dbRelationsCount);
     _databases.addAll(dbNameWithDb);
 
     _persistStats
-      ..clear()
+      ..removeWhere(own)
       ..addAll(persistStats);
     for (final String db in dbNameWithDb.keys) {
       FluentTableStatsTracker().discard(db);
@@ -520,6 +563,10 @@ class FluentEngine {
     FluentTableStatsTracker().load(dbName, stats);
     FluentLog.debug('Database attached', tag: 'FluentEngine:attach', context: {'db': dbName});
   }
+
+  /// The relations per table of [dbName] changed (providers were added to it).
+  @internal
+  void setRelationCounts(String dbName, Map<String, int> counts) => _dbRelationsCount[dbName] = counts;
 
   /// Makes the settings of one database opened at run time known before its schema sync (like [preloadDbConfigs] for
   /// `init`), without touching the other databases.
@@ -566,7 +613,7 @@ class FluentEngine {
   @internal
   Future<void> detachDatabase(String dbName, {Duration drainTimeout = const Duration(seconds: 5)}) async {
     _closedDbs.add(dbName);
-    if (_isGlobalPaused || _pausedDbs.contains(dbName)) {
+    if (isQueuePaused(dbName)) {
       final int paused = _cancelQueued({dbName}, 'Database "$dbName" was closed while its queue was paused; this call never started.');
       if (paused > 0) FluentLog.debug('Database closed while paused: $paused queued call(s) fail without running', tag: 'FluentEngine:detach', context: {'db': dbName});
     }
@@ -652,18 +699,25 @@ class FluentEngine {
 
   /// Makes the settings of the databases known before their schema sync (`init`), so hints raised while the schema is
   /// applied follow each database's own diagnostics; [initMultiple] replaces them. An empty map forgets them (a failed
-  /// init).
+  /// init). Only the databases of [space] are concerned.
   @internal
-  void preloadDbConfigs(Map<String, FluentDbConfig> configs) {
+  void preloadDbConfigs(Map<String, FluentDbConfig> configs, {String space = ''}) {
     _configs
-      ..clear()
+      ..removeWhere((db, _) => fluentSpaceOf(db) == space)
       ..addAll(configs);
   }
 
-  /// Applies the global settings (at `init` and on `FluentDb.configure`).
-  void applyConfig(FluentConfig config) => _config = config;
+  /// Applies the global settings of [space] (`''`: the app), at `init` and on `configure`.
+  void applyConfig(FluentConfig config, {String space = ''}) {
+    if (space.isEmpty) {
+      _config = config;
+    } else {
+      _spaceConfigs[space] = config;
+    }
+    _escapeNul = _config.escapeNul ?? _spaceConfigs.values.map((c) => c.escapeNul).nonNulls.firstOrNull;
+  }
 
-  /// Pauses the queue of [dbName] (every database when `null`): queued and new tasks wait until [resumeQueue];
+  /// Pauses the queue of [dbName] (every database of [space] when `null`; `''` is the app's): queued and new tasks wait until [resumeQueue];
   /// completes when the tasks already running have finished (at once when none run). A running transaction that waits
   /// for a call the pause holds (a call on a paused database, directly or through other transactions) cannot finish
   /// before [resumeQueue]: the pause does not wait for it (it would wait forever, G12), it goes on after the resume.
@@ -671,7 +725,7 @@ class FluentEngine {
   /// The pause watchdog (`FluentConfig.pauseWatchdog`) resumes a queue left paused too long, with a warning.
   /// Called from inside a running task or transaction, the pause would wait for itself: it is ignored and reported
   /// (`FluentIssueKind.ignoredCall`).
-  Future<void> pauseQueue({String? dbName}) async {
+  Future<void> pauseQueue({String? dbName, String space = ''}) async {
     if (_insideTask) {
       FluentLog.issue(
         FluentIssueKind.ignoredCall,
@@ -683,7 +737,7 @@ class FluentEngine {
       );
       return;
     }
-    _startPauseWatchdog(dbName: dbName);
+    _startPauseWatchdog(dbName: dbName, space: space);
     if (dbName != null) {
       _pausedDbs.add(dbName);
 
@@ -699,28 +753,25 @@ class FluentEngine {
       _dbPauseCompleters[dbName] ??= Completer<void>();
       await _dbPauseCompleters[dbName]!.future;
     } else {
-      _isGlobalPaused = true;
-      final int totalActive = _globalActiveReads + _globalActiveWrites;
-
-      if (totalActive == 0 || _allDrained(_heldByPause())) {
+      _pausedSpaces.add(space);
+      if (_allDrained(_heldByPause(), space)) {
         FluentLog.debug('Global engine paused (Idle).', tag: 'FluentEngine:pause');
         return;
       }
 
-      FluentLog.debug('Global pause initiated: draining $totalActive tasks.', tag: 'FluentEngine:pause');
+      FluentLog.debug('Global pause initiated: draining the running tasks.', tag: 'FluentEngine:pause');
 
-      _globalPauseCompleter ??= Completer<void>();
-      await _globalPauseCompleter!.future;
+      await (_spacePauseCompleters[space] ??= Completer<void>()).future;
     }
   }
 
   /// Whether the queue of [dbName] is paused (by [pauseQueue] for that database or for every database).
   @internal
-  bool isQueuePaused(String dbName) => _isGlobalPaused || _pausedDbs.contains(dbName);
+  bool isQueuePaused(String dbName) => _pausedDbs.contains(dbName) || (_pausedSpaces.isNotEmpty && _pausedSpaces.contains(fluentSpaceOf(dbName)));
 
-  /// Ends the pause of [dbName] and starts its queued tasks. Without [dbName] it ends every pause, the global one and
-  /// those of single databases (callers still waiting in [pauseQueue] stop waiting); the watchdogs are cancelled.
-  void resumeQueue({String? dbName}) {
+  /// Ends the pause of [dbName] and starts its queued tasks. Without [dbName] it ends every pause of [space], the one of
+  /// the whole space and those of its single databases (callers still waiting in [pauseQueue] stop waiting); the watchdogs are cancelled.
+  void resumeQueue({String? dbName, String space = ''}) {
     if (dbName != null) {
       _cancelPauseWatchdog(dbName: dbName);
       _pausedDbs.remove(dbName);
@@ -732,23 +783,20 @@ class FluentEngine {
 
       FluentLog.debug('Queue for "$dbName" resumed.', tag: 'FluentEngine:queue');
     } else {
-      _isGlobalPaused = false;
-      _pausedDbs.clear();
-      // A global resume ends every pause, also the ones of single databases (their callers stop waiting).
-      for (final Completer<void> completer in _dbPauseCompleters.values) {
+      _pausedSpaces.remove(space);
+      _pausedDbs.removeWhere((db) => fluentSpaceOf(db) == space);
+      // It ends every pause, also the ones of single databases (their callers stop waiting).
+      for (final String db in [for (final String db in _dbPauseCompleters.keys) if (fluentSpaceOf(db) == space) db]) {
+        final Completer<void> completer = _dbPauseCompleters.remove(db)!;
         if (!completer.isCompleted) completer.complete();
       }
-      _dbPauseCompleters.clear();
-      for (final Timer timer in _dbPauseTimers.values) {
-        timer.cancel();
+      for (final String db in [for (final String db in _dbPauseTimers.keys) if (fluentSpaceOf(db) == space) db]) {
+        _dbPauseTimers.remove(db)!.cancel();
       }
-      _dbPauseTimers.clear();
-      _cancelPauseWatchdog();
+      _cancelPauseWatchdog(space: space);
 
-      if (_globalPauseCompleter?.isCompleted == false) {
-        _globalPauseCompleter!.complete();
-      }
-      _globalPauseCompleter = null;
+      final Completer<void>? drained = _spacePauseCompleters.remove(space);
+      if (drained != null && !drained.isCompleted) drained.complete();
 
       FluentLog.debug('Global queue resumed.', tag: 'FluentEngine:queue');
     }
@@ -768,7 +816,7 @@ class FluentEngine {
   /// only as long as a write queued before it waits (the watchdog lets a read into the running transaction of its
   /// database, but never past a queued write: G7). A [FluentTask.committedOnly] read is never let in: it counts always.
   Future<dynamic> dispatch(FluentTask task) {
-    if (task.isWriteOp || task.committedOnly || _config.transactionWatchdog == null) return FluentTransactionScope.waitingFor(task.dbName, () => _dispatch(task));
+    if (task.isWriteOp || task.committedOnly || configFor(task.dbName).transactionWatchdog == null) return FluentTransactionScope.waitingFor(task.dbName, () => _dispatch(task));
     // Tasks queued before this read have smaller ids; an identical read it collapses onto is behind the same writes
     // (its collapse key holds the write epoch).
     final int before = _idCounter + 1;
@@ -839,7 +887,7 @@ class FluentEngine {
   /// Starts the watchdog of a user transaction (see `FluentConfig.transactionWatchdog`); `null` when it is off.
   @internal
   Timer? watchTransaction(FluentTransactionScope scope) {
-    final Duration? after = _config.transactionWatchdog;
+    final Duration? after = configFor(scope.dbName).transactionWatchdog;
     if (after == null) return null;
     bool warned = false;
     final Stopwatch running = Stopwatch()..start();
@@ -1064,7 +1112,7 @@ class FluentEngine {
     FluentTuner().stop();
     {
       // Paused queues never start: their calls fail now instead of holding the close.
-      final int paused = _cancelQueued(_isGlobalPaused ? null : _pausedDbs, 'The database engine was closed while its queue was paused; this call never started.');
+      final int paused = _cancelQueued({for (final String db in _queues.keys) if (isQueuePaused(db)) db}, 'The database engine was closed while its queue was paused; this call never started.');
       if (paused > 0) FluentLog.debug('Engine shut down while paused: $paused queued call(s) fail without running', tag: 'FluentEngine:shutdown');
       if (!await _waitIdle(drainTimeout)) {
         final int queued = _cancelQueued(null, 'The database engine was closed before this call ran (it waited too long behind other calls).');

@@ -4,9 +4,12 @@
 
 // Retry timing shared by `syncWithServer` and `watchRemote`.
 
+import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import '../exceptions/exceptions.dart';
+import '../interfaces/fluent_exception.dart';
 
 final math.Random _jitter = math.Random();
 
@@ -24,4 +27,19 @@ const Duration fluentMaxRetryDelay = Duration(hours: 1);
 bool fluentRetryCanHelp(Object? error) {
   final int? status = error is FluentSyncException ? error.statusCode : null;
   return status == null || status < 400 || status >= 500 || status == 408 || status == 429;
+}
+
+/// Whether [e] says that no answer came: no network, a timeout, a broken connection.
+bool fluentIsNoAnswer(Object? e) => e is SocketException || e is TimeoutException || e is HandshakeException || e is TlsException || e is HttpException;
+
+/// Whether [error] of a request says nothing about what was asked: no answer came, or one about the caller (401, 403)
+/// or the moment (408, 429; with [serverErrors] 5xx too). The same request may work later.
+bool fluentAskAgainLater(Object? error, {bool serverErrors = false}) {
+  Object? e = error;
+  for (int i = 0; i < 8 && e != null; i++) {
+    if (e is FluentSyncException && e.statusCode != null) return const {401, 403, 408, 429}.contains(e.statusCode) || (serverErrors && e.statusCode! >= 500);
+    if (fluentIsNoAnswer(e)) return true;
+    e = e is FluentException ? e.cause : null;
+  }
+  return false;
 }

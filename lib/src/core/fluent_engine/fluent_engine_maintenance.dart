@@ -395,13 +395,13 @@ extension _FluentEngineMaintenance on FluentEngine {
     _activeWritesPerDb.clear();
     FluentAnalyzer().reset();
 
-    _isGlobalPaused = false;
+    _pausedSpaces.clear();
     _pausedDbs.clear();
 
-    if (_globalPauseCompleter != null && !_globalPauseCompleter!.isCompleted) {
-      _globalPauseCompleter!.completeError(FluentEngine._cancelled('Engine shutdown aborted the global pause.'));
-      _globalPauseCompleter = null;
+    for (final Completer<void> completer in _spacePauseCompleters.values) {
+      if (!completer.isCompleted) completer.completeError(FluentEngine._cancelled('Engine shutdown aborted the global pause.'));
     }
+    _spacePauseCompleters.clear();
 
     for (final completer in _dbPauseCompleters.values) {
       if (!completer.isCompleted) {
@@ -417,8 +417,10 @@ extension _FluentEngineMaintenance on FluentEngine {
       timer.cancel();
     }
     _dbPauseTimers.clear();
-    _globalPauseTimer?.cancel();
-    _globalPauseTimer = null;
+    for (final Timer timer in _spacePauseTimers.values) {
+      timer.cancel();
+    }
+    _spacePauseTimers.clear();
 
     _activeCollapses.clear();
     _configs.clear();
@@ -433,6 +435,7 @@ extension _FluentEngineMaintenance on FluentEngine {
     _heldSince.clear();
     _nestedCalls.clear();
     _wroteSinceIdle.clear();
+    _usedSinceIdle.clear();
     _backgroundTimer?.cancel();
     _backgroundTimer = null;
 

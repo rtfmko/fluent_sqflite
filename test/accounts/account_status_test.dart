@@ -292,6 +292,10 @@ void main() {
       await Todo(title: 'kept').save();
       await FluentDb.signIn('b');
       await FluentDb.signOut(account: 'a', data: FluentAccountData.keep);
+      // Written a while ago: the count of a file written in the last 2 s is not kept.
+      for (final FileSystemEntity f in Directory(await getDatabasesPath()).listSync()) {
+        if (f is File) f.setLastModifiedSync(DateTime.now().subtract(const Duration(hours: 1)));
+      }
       expect((await FluentDb.accountStatus('a')).unsent, 1);
       counter!.reset();
       expect((await FluentDb.accountStatus('a')).unsent, 1);

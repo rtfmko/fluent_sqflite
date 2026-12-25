@@ -17,7 +17,7 @@ part of '../fluent_db.dart';
 ///   connection meanwhile);
 /// * the page cache ([_applyCacheSizes]): inactive accounts run with a small one;
 /// * the app's lifecycle and memory warnings ([_FluentDbAppObserver]).
-extension _FluentDbAccountPool on FluentDb {
+extension _FluentDbAccountPool on FluentSpace {
   static const String _tag = 'FluentAccounts:pool';
 
   /// The most connections the library keeps open at once, its reserve (the account registry) included, with the usual
@@ -63,7 +63,7 @@ extension _FluentDbAccountPool on FluentDb {
         hint: 'An idle account opens again fast on its next call; keeping it open longer only holds memory.',
       );
     }
-    if (!FluentLifecycleHooks.workerMode) FluentEngine().onDatabaseIdle = FluentDb._idleHook;
+    if (!FluentLifecycleHooks.workerMode) FluentEngine().onDatabaseIdle = FluentSpace._databaseIdle;
     _FluentDbAppObserver.start();
   }
 
@@ -73,11 +73,14 @@ extension _FluentDbAccountPool on FluentDb {
       if (FluentOutboxCore.accountsByDb[name] case final String id) id,
   };
 
-  /// The connections open now: one main connection and the read pool of every open database, plus the reserve.
+  /// The connections open now: one main connection and the read pool of every open database of every space, plus the
+  /// reserve.
   int _connectionCount() {
     int n = 1;
-    for (final String name in _groupedRegistry.keys) {
-      n += 1 + FluentEngine().readConnectionCount(name);
+    for (final FluentSpace space in FluentSpace._all) {
+      for (final String name in space._groupedRegistry.keys) {
+        n += 1 + FluentEngine().readConnectionCount(name);
+      }
     }
     return n;
   }
@@ -85,18 +88,19 @@ extension _FluentDbAccountPool on FluentDb {
   /// [connectionBudget], raised for a `maxOpen` above the usual range.
   int get _connectionLimit => connectionBudget + math.max(0, _maxOpen - FluentAccountsConfig.maxOpenLimit);
 
-  /// Whether more accounts are open than [FluentDb._maxOpen], or more connections than [_connectionLimit].
+  /// Whether more accounts are open than [FluentSpace._maxOpen], or more connections than [_connectionLimit].
   bool _overLimit() => _openAccounts().length > _maxOpen || _connectionCount() > _connectionLimit;
 
   /// Whether the pool manages accounts in this run (account groups, not a background worker, initialized).
   bool get _poolActive => _accountGroups.isNotEmpty && !FluentLifecycleHooks.workerMode && _isInitialized;
 
-  /// The engine reports [dbName] idle: its account was used now; it may close later. After a write its status changed.
-  void _onDatabaseIdle(String dbName, bool wrote) {
+  /// The engine reports [dbName] idle: its account may close later, counted from now when the app [used] it (the
+  /// library's own calls, e.g. auto sync renewing its claim, are no use). After a write its status changed.
+  void _onDatabaseIdle(String dbName, bool wrote, bool used) {
     final String? owner = FluentOutboxCore.accountsByDb[dbName];
     if (owner == null || !_accountDbs.contains(dbName)) return;
     if (wrote) _statusChanged(FluentAccountIds.publicId(owner)); // reads (the status counts too) change no count
-    _lastUsed[owner] = FluentClock.millis;
+    if (used) _lastUsed[owner] = FluentClock.millis;
     if (owner != _activeAccount) _scheduleIdleCheck();
   }
 
@@ -171,8 +175,9 @@ extension _FluentDbAccountPool on FluentDb {
       final bool due = memoryPressure || over || now >= (_lastUsed[id] ?? now) + _closeIdleAfter.inMilliseconds;
       if (!due || (!memoryPressure && (_recheckAt[id] ?? 0) > now) || !_accountIdle(id) || !_closable(id)) continue;
       try {
-        // Unsent changes keep it open: the sync engine sends them from the open database.
-        if (await _unsentOf(id) > 0) {
+        // Unsent changes keep it open: the sync engine sends them from the open database (not those of an account signed
+        // out with its data kept).
+        if (!_signedOutKept.contains(id) && await _unsentOf(id) > 0) {
           _recheckAt[id] = FluentClock.millis + unsentRecheck.inMilliseconds;
           continue;
         }
@@ -182,7 +187,7 @@ extension _FluentDbAccountPool on FluentDb {
         continue;
       }
       if (!_accountIdle(id) || !_closable(id)) continue; // a call or a switch came meanwhile
-      await FluentDbInternals.closeAccount(id);
+      await FluentDbInternals.closeAccount(space: this, id);
       _lastUsed.remove(id);
       _recheckAt.remove(id);
       FluentLog.debug(
@@ -248,10 +253,10 @@ extension _FluentDbAccountPool on FluentDb {
   Future<void> _warmReaders(String name) async {
     final int generation = _readerGeneration[name] = (_readerGeneration[name] ?? 0) + 1;
     try {
-      final FluentGroup? group = FluentDb._lastConfig?.where((g) => g.dbKey.dbName == name).firstOrNull;
+      final FluentGroup? group = _lastConfig?.where((g) => g.dbKey.dbName == name).firstOrNull;
       final Database? main = _groupedRegistry[name]?.all.map((p) => p.dbOrNull).whereType<Database>().firstOrNull;
       if (group == null || main == null || !main.isOpen || _closingDbs.contains(name)) return;
-      final List<Database> readers = await _openReadConnections(group, FluentDb._lastFluentConfig);
+      final List<Database> readers = await _openReadConnections(group, _lastFluentConfig);
       if (readers.isEmpty) {
         _noReaders.add(name); // none configured, in memory, no WAL or failed (reported once): not tried again
         return;
@@ -340,7 +345,7 @@ extension _FluentDbAccountPool on FluentDb {
   }
 }
 
-/// Forwards the app's lifecycle and memory warnings to [FluentDb] (one observer for the process).
+/// Forwards the app's lifecycle and memory warnings to every space (one observer for the process).
 class _FluentDbAppObserver with WidgetsBindingObserver {
   static _FluentDbAppObserver? _instance;
 
@@ -357,8 +362,8 @@ class _FluentDbAppObserver with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) => FluentDb._instance._onAppLifecycle(state);
+  void didChangeAppLifecycleState(AppLifecycleState state) => FluentDbInternals.appLifecycle(state);
 
   @override
-  void didHaveMemoryPressure() => unawaited(FluentDb._instance._onMemoryPressure().catchError((Object e, StackTrace st) => FluentLog.report(e, stackTrace: st, tag: 'FluentAccounts:pool')));
+  void didHaveMemoryPressure() => unawaited(FluentDbInternals.memoryPressure().catchError((Object e, StackTrace st) => FluentLog.report(e, stackTrace: st, tag: 'FluentAccounts:pool')));
 }

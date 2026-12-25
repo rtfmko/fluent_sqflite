@@ -38,7 +38,7 @@ void main() {
   });
 
   Future<SecretStoreCore> core(FluentKeyProvider p, {bool app = true}) async {
-    final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+    final Database db = await SecretStoreCore.openFile(path);
     opened.add(db);
     return SecretStoreCore.open(db, p, app: app);
   }

@@ -79,8 +79,15 @@ void main() {
     return db;
   }
 
+  /// A connection as the store opens it (it waits for a busy file).
+  Future<Database> store() async {
+    final Database db = await SecretStoreCore.openFile(file());
+    others.add(db);
+    return db;
+  }
+
   Future<SecretStoreCore> other(FluentKeyProvider p, {bool app = false, Duration? keepLostFor = SecretStoreCore.defaultKeepLostFor}) async =>
-      SecretStoreCore.open(await raw(), p, app: app, keepLostFor: keepLostFor);
+      SecretStoreCore.open(await store(), p, app: app, keepLostFor: keepLostFor);
 
   Future<Uint8List> storedWrap() async => (await (await raw()).rawQuery('SELECT "wrapped" FROM "keys" WHERE "lost_at" IS NULL')).single['wrapped']! as Uint8List;
 

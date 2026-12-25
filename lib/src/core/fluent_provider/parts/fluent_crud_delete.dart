@@ -259,7 +259,7 @@ extension _FluentCrudDelete<T extends FluentStorable> on FluentProvider<T> {
     final String column = _softDeleteColumn!;
     FluentFilter deleted = FluentFilter.isNotNull(column.quotedIdentifier);
     // Sync: a deletion the server has not received yet stays in the trash until it is pushed.
-    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
     if (sync != null) deleted = deleted.and(FluentFilter('${sync.version.quotedIdentifier} <= ${sync.synced.quotedIdentifier}'));
     if (olderThan <= Duration.zero) return deleted;
     final DateTime now = FluentClock.now();

@@ -6,6 +6,44 @@
 
 part of '../fluent_db.dart';
 
+/// What other parts of the library do when a database, an account or a whole space opens or closes. Each space
+/// ([FluentSpace]) has its own; the app's are the static lists of [FluentLifecycleHooks], which describe each hook.
+final class FluentSpaceHooks {
+  /// The hooks of a new space: none yet.
+  FluentSpaceHooks(this._space) : beforeClose = [], afterOpenDatabase = [], beforeCloseDatabase = [], beforeRetire = [], afterRetire = [], _accountDeleted = null;
+
+  FluentSpaceHooks._app()
+    : beforeClose = FluentLifecycleHooks.beforeClose,
+      afterOpenDatabase = FluentLifecycleHooks.afterOpenDatabase,
+      beforeCloseDatabase = FluentLifecycleHooks.beforeCloseDatabase,
+      beforeRetire = FluentLifecycleHooks.beforeRetire,
+      afterRetire = FluentLifecycleHooks.afterRetire,
+      _space = '',
+      _accountDeleted = FluentLifecycleHooks.accountDeleted;
+
+  /// See [FluentLifecycleHooks.beforeClose].
+  final List<Future<void> Function()> beforeClose;
+
+  /// See [FluentLifecycleHooks.afterOpenDatabase].
+  final List<Future<void> Function(String dbName)> afterOpenDatabase;
+
+  /// See [FluentLifecycleHooks.beforeCloseDatabase].
+  final List<Future<void> Function(String dbName)> beforeCloseDatabase;
+
+  /// See [FluentLifecycleHooks.beforeRetire].
+  final List<Future<void> Function(String accountId)> beforeRetire;
+
+  /// See [FluentLifecycleHooks.afterRetire].
+  final List<void Function()> afterRetire;
+
+  /// See [FluentLifecycleHooks.accountDeleted].
+  List<Future<void> Function(String accountId)> get accountDeleted =>
+      _accountDeleted ?? [for (final hook in FluentLifecycleHooks.spaceAccountDeleted) (String accountId) => hook(_space, accountId)];
+
+  final String _space;
+  final List<Future<void> Function(String accountId)>? _accountDeleted;
+}
+
 /// Hooks of the lifecycle for tests (hidden from the public API).
 extension FluentLifecycleHooks on FluentDb {
   /// Deletes the database file at the path (what `deleteDatabases` and `resetOnSchemaError` call). Tests replace it
@@ -53,6 +91,15 @@ extension FluentLifecycleHooks on FluentDb {
   /// hook that fails is reported, never stops the deletion.
   static final List<Future<void> Function(String accountId)> accountDeleted = [];
 
+  /// [accountDeleted] for the accounts of named spaces: called with the space's name and the account id.
+  static final List<Future<void> Function(String space, String accountId)> spaceAccountDeleted = [];
+
+  /// Called inside a local write's transaction, before its commit, when the write leaves something to send, with the
+  /// database's name: the background package makes sure a system task waits for it, so the app may be killed right
+  /// after the commit. Called for every such write while set; a hook that has nothing more to do is taken off (`null`).
+  /// It must not throw and not use the database.
+  static Future<void> Function(String dbName)? beforeUnsent;
+
   /// A background worker (`FluentDb.runSync`) is running in this isolate. Its only job is to sync: `init` changes nothing
   /// in the file (no schema sync or migration, no stored-format adoption, no bookkeeping tables, never a recreated file),
   /// nothing deletes on its own (start-up clean-up, trash and archive purges, maintenance timers), and nothing of the
@@ -95,14 +142,15 @@ extension FluentLifecycleHooks on FluentDb {
   ///   as a whole when the native open itself fails busy (Android gives up inside the open of a rollback-journal file
   ///   another connection writes); `PRAGMA busy_timeout` is set first (short, [FluentBusyWait.nativeTimeoutFor]), and
   ///   [onConfigure] runs its statements through [FluentBusyWait.retry] within the same deadline. The connection
-  ///   returned waits the same way for each of its later calls. Without [busyKey] the connection is the plain one (the
-  ///   secrets store keeps its own wait).
+  ///   returned waits the same way for each of its later calls. Without [busyKey] the connection is the plain one.
+  /// - [apart]: the file is no database of `FluentDb` (the secrets store): closing all databases does not stop its waits.
   ///
   /// On Android an existing file is checked first through a read-only connection ([_openChecked]), every page of it with
   /// [fullCheck] (`FluentConfig.fullFileCheck`): a damaged one fails here and stays on disk, as a `databaseCorrupt` [FluentConfigException] (without [busyKey] as SQLite's own
   /// [DatabaseException]: the secrets store sets the file aside itself).
-  static Future<Database> openConnection(String path, {bool readOnly = false, bool singleInstance = false, OnDatabaseConfigureFn? onConfigure, bool keepWal = true, bool fullCheck = true, String? busyKey, Duration? busyTimeout}) async {
+  static Future<Database> openConnection(String path, {bool readOnly = false, bool singleInstance = false, OnDatabaseConfigureFn? onConfigure, bool keepWal = true, bool fullCheck = true, String? busyKey, Duration? busyTimeout, bool apart = false}) async {
     final bool waits = busyKey != null && path != inMemoryDatabasePath;
+    if (apart && busyKey != null) FluentBusyWait.apart.add(busyKey);
     final Duration native = FluentBusyWait.nativeTimeoutFor(busyTimeout);
     final OpenDatabaseOptions options = OpenDatabaseOptions(
       readOnly: readOnly,
@@ -259,23 +307,23 @@ class _DamagedPages extends DatabaseException {
 /// The lifecycle of [FluentDb]: [FluentDb.planMigrations], [FluentDb.init], [FluentDb.restart], [FluentDb.close] and
 /// [FluentDb.deleteDatabases] (the public statics serialize them), plus the maintenance timers, the read pool and the
 /// SQLite pragmas of each connection.
-extension _FluentDbLifecycle on FluentDb {
+extension _FluentDbLifecycle on FluentSpace {
   /// [FluentDb.planMigrations]: plans every group on its own connection (an open database gets an empty plan).
   Future<List<FluentMigrationPlan>> _planMigrations(Iterable<FluentGroup> groups, FluentConfig config, {required bool runCode}) async {
     if (_isInitialized) return _planGroups(groups, config, runCode: runCode);
     // The settings are the plan's own: the ones of the library stay as they were (nothing is initialized).
-    final FluentConfig before = FluentEngine().config;
-    FluentEngine().applyConfig(config);
+    final FluentConfig before = this.config;
+    FluentEngine().applyConfig(config, space: name);
     try {
       return await _planGroups(groups, config, runCode: runCode);
     } finally {
-      if (identical(FluentEngine().config, config)) FluentEngine().applyConfig(before);
+      if (identical(this.config, config)) FluentEngine().applyConfig(before, space: name);
     }
   }
 
   /// The account databases of [groups] that exist, one per known account and group kept in a file.
   Future<List<FluentGroup>> _accountPlanGroups(List<FluentAccountGroup> groups) async {
-    final FluentAccountRegistry registry = FluentAccountRegistry.instance;
+    final FluentAccountRegistry registry = _registry;
     if (groups.isEmpty || !await registry.exists()) return const [];
     final List<FluentAccount> accounts = await registry.list();
     final List<FluentGroup> found = [];
@@ -290,7 +338,8 @@ extension _FluentDbLifecycle on FluentDb {
     return found;
   }
 
-  Future<List<FluentMigrationPlan>> _planGroups(Iterable<FluentGroup> groups, FluentConfig config, {required bool runCode}) async {
+  Future<List<FluentMigrationPlan>> _planGroups(Iterable<FluentGroup> given, FluentConfig config, {required bool runCode}) async {
+    final List<FluentGroup> groups = [for (final FluentGroup g in given) g.inSpace(name)];
     // An account group has no file of its own: the files of the accounts the registry knows are planned.
     final List<FluentGroup> groupList = [
       for (final FluentGroup g in groups) if (g is! FluentAccountGroup) g,
@@ -300,26 +349,26 @@ extension _FluentDbLifecycle on FluentDb {
     final List<FluentMigrationPlan> plans = [];
     for (final FluentGroup group in groupList) {
       if (group.providerList.isEmpty) continue;
-      final String name = group.dbKey.dbName;
-      if (_groupedRegistry.containsKey(name)) {
+      final String dbName = group.dbKey.dbName;
+      if (_groupedRegistry.containsKey(dbName)) {
         FluentLog.issue(
           FluentIssueKind.ignoredCall,
-          'planMigrations: database "$name" is already open, so its schema is already applied; the plan is empty.',
-          database: name,
+          'planMigrations: database "$dbName" is already open, so its schema is already applied; the plan is empty.',
+          database: dbName,
           tag: 'FluentDb:planMigrations',
           hint: 'Plan before FluentDb.init (or after FluentDb.close).',
         );
-        plans.add(FluentMigrationPlan(database: name, changes: const [], issues: const []));
+        plans.add(FluentMigrationPlan(database: dbName, changes: const [], issues: const []));
         continue;
       }
       if (group.readOnly && !group.inMemory) {
         // A read-only file is never synced (init skips the schema), so there is nothing to plan: it is not even opened,
         // which keeps the file and its journal untouched.
-        plans.add(FluentMigrationPlan(database: name, changes: const [], issues: const []));
+        plans.add(FluentMigrationPlan(database: dbName, changes: const [], issues: const []));
         continue;
       }
       for (final FluentProvider dao in group.providerList) {
-        dao.setDbName(name);
+        dao.setDbName(dbName);
       }
       buildFluentRelationGraph(
         group.providerList,
@@ -331,17 +380,18 @@ extension _FluentDbLifecycle on FluentDb {
       for (final FluentProvider dao in group.providerList) {
         dao.refreshSchema();
       }
-      final String path = await group.resolvePath();
+      final String path = await _planPath(group);
       // A file that does not exist is planned in memory: planning never creates it.
       final bool isNew = group.inMemory || !await databaseFactory.databaseExists(path);
-      if (!isNew) await _refuseDamagedFile(path, name);
+      if (!isNew) await _refuseDamagedFile(path, dbName);
       // A connection of its own, with the busy wait of the group (a worker may write to the file meanwhile). The
       // journal mode is the file's own (a plan changes nothing in the file; init sets the group's later).
       try {
         final Database db = isNew
             ? await FluentLifecycleHooks.openConnection(inMemoryDatabasePath)
-            : await _openOwnConnection(path, busyKey: name, ownTimeout: false, busyTimeout: group.config.busyTimeout, fullCheck: group.config.fullFileCheck ?? config.fullFileCheck);
+            : await _openOwnConnection(path, busyKey: dbName, ownTimeout: false, busyTimeout: group.config.busyTimeout, fullCheck: group.config.fullFileCheck ?? config.fullFileCheck);
         try {
+          if (!isNew) await _refuseForeignFile(db, dbName);
           await db.execute('PRAGMA foreign_keys = ${group.config.enableForeignKeys ? 'ON' : 'OFF'}');
           plans.add(await _planSchema(db, group, _getSortedProviders(group.providerList), runCode: runCode, isNewDatabase: isNew));
         } finally {
@@ -351,15 +401,15 @@ extension _FluentDbLifecycle on FluentDb {
         // A file another connection held past busyTimeout: busy, not a problem of the models.
         if (!fluentIsBusy(e)) {
           throw TableHelper.isCorrupt(e)
-              ? _damagedFile(name, FluentLog.redact('$e'), cause: e, stackTrace: st)
+              ? _damagedFile(dbName, FluentLog.redact('$e'), cause: e, stackTrace: st)
               : FluentConfigException(
-                  'planMigrations: database "$name" could not be read: ${FluentLog.redact('$e')}',
+                  'planMigrations: database "$dbName" could not be read: ${FluentLog.redact('$e')}',
                   hint: 'Usually a file that cannot be opened or a full disk. The file was left untouched.',
                   cause: e,
                   stackTrace: st,
                 );
         }
-        throw FluentLog.raise(FluentBusyWait.busyError(name, e, st, what: 'planMigrations'), tag: 'FluentDb:planMigrations');
+        throw FluentLog.raise(FluentBusyWait.busyError(dbName, e, st, what: 'planMigrations'), tag: 'FluentDb:planMigrations');
       }
     }
     return plans;
@@ -367,7 +417,7 @@ extension _FluentDbLifecycle on FluentDb {
 
   /// [FluentDb.restart]: closes everything and opens the groups of the last init again (changed by [updateConfig]).
   Future<void> _restart(List<FluentGroup> Function(List<FluentGroup> groups)? updateConfig) async {
-    if ((FluentDb._lastConfig?.isEmpty ?? true)) {
+    if ((_lastConfig?.isEmpty ?? true)) {
       FluentLog.issue(
         FluentIssueKind.ignoredCall,
         'Restart failed: No previous configuration found.',
@@ -381,7 +431,7 @@ extension _FluentDbLifecycle on FluentDb {
     // The app's callback runs first: when it throws, the databases stay open as they were.
     final List<FluentGroup> configToUse;
     // Account databases are not reopened from here: [_reopenAccounts] opens the ones that are needed.
-    final List<FluentGroup> last = [for (final FluentGroup g in FluentDb._lastConfig ?? const <FluentGroup>[]) if (g is! FluentAccountDatabase) g];
+    final List<FluentGroup> last = [for (final FluentGroup g in _lastConfig ?? const <FluentGroup>[]) if (g is! FluentAccountDatabase) g.outOfSpace()];
     try {
       configToUse = updateConfig != null ? updateConfig(List.of(last)) : last;
     } catch (e, st) {
@@ -391,7 +441,7 @@ extension _FluentDbLifecycle on FluentDb {
       );
     }
     await _closeAll();
-    await _init(configToUse, FluentDb._lastFluentConfig, isRetry: false);
+    await _init(configToUse, _lastFluentConfig, isRetry: false);
   }
 
   /// [FluentDb.close]: stops the timers and the engine (calls already made finish first), runs `PRAGMA optimize` and
@@ -404,7 +454,7 @@ extension _FluentDbLifecycle on FluentDb {
     // Read pools stop changing (none opens on a file about to close); the engine shutdown closes them.
     _closingDbs.addAll(_groupedRegistry.keys);
     await _stopWarmUps();
-    for (final Future<void> Function() hook in List.of(FluentLifecycleHooks.beforeClose)) {
+    for (final Future<void> Function() hook in List.of(_hooks.beforeClose)) {
       try {
         await hook();
       } catch (e, st) {
@@ -416,7 +466,7 @@ extension _FluentDbLifecycle on FluentDb {
     _optimizeTimer?.cancel();
     _optimizeTimer = null;
     // Stop the engine first: calls already made finish, later ones fail clearly; then the files are closed.
-    await FluentEngine().shutdown();
+    await _stopEngine();
 
     final Set<Database> uniqueDbs = dbs ?? _groupedRegistry.values.expand((group) => group.all).map((p) => p.dbOrNull).whereType<Database>().where((db) => db.isOpen).toSet();
 
@@ -437,8 +487,9 @@ extension _FluentDbLifecycle on FluentDb {
     _FluentDbAccountStatus._forgetClosedCounts(); // the counts of closed files are forgotten with the databases
     _setAccountGroups(const []);
     _forgetAccountDbs();
+    _refused.clear();
     _isInitialized = false;
-    FluentBusyWait.closed(); // the waits were stopped by the caller (FluentDb.close / restart / deleteDatabases); an open after this waits again
+    FluentBusyWait.closedSpace(name); // the waits were stopped by the caller (FluentDb.close / restart / deleteDatabases); an open after this waits again
     FluentLog.info('Registry reset: All connections closed and providers cleared.', tag: 'FluentDb:close');
   }
 
@@ -449,7 +500,7 @@ extension _FluentDbLifecycle on FluentDb {
     // Account groups have no file of their own; they are kept (and declared again by the reopening init).
     // Without a dbName the accounts were deleted before ([FluentDb.deleteDatabases]), so their databases are gone.
     final List<FluentGroup> groups = [
-      for (final FluentGroup g in FluentDb._lastConfig ?? const <FluentGroup>[])
+      for (final FluentGroup g in _lastConfig ?? const <FluentGroup>[])
         if (g is FluentAccountGroup || (_groupedRegistry.containsKey(g.dbKey.dbName) && !(dbName == null && g is FluentAccountDatabase))) g,
     ];
     final List<FluentGroup> requested = [for (final FluentGroup g in groups) if (g is! FluentAccountGroup && (dbName == null || g.dbKey.dbName == dbName)) g];
@@ -510,11 +561,11 @@ extension _FluentDbLifecycle on FluentDb {
     // reopen: every group except the ones whose file stayed (they would show the old rows). Without reopen: the groups
     // that were not deleted, plus the ones whose delete failed (they still hold their data, nothing is lost).
     final List<FluentGroup> reopened = reopen ? [for (final FluentGroup g in groups) if (!failed.contains(g)) g] : [for (final FluentGroup g in groups) if (!deleted.contains(g) || failed.contains(g)) g];
-    if (reopened.isNotEmpty) await _init(reopened, FluentDb._lastFluentConfig, isRetry: false);
+    if (reopened.isNotEmpty) await _init(reopened, _lastFluentConfig, isRetry: false);
     // Watchers need no second event: the wipeAll above makes them read again, and a read the closed database refuses
     // shows them the empty table (`watch`, `cleared`).
     // A later restart() opens what stayed open: a deleted database is not created again behind the app's back.
-    FluentDb._lastConfig = reopen ? groups : reopened;
+    _lastConfig = reopen ? groups : reopened;
     if (reopen && failed.isNotEmpty) {
       throw FluentLog.raise(
         FluentConfigException(

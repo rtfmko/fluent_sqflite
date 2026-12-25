@@ -53,7 +53,7 @@ void main() {
   });
 
   test('FluentDb statics mirror the provider', () {
-    final List<String> gaps = parityGaps(statics, provider, extra: {'dbKey'}, mirrorOnly: _staticsOnly, sourceOnly: _providerOnly);
+    final List<String> gaps = parityGaps(statics, provider, extra: {'dbKey', 'space'}, mirrorOnly: _staticsOnly, sourceOnly: _providerOnly);
     expect(gaps, isEmpty, reason: 'Give the FluentDb static the same named parameters as the provider call (or list why not):\n${gaps.join('\n')}');
   });
 
@@ -63,7 +63,7 @@ void main() {
     // A static needs a model call only when it takes models.
     final Set<String> wanted = {...takeModels, for (final String name in models.keys) _modelAlias[name] ?? name};
     source.removeWhere((name, _) => !wanted.contains(name));
-    final List<String> gaps = parityGaps(models, source, alias: _modelAlias, extra: {'dbKey'});
+    final List<String> gaps = parityGaps(models, source, alias: _modelAlias, extra: {'dbKey', 'space'});
     expect(gaps, isEmpty, reason: 'Give the model extension the same named parameters as the FluentDb static (or list why not):\n${gaps.join('\n')}');
   });
 
@@ -107,6 +107,8 @@ void main() {
 const Set<String> _staticsOnly = {
   // Lifecycle and configuration.
   'init', 'isOpen', 'close', 'restart', 'clear', 'deleteDatabases', 'configure', 'setupLogging',
+  // Growing at run time (dev.8.4).
+  'addGroups', 'addProviders',
   // Schema and maintenance of a whole database.
   'planMigrations', 'schemaReport', 'purgeArchivedColumns', 'cleanOrphans',
   // Process-wide events, statistics and the queue.

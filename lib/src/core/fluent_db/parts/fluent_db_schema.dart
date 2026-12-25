@@ -10,7 +10,7 @@ part of '../fluent_db.dart';
 /// skipped. Otherwise every table is compared with its snapshot (see [FluentSchemaSync.syncTable]) and the changes are
 /// applied in a single transaction with foreign keys switched off (so table rebuilds never cascade); every applied
 /// change or failure is written to `__fluent_schema_history`.
-extension _FluentDbSchema on FluentDb {
+extension _FluentDbSchema on FluentSpace {
   /// Synchronizes all tables of [group] with their models.
   ///
   /// Returns `true` when `PRAGMA foreign_key_check` found rows referencing missing rows afterwards

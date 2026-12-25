@@ -1,3 +1,46 @@
+## 2.0.0-dev.8.4
+
+* Added: one system task for the app and its packages. `register(setup, space:, every:, wake:, untilDone:)` adds the sync of a
+  `FluentSpace`; all of them run together in one isolate (`handleTasks(atOnce: 4)`), the app first, then `order`, then who waited
+  longest. One that fails or hangs does not hold up the others. Tests: `test/shared_run_test.dart`,
+  `example/integration_test/shared_run_test.dart` (a device).
+* Added: `FluentWake.whenPending`: the app is woken only while the space has unsent changes; the task is set before the first of them
+  is committed.
+* Added: `addFunction(name, function, space:, every:)`: background functions with the databases open, also while the app is
+  open; what they leave is sent in the same wake-up. `remove`, `flush` for an app's own dispatcher, `FluentBackgroundWaker` for another mechanism.
+* Added: `status(space:)`, `wakeUps()` (the last 20, without data) and `runNow()` (debug and profile).
+* Added: `initialize()` without a dispatcher uses the package's own.
+* Added: the open app hears which tables a background run changed, in every Flutter engine that opened its databases.
+* Changed: `cancel()` stops the app's part; `cancel(all: true)` also that of the packages.
+* Changed: a run on Android ends after 1 minute and goes on up to its budget (default 5 min, was 9) only while something is sent or received. A sync that failed is tried
+  again within the run after 1, 2, 4 and 8 s. A run with nothing due and nothing to send opens no database.
+* Runs the system starts at the same time take turns, so nothing is done twice. A sync whose database the app took back is reported as
+  `stopped`. What a long background function leaves is sent even when the usual time of the run is over.
+* Changed: after a task of `otherTasks` the unsent changes are sent.
+* Added: `FluentSecrets.account(id, space: db)` and `accounts(space: db)`: secrets of a package's `FluentSpace`; equal ids of the app and
+  other packages do not meet, deleting an account of the space removes only its own, and `previousName` keeps them.
+  Test: `test/secrets/space_secrets_test.dart`.
+* Changed: `FluentSecrets.reset` and `deleteStore` clear only the secrets of the app, or with `space:` those of a package's space. For an
+  app without such packages nothing changes: `reset` makes a new key, `deleteStore` deletes the file.
+* Added: `FluentSecrets.deleteWholeStore()`, for the app only: deletes the file and the key, for every space.
+* Fixed: when Android stopped a task, its sync went on until the process ended and kept the claim, so the app waited for it.
+  `handleTasks` listens for the stop and ends the sync first. Tests: `test/fluent_background_sync_test.dart`,
+  `example/integration_test/worker_stop_test.dart` (a device).
+* Changed: the time a task spends before the sync starts counts against its budget.
+* Fixed: a `syncWhenOnline` run that was skipped (the app was syncing, the server could not be reached, no time left)
+  or that gave a database back to the app halfway counted
+  as done and never came again. The task fails now, so Android tries it again with its backoff (30 s, doubling). iOS has
+  no such retry (see the README). A task scheduled before the update behaves as before. Test: `test/background_task_rules_test.dart`.
+* Fixed (iOS): a one-off task runs in the app's isolate and closed the `FluentSecrets` the app had open; calls of the app
+  meanwhile were treated as a background task's. The task uses the app's open store now and leaves it open; an `open` of the
+  app during a task keeps its settings. Test: `test/background_task_rules_test.dart`.
+* Changed: the secrets store waits for a file another connection holds like the library's databases: also while it opens,
+  and in a background task never past the run's budget (it waited up to 10 s whatever was left). A lock held for 5 s is
+  reported (`databaseLocked`). Test: `test/secrets/secret_busy_wait_test.dart`.
+* Fixed (secrets): a value whose `expiresAt` passed counts as stale in `refresh`, and a refresh that ends after somebody stored a newer
+  value returns that one instead of writing over it. `deleteWholeStore` also deletes damaged files that were set aside. Deleted
+  values are overwritten in the file (`secure_delete`). Test: `test/secrets/secret_life_test.dart`.
+
 ## 2.0.0-dev.8.2
 
 * Version aligned with `fluent_sqflite` 2.0.0-dev.8.2.

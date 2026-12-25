@@ -3,6 +3,10 @@
 // found in the LICENSE file.
 
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show internal;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../core/core.dart';
 import '../core/fluent_sqflite_internal.dart';
@@ -10,6 +14,7 @@ import '../exceptions/exceptions.dart';
 import '../interfaces/interfaces.dart';
 import '../models/models.dart';
 import '../utils/utils.dart';
+import 'engine/fluent_sync_engine.dart';
 
 /// The sync state of one provider, shared by its status watchers.
 class _SyncHub {
@@ -58,6 +63,11 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
   /// Column holding when the oldest change not sent yet was made (epoch ms; 0 while nothing waits or the change is
   /// older than the column; kept by the library).
   String get syncChangedAtColumn => 'sync_changed_at';
+
+  /// Column holding a random number each local change of the row sets anew (kept by the library; `null` for a row that
+  /// never changed here): part of the idempotency key, so that a change never has the key of another one, also after an
+  /// older copy of the file was put back. Override it when the model has a column of that name (else the start fails).
+  String get syncMarkColumn => 'sync_mark';
 
   /// Syncs running per provider: a second call while one runs waits for it (and shares it when it does the same).
   static final Map<Object, (String, Future<Object?>)> _running = {};
@@ -145,6 +155,28 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     String? account,
   }) async {
     if (account != null) return FluentDbInternals.providerInAccount(this, account).then((other) => ((other ?? this) as FluentSyncable<T>).syncWithServer(strategy: strategy, onPush: onPush, onPull: onPull, where: where, batchSize: batchSize, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, retries: retries, retryDelay: retryDelay, cancel: cancel));
+    return _start(strategy: strategy, onPush: onPush, onPull: onPull, where: where, batchSize: batchSize, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, retries: retries, retryDelay: retryDelay, cancel: cancel);
+  }
+
+  /// [syncWithServer], also for the sync engine: with [stop] (see [FluentSyncableInternals.syncForEngine]) the caller
+  /// holds the claim to sync already; without it the call is the app's own, and a background worker that syncs this
+  /// database gives way first ([FluentManualClaim]).
+  Future<FluentSyncResult<T>> _start({
+    required FluentSyncStrategy strategy,
+    required Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush,
+    required Future<FluentPullResult<T>> Function(FluentPullRequest request)? onPull,
+    required FluentFilter? where,
+    required int? batchSize,
+    required FluentConflictPolicy<T> conflicts,
+    required FluentRemoteDeleteBehavior remoteDeletes,
+    required FluentRelationSyncMode? relationSync,
+    int retries = 0,
+    Duration retryDelay = Duration.zero,
+    FluentCancelToken? cancel,
+    Future<bool> Function()? stop,
+    Future<bool> Function(DatabaseExecutor ex)? stillHeld,
+    bool deferDeletes = false,
+  }) async {
     if (cancel?.isCancelled ?? false) return _cancelledResult(strategy);
     if ((Zone.current[_callbackKey] as Set<Object>?)?.contains(this) ?? false) {
       // Waiting would never end: this sync is waiting for the callback that is calling.
@@ -172,10 +204,11 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
       // A run cancelled by another caller's token does not answer this call.
       if (running.$1 == what && !(result is FluentSyncResult && result.isCancelled)) return result! as FluentSyncResult<T>;
     }
+    FluentManualClaim? claim; // the app's own call (no [stop])
     Future<FluentSyncResult<T>> attempts() async {
       final bool configured = (strategy == FluentSyncStrategy.pull || onPush != null) && (strategy == FluentSyncStrategy.push || onPull != null);
       for (int attempt = 0;; attempt++) {
-        final FluentSyncResult<T> result = await _sync(strategy, onPush, onPull, where, batchSize, conflicts, remoteDeletes, relationSync, cancel);
+        final FluentSyncResult<T> result = await _sync(strategy, onPush, onPull, where, batchSize, conflicts, remoteDeletes, relationSync, cancel, stop, stillHeld ?? claim?.stillHeld, deferDeletes);
         if (result.isSuccess || result.isCancelled) return result;
         if (!configured || attempt >= retries || !fluentRetryCanHelp(result.error)) {
           if (FluentLifecycleHooks.workerMode && fluentIsBusy(result.error)) {
@@ -200,6 +233,10 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
         } on _SyncCancelled {
           return _cancelledResult(strategy);
         }
+        if (claim?.isLost ?? false) {
+          await claim!.release();
+          claim = await FluentManualClaim.take(this, cancel: cancel);
+        }
       }
     }
 
@@ -208,11 +245,13 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     late final Future<FluentSyncResult<T>> run;
     run = () async {
       try {
+        if (stop == null) claim = await FluentManualClaim.take(this, cancel: cancel);
         final FluentSyncResult<T> result = await attempts();
         final bool calm = result.isSuccess || result.isCancelled;
         _hub.set(calm ? FluentSyncState.idle : FluentSyncState.failed, error: calm ? null : (result.error ?? result.errorMessage), synced: result.isSuccess);
         return result;
       } finally {
+        await claim?.release();
         if (identical(_running[this]?.$2, run)) _running.remove(this);
       }
     }();
@@ -315,10 +354,25 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     FluentRemoteDeleteBehavior remoteDeletes,
     FluentRelationSyncMode? relationSync,
     FluentCancelToken? cancel,
+    Future<bool> Function()? stop,
+    Future<bool> Function(DatabaseExecutor ex)? stillHeld,
+    bool deferDeletes,
   ) async {
     void stopIfCancelled() {
       if (cancel?.isCancelled ?? false) throw const _SyncCancelled();
     }
+
+    // The engine's stop rule (budget, hand-over) before every call but the first, which the engine checked itself.
+    bool called = false;
+    Future<void> beforeCall() async {
+      if (called && stop != null && await stop()) throw const _SyncCancelled();
+      called = true;
+      stopIfCancelled();
+    }
+
+    // Another executor took the database while a call ran: its answer is not stored, and the sync ends.
+    bool lost = false;
+    final Future<bool> Function(DatabaseExecutor ex)? held = stillHeld == null ? null : (ex) async => !(lost = !await stillHeld(ex));
 
     final bool push = strategy != FluentSyncStrategy.pull;
     final bool pull = strategy != FluentSyncStrategy.push;
@@ -345,6 +399,8 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     if (push && onPush == null) return failed('onPush is missing (needed by ${strategy.name})', misconfigured: true);
     if (pull && onPull == null) return failed('onPull is missing (needed by ${strategy.name})', misconfigured: true);
 
+    FluentSyncResult<T> takenOver() => stop != null ? throw const _SyncCancelled() : failed('a background sync took this database over before the answer came; the answer was not stored');
+
     FluentPullStats stats = (pulled: 0, conflicts: 0, remoteDeleted: 0);
     try {
       if (push) {
@@ -358,6 +414,7 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
           if (batch.versions.isNotEmpty) after = batch.versions.last.$1;
           final List<String> keys = [for (final (Object id, int _) in batch.versions) _syncKeyText(id)];
           if (keys.isNotEmpty && batch.deletedKeys.isEmpty && keys.every(sent.contains)) break;
+          await beforeCall();
           sent.addAll(keys);
           // From now on the server may have these rows (also when the answer fails, is cancelled or the row is edited
           // meanwhile): deleting one later must tell the server.
@@ -386,11 +443,12 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
             FluentLog.debug('${answer.rejected.length - refused.length} rejected key(s) of "$tableName" were not in the pushed batch; ignored', tag: 'sync:$tableName');
           }
           rejected.addAll(refused);
-          final int marked = await markPushed(batch, rejected: refused, updated: answer.updated);
+          final int marked = await FluentBusyWait.storing(() => markPushed(batch, rejected: refused, updated: answer.updated));
           // The server's version of the rows (its ids, times): stored as synced unless edited meanwhile (then only
           // its server key is kept); rows deleted meanwhile are not brought back.
-          if (answer.updated.isNotEmpty) await applyPull(FluentPullResult<T>(), remote: answer.updated, byKey: true, relationSync: relationSync);
+          if (answer.updated.isNotEmpty) await FluentBusyWait.storing(() => applyPull(FluentPullResult<T>(), remote: answer.updated, byKey: true, relationSync: relationSync, stillHeld: held));
           pushed += batch.length - refused.length;
+          if (lost) return takenOver();
           // Without a batch size everything was sent at once; when nothing was marked (every row edited meanwhile),
           // nothing refused and no deletion sent, another round would send the same rows: they go with the next sync.
           if (batchSize == null || (marked == 0 && refused.isEmpty && batch.tombstones.isEmpty)) break;
@@ -398,18 +456,49 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
         if (rejected.isNotEmpty) FluentLog.debug('${rejected.length} row(s) of "$tableName" were refused by the server; they stay waiting', tag: 'sync:$tableName');
       }
       if (pull) {
+        // A pull that broke off goes on from its last stored page, with the time of its first one.
+        final FluentPullState state = await pullState();
         // Taken before asking: rows changed on the server while the pull runs come again next time.
-        final DateTime started = FluentClock.now();
-        final DateTime? since = await lastPull();
-        DateTime? serverTime;
-        Object? cursor;
-        for (int page = 0; page < 10000; page++) {
-          stopIfCancelled();
-          final FluentPullResult<T> answer = await _unlessCancelled(_inCallback(() => onPull!(FluentPullRequest(since: since, cursor: cursor, page: page, account: account))), cancel);
+        DateTime started = state.cursor == null ? FluentClock.now() : state.started ?? FluentClock.now();
+        Object? cursor = state.cursor;
+        bool resumed = cursor != null;
+        for (int page = resumed ? state.page : 0; page < 10000; page++) {
+          await beforeCall();
+          FluentPullResult<T> answer;
+          Future<FluentPullResult<T>> ask() => _unlessCancelled(_inCallback(() => onPull!(FluentPullRequest(since: state.since, cursor: cursor, page: page, account: account))), cancel);
+          try {
+            answer = await ask();
+          } catch (e) {
+            // A server error (5xx) is most likely about the server, not the cursor: it is kept, but not forever.
+            final bool young = FluentClock.now().difference(started).abs() < _keepCursorFor;
+            if (!resumed || e is _SyncCancelled || fluentAskAgainLater(e, serverErrors: young)) rethrow;
+            // The server does not take the old cursor (any more): from the first page. The cursor stays stored until a
+            // page of the new pull is.
+            FluentLog.debug('The pull of "$tableName" could not go on from its last page and starts over: ${FluentLog.redact('$e')}', tag: 'sync:$tableName');
+            page = 0;
+            cursor = null;
+            started = FluentClock.now();
+            await beforeCall();
+            answer = await ask();
+          }
+          resumed = false;
           stopIfCancelled(); // cancelled while the answer was on its way: it is ignored
-          if (page == 0) serverTime = answer.serverTime;
-          if (page == 0 && serverTime == null) _hintServerTime();
-          final FluentPullStats applied = await _applyPage(answer, conflicts, remoteDeletes, relationSync, rememberAs: answer.hasMore ? null : serverTime ?? started);
+          if (page == 0 && answer.serverTime == null) _hintServerTime();
+          if (page == 0) started = answer.serverTime ?? started;
+          final String? next = answer.hasMore ? _cursorText(answer.cursor) : null;
+          final FluentPullStats applied = await FluentBusyWait.storing(
+            () => _applyPage(
+              answer,
+              conflicts,
+              remoteDeletes,
+              relationSync,
+              rememberAs: answer.hasMore ? null : started,
+              rememberCursor: next == null ? null : (cursor: next, page: page + 1, started: started),
+              deletes: deferDeletes ? FluentPullDeletes.defer : FluentPullDeletes.apply,
+              stillHeld: held,
+            ),
+          );
+          if (lost) return takenOver();
           stats = (pulled: stats.pulled + applied.pulled, conflicts: stats.conflicts + applied.conflicts, remoteDeleted: stats.remoteDeleted + applied.remoteDeleted);
           if (!answer.hasMore) break;
           cursor = answer.cursor;
@@ -430,6 +519,23 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
       remoteDeleted: stats.remoteDeleted,
       rejected: rejected.length,
     );
+  }
+
+  /// How long after the first page of a pull a server error (5xx) leaves its kept cursor alone; later the pull starts over
+  /// (a server that fails on that cursor every time would stop the pulls for good).
+  static const Duration _keepCursorFor = Duration(days: 1);
+
+  /// [cursor] as the text kept for the next run, or `null` when it cannot be kept: no cursor (pages by number: another
+  /// day a number may mean other rows), or a value JSON does not give back as it was.
+  static String? _cursorText(Object? cursor) {
+    bool plain(Object? v) => switch (v) {
+      null || bool() || String() || int() => true,
+      double() => v.isFinite,
+      List<Object?>() => v.every(plain),
+      Map<Object?, Object?>() => v.keys.every((k) => k is String) && v.values.every(plain),
+      _ => false,
+    };
+    return cursor != null && plain(cursor) ? jsonEncode(cursor) : null;
   }
 
   /// The result of a sync stopped by its [FluentCancelToken], with what it did before.
@@ -497,6 +603,9 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     FluentRemoteDeleteBehavior remoteDeletes,
     FluentRelationSyncMode? relationSync, {
     DateTime? rememberAs,
+    ({String cursor, int page, DateTime started})? rememberCursor,
+    FluentPullDeletes deletes = FluentPullDeletes.apply,
+    Future<bool> Function(DatabaseExecutor ex)? stillHeld,
   }) async {
     final Map<int, ({T model, Object id, int version})> local =
         conflicts.serverWins || answer.items.isEmpty ? <int, ({T model, Object id, int version})>{} : await unpushedCounterparts(answer.items);
@@ -516,6 +625,9 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
       remoteDeletes: remoteDeletes,
       relationSync: relationSync,
       rememberAs: rememberAs,
+      rememberCursor: rememberCursor,
+      deletes: deletes,
+      stillHeld: stillHeld,
       serverHas: [for (final ({T model, Object id, int version}) l in local.values) l.id],
     );
     if (local.isNotEmpty && merge == null) {
@@ -523,6 +635,29 @@ mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T> {
     }
     return (pulled: applied.pulled, conflicts: applied.conflicts + local.length, remoteDeleted: applied.remoteDeleted);
   }
+}
+
+/// The sync engine's way into a sync.
+@internal
+extension FluentSyncableInternals<T extends FluentStorable> on FluentSyncable<T> {
+  /// `syncWithServer` for a state route: [stop] is asked before every call to the server but the first one; `true`
+  /// ends the sync there with a cancelled result (what was pushed and pulled so far is stored). [cancel] also drops
+  /// the call in flight. [stillHeld] is asked in every transaction that stores rows of an answer: `false` (another executor
+  /// syncs the database now) drops them and ends the sync. [deferDeletes] (a worker): the server's deletions are kept for the app.
+  Future<FluentSyncResult<T>> syncForEngine({
+    required FluentSyncStrategy strategy,
+    required Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush,
+    required Future<FluentPullResult<T>> Function(FluentPullRequest request)? onPull,
+    required FluentFilter? where,
+    required int? batchSize,
+    required FluentConflictPolicy<T> conflicts,
+    required FluentRemoteDeleteBehavior remoteDeletes,
+    required FluentRelationSyncMode? relationSync,
+    required Future<bool> Function()? stop,
+    Future<bool> Function(DatabaseExecutor ex)? stillHeld,
+    FluentCancelToken? cancel,
+    bool deferDeletes = false,
+  }) => _start(strategy: strategy, onPush: onPush, onPull: onPull, where: where, batchSize: batchSize, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, cancel: cancel, stop: stop, stillHeld: stillHeld, deferDeletes: deferDeletes);
 }
 
 /// Thrown inside a sync when its [FluentCancelToken] is cancelled; turned into a cancelled result.

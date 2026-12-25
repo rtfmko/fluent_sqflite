@@ -57,7 +57,7 @@ loss; stored-format conversions are lossless, run once and are reported (`stored
 saved, including the UTC flag; a documented precision loss is reported (`precisionLost`). *Tested by:* a value
 matrix through save, read, `findMaps`, filter, pluck, update and `watch`, random values, golden stored forms.
 *Limit:* what the stored form cannot hold is kept in `_fs_metadata` (`-0.0`, the repeated local hour), microseconds need `timestampMicros` or
-`iso8601`, and a text with a NUL is stored escaped on iOS; raw queries see the stored form.
+`iso8601`, and a text with a NUL is stored escaped on iOS (behind a wrapped `databaseFactory` with `FluentConfig.escapeNul`); raw queries see the stored form.
 
 **G9. Soft delete is reversible.** delete, then restore gives back identical rows, cascaded children included;
 `trash.empty` / the retention purge remove only rows trashed longer ago than the period. *Tested by:* trash tests per
@@ -78,7 +78,7 @@ Nothing else, ever. *Tested by:* reads, watches, every save strategy, restarts, 
 row count; the schema fuzz.
 
 **G29. Exactly what was asked.** A read returns exactly the requested rows and fields (no `_fs_metadata`,
-`sync_version`, `synced_version`, `sync_changed_at`, `expiry_date` or archives unless asked, also for `findMaps()` without columns and for
+`sync_version`, `synced_version`, `sync_changed_at`, `sync_mark`, `expiry_date` or archives unless asked, also for `findMaps()` without columns and for
 `fromJson`); a save stores exactly the model's fields; an update or patch changes only the given fields;
 `updateAll` returns the number of distinct rows it updated. *Tested by:* byte-for-byte comparisons of untouched rows
 and columns.
@@ -130,7 +130,7 @@ edits during a push, faults while marking.
 documented effect; the `since` cursor moves only after a successful, complete pull; a page answered after a cancel is
 not stored. `keepServer` restores a trashed unpushed row, a server row sent again after a pushed delete comes back
 from the trash, `merge` skips trashed rows. *Tested by:* a matrix of modes, policies and states, cancels, faults while
-storing a page. *Limit:* a paged `watchRemote` holds the answered keys of all pages until the last page; past 50 000 keys it reports `pageKeysHeld` (once per watch).
+storing a page.
 
 ## Robustness
 

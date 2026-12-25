@@ -18,6 +18,12 @@ enum FluentErrorCode {
   /// The file of a read-only group (`FluentGroup.readOnly`) does not exist.
   databaseNotFound,
 
+  /// A `FluentSpace` of this name was made before in this run of the app (a name is taken until the next start).
+  spaceTaken,
+
+  /// The database file belongs to another space (another package, or the app): it is left as it is.
+  foreignDatabase,
+
   /// A call names a database (`dbKey`) that is not open: never initialized, closed, or deleted without `reopen`.
   databaseNotOpen,
 

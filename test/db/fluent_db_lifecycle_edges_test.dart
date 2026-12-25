@@ -225,14 +225,15 @@ void main() {
   });
 
   group('serialized lifecycle', () {
-    test('concurrent init calls share one initialization', () async {
+    test('concurrent init calls with other databases open both', () async {
       final g1 = GadgetProvider();
-      final g2 = GadgetProvider('never_used');
+      final g2 = GadgetProvider('other_gadgets');
       final Future<void> a = FluentDb.init([FluentGroup(dbKey: FluentDbKey('conc_a'), providerList: [g1], inMemory: true)]);
       final Future<void> b = FluentDb.init([FluentGroup(dbKey: FluentDbKey('conc_b'), providerList: [g2], inMemory: true)]);
       await Future.wait([a, b]);
       expect(FluentDb.isOpen(dbKey: FluentDbKey('conc_a')), isTrue);
-      expect(FluentDb.isOpen(dbKey: FluentDbKey('conc_b')), isFalse, reason: 'the second call joined the first');
+      expect(FluentDb.isOpen(dbKey: FluentDbKey('conc_b')), isTrue, reason: 'a second init adds its databases (dev.8.4)');
+      expect(ofKind(FluentIssueKind.secondInit), hasLength(1));
     });
 
     test('init, close and restart queued back to back run in call order', () async {

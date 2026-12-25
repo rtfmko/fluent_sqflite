@@ -38,7 +38,8 @@ final class FluentAccountsConfig {
   final FluentStartAccount startAccount;
 
   /// How long an account signed out with unsent changes (`signOut()`, retired) keeps trying to send them. Then its data
-  /// is deleted with the changes still waiting (an `unsentChangesDiscarded` warning with their count). `null` keeps
+  /// is deleted with the changes still waiting (an `unsentChangesDiscarded` warning with their count), or, with
+  /// [FluentAccountData.sendAndKeep], stays on the device with them. `null` keeps
   /// trying until they are sent. Counted with the library's clock from the sign-out; a clock set back never deletes
   /// early.
   final Duration? drainFor;
@@ -96,7 +97,13 @@ enum FluentAccountData {
   /// default.
   delete,
 
-  /// Only closes the account: its data stays for the next sign-in.
+  /// Unsent changes are sent first, like with [delete], but nothing is deleted: once they are sent, or
+  /// [FluentAccountsConfig.drainFor] has passed, the account closes and its data stays for the next sign-in. Changes
+  /// still waiting then are sent after that sign-in.
+  sendAndKeep,
+
+  /// Only closes the account: its data stays for the next sign-in, and nothing of it is sent before that, neither by
+  /// the app's auto sync nor by a background worker. Your own `syncWithServer(account: ...)` still syncs it.
   keep,
 
   /// Deletes its data at once; unsent changes are dropped.

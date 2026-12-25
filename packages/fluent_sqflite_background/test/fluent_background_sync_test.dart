@@ -3,9 +3,13 @@
 @Timeout(Duration(seconds: 60))
 library;
 
+import 'dart:async';
+
 import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
+import 'package:fluent_sqflite_background/src/background/fluent_background_run.dart' show BackgroundTimes;
+import 'package:fluent_sqflite_background/src/fluent_background_sync.dart' show FluentTaskStops;
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,12 +55,16 @@ void main() {
   setUpFluentTests();
 
   setUp(() {
+    BackgroundTimes.current = const BackgroundTimes(usual: Duration(seconds: 1)); // no second try within a run
     sent.clear();
     failWith = null;
     dbName = 'background_sync_${DateTime.now().microsecondsSinceEpoch}';
   });
 
-  tearDown(FluentDb.close);
+  tearDown(() async {
+    BackgroundTimes.current = const BackgroundTimes();
+    await FluentDb.close();
+  });
 
   /// The app writes and goes away (nothing sent yet).
   Future<void> appWrites() async {
@@ -67,9 +75,9 @@ void main() {
   }
 
   test('the budget follows the platform', () {
-    const FluentBackgroundBudget b = FluentBackgroundBudget(ios: Duration(seconds: 20), android: Duration(minutes: 5));
+    const FluentBackgroundBudget b = FluentBackgroundBudget(ios: Duration(seconds: 20), android: Duration(minutes: 4));
     expect(b.of(TargetPlatform.iOS), const Duration(seconds: 20));
-    expect(b.of(TargetPlatform.android), const Duration(minutes: 5));
+    expect(b.of(TargetPlatform.android), const Duration(minutes: 4));
     expect(b.of(TargetPlatform.windows), const Duration(minutes: 1));
     expect(const FluentBackgroundBudget().of(TargetPlatform.iOS), lessThan(const Duration(seconds: 30)), reason: 'below the iOS limit');
     expect(const FluentBackgroundBudget().of(TargetPlatform.android), lessThan(const Duration(minutes: 10)), reason: 'below the WorkManager limit');
@@ -157,6 +165,46 @@ void main() {
     await appWrites();
     expect(await FluentBackgroundSync.runTask(FluentBackgroundSync.taskName, null, syncSetup, budget: const FluentBackgroundBudget(ios: Duration.zero), platform: TargetPlatform.iOS), isTrue);
     expect(sent, isEmpty);
+  });
+
+  group('dev.8.4: the system stops the task', () {
+    test('a sync in a call that hangs: the stop handler answers once the task ended, the files are closed, nothing is lost', () async {
+      await appWrites();
+      final FluentTaskStops stops = FluentTaskStops();
+      final Completer<void> inCall = Completer<void>();
+      FluentSyncSetup hanging() => FluentSyncSetup(
+        groups: syncSetup().groups,
+        routes: [
+          FluentRoute.event<Order>('status', when: (o, n) => n != null, send: FluentSend.one((e) {
+            if (!inCall.isCompleted) inCall.complete();
+            return Completer<FluentSendResult>().future;
+          })),
+        ],
+        stableFor: Duration.zero,
+      );
+      bool ended = false;
+      final Future<bool> task = stops.run((cancel) => FluentBackgroundSync.runTask(FluentBackgroundSync.taskName, null, hanging, platform: TargetPlatform.android, cancel: cancel));
+      unawaited(task.whenComplete(() => ended = true));
+      await inCall.future;
+      final Stopwatch watch = Stopwatch()..start();
+      await stops.stop();
+      expect(FluentDb.isOpen(), isFalse, reason: 'the engine is destroyed as soon as the handler answers');
+      await Future<void>.delayed(Duration.zero);
+      expect(ended, isTrue);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(await task, isTrue);
+      expect(await FluentBackgroundSync.runTask(FluentBackgroundSync.taskName, null, syncSetup), isTrue);
+      expect(sent, ['1:new', '2:paid']);
+    });
+
+    test('without a task, after it ended, and with a task that throws, the handler answers', () async {
+      final FluentTaskStops stops = FluentTaskStops();
+      await stops.stop();
+      expect(await stops.run((cancel) async => true), isTrue);
+      await stops.stop();
+      await expectLater(stops.run((cancel) async => throw StateError('bug')), throwsStateError);
+      await stops.stop();
+    });
   });
 }
 

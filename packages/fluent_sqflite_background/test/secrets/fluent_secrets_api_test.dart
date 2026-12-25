@@ -67,7 +67,7 @@ void main() {
 
   /// Another connection to the store file (another isolate or process).
   Future<SecretStoreCore> other({bool app = false, FluentKeyProvider? p}) async {
-    final Database db = await databaseFactory.openDatabase(file(), options: OpenDatabaseOptions(singleInstance: false));
+    final Database db = await SecretStoreCore.openFile(file());
     others.add(db);
     return SecretStoreCore.open(db, p ?? provider, app: app);
   }

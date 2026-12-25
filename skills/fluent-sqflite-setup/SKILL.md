@@ -26,8 +26,9 @@ logging, diagnostics and tuner settings in `diagnostics.dart`.
 - Settings live on three levels; the narrower one wins: table (`FluentTableConfig` on the model) → database
   (`FluentGroup(config: FluentDbConfig(...))`) → global (`FluentDb.init(config: FluentConfig(...))`). Override fields
   are `null` by default on the narrower levels.
-- Keep the defaults (WAL, `synchronous: normal`, foreign keys on) unless there is a measured reason. Data that must
-  survive a power loss: `FluentDbConfig.highIntegrity`.
+- Keep the defaults (WAL, `synchronous: normal`, foreign keys on) unless there is a measured reason. A crash or a kill
+  loses nothing, a power loss can lose the last commits (new saves too). Data that must survive it, such as payments:
+  `FluentDbConfig(synchronous: FluentSynchronous.full)` on that database (slower writes, WAL stays).
 - `resetOnSchemaError: true` deletes the database when it is damaged or its schema cannot be applied: only for caches that can be downloaded again.
 - Never copy, replace or delete the database file while it is in use: `FluentDb.backup` to copy it, `deleteDatabases` to remove it.
 - Wrong settings never crash the app: the library falls back to a safe value and reports a `configFallback` warning.
@@ -84,11 +85,12 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `indexReferences` | `true` | index relation reference columns |
 | `autoRelations` | `true` | `buildJson` fields holding models become relations |
 | `fullText` | `FluentFullText.auto` | `auto` (FTS5, else FTS4), `fts4` (same everywhere, unranked), `off` (search with LIKE) |
+| `escapeNul` | `null` (yes with sqflite's own factory) | iOS / macOS: keeps a text with a NUL whole; set `true` when the app wraps `databaseFactory` |
 
 | `FluentDbConfig` (per database) | Default | Meaning |
 |---|---|---|
 | `journalMode` | `FluentJournalMode.wal` | `wal` (parallel reads), `delete`, `truncate`, `persist`, `memory`, `off` |
-| `synchronous` | `FluentSynchronous.normal` | `off`, `normal` (safe with WAL), `full`, `extra` |
+| `synchronous` | `FluentSynchronous.normal` | `off`, `normal` (the file is safe with WAL, the last commits not on a power loss), `full` (every commit is written), `extra` |
 | `cacheSize` | about 10 MB | `FluentCacheSize.megaBytes(20)`, `.kiloBytes(...)`, `.pages(...)` |
 | `busyTimeout` | `null` (no limit) | total wait of one call for a file another connection holds; `databaseLocked` warning after 5 s and every 30 s; a duration fails with `databaseBusy` after it, `Duration.zero` at once; `close` / `restart` / `deleteDatabases` cancel waiters (`FluentCancelledException`) |
 | `enableForeignKeys` | `true` | relation deletes rely on it (off: the library cleans dangling references) |
@@ -144,6 +146,36 @@ Known limits: backs up one database file, not all account data; restore is a man
 `execute` runs PRAGMAs and `RETURNING` statements as queries and refuses `BEGIN` / `COMMIT` / `SAVEPOINT` (use
 `FluentDb.transaction`) and several statements in one call (Android and iOS would run only the first); the same
 holds for one string of a migration's `rawSql`.
+
+## Databases of a package: FluentSpace
+
+Writing a **package** (not an app)? Never call `FluentDb.init` there: it shares names, accounts and `close` with the app.
+
+```dart
+// lib/src/db.dart, not exported; the name is the package name
+final FluentSpace db = FluentSpace('acme_analytics');              // once: a second one fails (spaceTaken)
+await db.init([FluentGroup(dbKey: FluentDbKey('main'), providerList: [EventProvider()])]);
+await event.save();                    // finds the space by the model class, also FluentDb.find<Event>()
+await event.save(space: db);           // needed when the class is stored in several places (ambiguousProvider)
+await db.transaction(() async {});     // db has the calls of FluentDb: find, save, watch, signIn, autoSync, close, ...
+```
+
+- `private: true`: only `db` and `space: db` reach its models. `previousName: 'old_name'`: takes the files of a renamed
+  package over (`''`: of a version that used `FluentDb.init`; a file moves only when all its tables are the group's, else
+  `previousFilesKept`).
+- `space: FluentSpace.app` names the databases of `FluentDb.init`.
+- Background sync of a package: `FluentBackgroundSync.register(setup, space: db)` (the sync skill); no task of its own.
+- A relation cannot point into another space (`invalidRelation` at `init`): store the id as a plain column.
+
+## Adding databases while the app runs
+
+```dart
+await FluentDb.addGroups([FluentGroup(dbKey: FluentDbKey('chat'), providerList: [MessageProvider()])]);
+await FluentDb.addProviders([CouponProvider()], dbKey: FluentDbKey('shop'));   // new tables in an open database
+```
+
+Not inside a transaction; give the same groups / providers to the background worker's `setup`. A second `FluentDb.init` with
+other databases also opens them, but warns (`secondInit`).
 
 ## Lifecycle and maintenance
 

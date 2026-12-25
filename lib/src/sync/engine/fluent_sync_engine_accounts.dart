@@ -35,7 +35,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
     if (_stopped || accountId == null || build == null || _books.containsKey(dbName)) return;
     try {
       final FluentAccount account = _publicAccount(
-        await FluentAccountRegistry.instance.get(accountId) ?? FluentAccount(id: accountId, state: FluentAccountState.open, createdAt: FluentClock.now(), lastUsed: FluentClock.now()),
+        await FluentDbInternals.registryOf(space).get(accountId) ?? FluentAccount(id: accountId, state: FluentAccountState.open, createdAt: FluentClock.now(), lastUsed: FluentClock.now()),
       );
       final List<FluentRoute> all = build(account) ?? const [];
       final Set<String> names = {};
@@ -44,7 +44,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
         if (!names.add(r.name)) {
           throw FluentConfigException('Two routes of FluentSyncSetup.accountRoutes are called "${r.name}".', hint: 'Give every route of one account its own name.');
         }
-        final FluentAccountGroup? group = FluentDbInternals.accountGroupOf(modelType: r.modelType);
+        final FluentAccountGroup? group = FluentDbInternals.accountGroupOf(modelType: r.modelType, space: space);
         if (group == null) {
           throw FluentConfigException(
             'The route "${r.name}" of FluentSyncSetup.accountRoutes sends ${r.modelType}, which is not a model of an account group.',
@@ -52,7 +52,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
           );
         }
         if (group.dbNameOf(accountId) != dbName) continue;
-        final FluentRoute bound = r.bindTo(FluentDbKey(dbName));
+        final FluentRoute bound = r.bindTo(FluentDbKey(dbName))..space = space;
         routes.add(_Route(bound, bound.resolveProvider(), account: accountId));
       }
       if (_stopped) return;
@@ -160,7 +160,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
   /// app may send such accounts itself) and when it throws.
   Future<bool> _hasNoRoutes(String accountId) async {
     final List<FluentRoute>? Function(FluentAccount account)? build = setup.accountRoutes;
-    final FluentAccount? record = build == null ? null : await FluentAccountRegistry.instance.get(accountId);
+    final FluentAccount? record = build == null ? null : await FluentDbInternals.registryOf(space).get(accountId);
     if (record == null) return false;
     try {
       return build!(_publicAccount(record))?.isEmpty ?? true;
@@ -171,7 +171,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
   }
 
   /// After a run (the app): every retired account whose routes have nothing left to send (refused entries do not
-  /// count), or whose drain ran out, gets [FluentSyncSetup.onDrained] and is then deleted
+  /// count), or whose drain ran out, gets [FluentSyncSetup.onDrained] and is then deleted or closed
   /// ([FluentDbInternals.drainCheck]). One check at a time; errors are reported.
   Future<void> _checkDrains() async {
     if (_stopped || _checkingDrains || runner != FluentSyncRunner.app) return;
@@ -181,12 +181,13 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
       // A retired account the app gives no route has nothing that could send it: it does not wait for drainFor.
       // Without accountRoutes the app may send it itself, so it waits only while something is still unsent.
       final Set<String> unroutable = {};
-      for (final String id in FluentDbInternals.retiredAccountIds) {
+      for (final String id in FluentDbInternals.retiredAccountIdsOf(space)) {
         if (retired.contains(id)) continue;
-        if (setup.accountRoutes == null ? await FluentDbInternals.hasNothingUnsent(id) : await _hasNoRoutes(id)) unroutable.add(id);
+        if (setup.accountRoutes == null ? await FluentDbInternals.hasNothingUnsent(id, space: space) : await _hasNoRoutes(id)) unroutable.add(id);
       }
       retired.addAll(unroutable);
       for (final String id in retired) {
+        final int retirement = FluentDbInternals.retirementOf(id, space: space);
         int waiting = 0, dead = 0;
         for (final _Route r in _routes) {
           if (r.account != id || r.gone) continue;
@@ -202,21 +203,21 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
           waiting += n[0];
           dead += n[1];
         }
-        final bool expired = waiting > 0 && FluentDbInternals.drainExpired(id);
+        final bool expired = waiting > 0 && FluentDbInternals.drainExpired(id, space: space);
         if (waiting > 0 && !expired) continue;
-        final int left = unroutable.contains(id) ? await FluentDbInternals.unsentOf(id) : waiting;
+        final int left = unroutable.contains(id) ? await FluentDbInternals.unsentOf(id, space: space) : waiting;
         final FutureOr<void> Function(FluentAccount account, FluentDrainReport report)? done = setup.onDrained;
         if (done != null) {
           final FluentAccount account = _publicAccount(
-            await FluentAccountRegistry.instance.get(id) ?? FluentAccount(id: id, state: FluentAccountState.retired, createdAt: FluentClock.now(), lastUsed: FluentClock.now()),
+            await FluentDbInternals.registryOf(space).get(id) ?? FluentAccount(id: id, state: FluentAccountState.retired, createdAt: FluentClock.now(), lastUsed: FluentClock.now()),
           );
           try {
-            await done(account, FluentDrainReport(sent: await FluentAccountRegistry.instance.drainSent(id), dead: dead, left: left, expired: expired));
+            await done(account, FluentDrainReport(sent: await FluentDbInternals.registryOf(space).drainSent(id), dead: dead, left: left, expired: expired, kept: FluentDbInternals.drainKeeps(id, space: space)));
           } catch (e, st) {
             FluentLog.report(e, stackTrace: st, tag: 'sync:accounts');
           }
         }
-        await FluentDbInternals.drainCheck(id, drained: waiting == 0);
+        await FluentDbInternals.drainCheck(id, drained: waiting == 0, retirement: retirement, space: space);
       }
     } catch (e, st) {
       FluentLog.report(e, stackTrace: st, tag: 'sync:accounts');
@@ -228,7 +229,7 @@ extension _FluentSyncEngineAccounts on FluentSyncEngine {
   /// The routes of a run: the active account's first, then the shared ones, then other accounts' (each in setup
   /// order), so a budget or a stop cuts the others.
   List<_Route> _ordered() {
-    final String? active = FluentDb.account;
+    final String? active = space.account;
     return [
       for (final _Route r in _routes) if (r.account != null && r.account == active) r,
       for (final _Route r in _routes) if (r.account == null) r,

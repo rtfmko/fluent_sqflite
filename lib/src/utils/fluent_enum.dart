@@ -144,7 +144,8 @@ enum FluentSynchronous {
 
   /// **NORMAL (1):** SQLite syncs at critical moments but not at every step.
   /// Significantly safer than OFF and much faster than FULL. Recommended
-  /// for WAL (Write-Ahead Logging) mode.
+  /// for WAL (Write-Ahead Logging) mode. There the file stays intact when the
+  /// device loses power, but the last commits can be lost.
   normal,
 
   /// **FULL (2):** SQLite waits for the operating system to confirm that

@@ -40,8 +40,11 @@ Human guide: [doc/accounts.md](../../doc/accounts.md).
   `meta`, `lastUsed`).
 - Sign-out data (`FluentAccountData`): `delete` (default) deletes at once when nothing is unsent, else the account is
   retired: it keeps sending (push only) and is deleted when done (`FluentSyncSetup.onDrained(account,
-  FluentDrainReport)`; revoke the token there) or after `FluentAccountsConfig.drainFor` (7 days). `keep` only closes.
-  `deleteNow` / `removeAccount(id)` drop unsent changes. `signIn(id)` takes a retired account back; `signIn(id, fresh:
+  FluentDrainReport)`; revoke the token there) or after `FluentAccountsConfig.drainFor` (7 days). `sendAndKeep`
+  sends the same way, then closes and keeps the data (also when `drainFor` runs out; `FluentDrainReport.kept`). `keep`
+  only closes: nothing is sent, by auto sync or a worker, until `signIn` / `switchTo` of that id
+  (your own `syncWithServer(account: id)` still works).
+  `deleteNow` / `removeAccount(id)` drop unsent changes (`delete` never those of an earlier `fresh: true` sign-in). `signIn(id)` takes a retired account back; `signIn(id, fresh:
   true)` starts it empty while the old database keeps sending on its own. A retired account is read-only (writes
   fail with `accountClosed`); one with no route from `accountRoutes` is deleted at once (without
   `accountRoutes`: once nothing is left unsent). Routes with `afterSignOut: FluentAfterSignOut.drop` drop their
@@ -75,7 +78,7 @@ FluentSyncSetup syncSetup() => FluentSyncSetup(
 
 - Pick the token by `batch.account` / `request.account` / `entry.account`; never log them.
 - `FluentDb.runSync` / `FluentBackgroundSync.handleTasks` sync the shared routes, then every known account in turn
-  (last active, retired, others) within the budget; the worker deletes nothing.
+  (last active, retired, others; not the ones signed out with their data kept) within the budget; the worker deletes nothing.
 - Tokens: `FluentSecrets.account(id)` (fluent_sqflite_background) with the same id. After `FluentSecrets.open()` in the
   app, deleting an account removes its secrets. Do not use `main` as a user id (`FluentSecrets.main` is `account('main')`).
 

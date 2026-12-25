@@ -21,7 +21,9 @@
 /// ```
 library;
 
-export 'src/fluent_background_sync.dart';
+export 'src/background/fluent_background_reports.dart';
+export 'src/background/fluent_background_waker.dart';
+export 'src/fluent_background_sync.dart' hide FluentTaskStops;
 export 'src/secrets/fluent_key_provider.dart';
 export 'src/secrets/fluent_secrets.dart' hide secretsInBackground, secretsLifecycleChanged, secretsResetForTests, secretsWatchTimerRuns;
 export 'src/secrets/fluent_secrets_state.dart';

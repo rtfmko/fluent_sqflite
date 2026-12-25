@@ -243,6 +243,25 @@ void main() {
       expect(closed.retiredAt, isNull);
     });
 
+    test('kept sign-outs: retired and closed for the app, told apart by keptIds; activate and a plain close end them', () async {
+      for (final String id in ['a', 'b', 'c']) {
+        await registry.add(id);
+      }
+      expect(await registry.keptIds(), isA<({Set<String> draining, Set<String> signedOut})>().having((k) => [...k.draining, ...k.signedOut], 'ids', isEmpty));
+      await registry.retire('a', keep: true);
+      await registry.markClosed('b', signedOut: true);
+      await registry.retire('c');
+      expect([for (final String id in ['a', 'b', 'c']) (await registry.get(id))!.state], [FluentAccountState.retired, FluentAccountState.closed, FluentAccountState.retired]);
+      expect((await registry.get('b', isOpen: (_) => true))!.state, FluentAccountState.open);
+      final ({Set<String> draining, Set<String> signedOut}) kept = await registry.keptIds();
+      expect(kept.draining, {'a'});
+      expect(kept.signedOut, {'b'});
+      await registry.activate('b');
+      await registry.markClosed('a');
+      final ({Set<String> draining, Set<String> signedOut}) none = await registry.keptIds();
+      expect([...none.draining, ...none.signedOut], isEmpty);
+    });
+
     test('an account being deleted cannot be retired or closed again', () async {
       await registry.add('a');
       await registry.markDeleting('a', const ['a.db']);
@@ -351,12 +370,52 @@ void main() {
       expect(await registry.busyTimeout(), FluentBusyWait.nativeTimeout.inMilliseconds, reason: 'set again on every open');
     });
 
-    test('a damaged registry file fails with databaseCorrupt and is left as it was', () async {
-      final File file = File(await registryPath());
-      await file.writeAsString('not a database at all, but the user data of someone');
-      await expectLater(registry.list(), throwsA(isA<FluentException>().having((e) => e.code, 'code', FluentErrorCode.databaseCorrupt)));
-      expect(await file.readAsString(), startsWith('not a database'));
-      expect(registry.isOpen, isFalse);
+    group('a damaged file', () {
+      List<File> aside(String path) => [
+        for (final FileSystemEntity f in File(path).parent.listSync()) if (f is File && RegExp(r'\.corrupt-\d+$').hasMatch(f.path)) f, // without side files
+      ];
+
+      test('is set aside as it was, a new list is made, reported once', () async {
+        final File file = File(await registryPath());
+        await file.writeAsString('not a database at all, but the user data of someone');
+        final List<FluentIssue> issues = [];
+        final StreamSubscription<FluentIssue> sub = FluentDb.onIssue().listen(issues.add);
+        expect(await registry.list(), isEmpty);
+        await registry.add('a');
+        expect((await registry.get('a'))!.id, 'a');
+        await pumpEventQueue();
+        await sub.cancel();
+        expect(issues.where((i) => i.kind == FluentIssueKind.accountsRecreated), hasLength(1));
+        expect(aside(file.path).single.readAsStringSync(), startsWith('not a database'));
+        await registry.remove('a');
+        expect(await registry.deleteIfEmpty(), isTrue);
+        expect(file.parent.listSync().where((f) => f.path.contains('.corrupt-')), isEmpty, reason: 'it holds user ids');
+      });
+
+      test('behind the first page: the call that meets it goes on with a new list', () async {
+        for (int i = 0; i < 300; i++) {
+          await registry.add('user $i', meta: {'name': 'x' * 100});
+        }
+        await registry.closeFile();
+        final String path = await registryPath();
+        File(path).openSync(mode: FileMode.append)
+          ..setPositionSync(4096)
+          ..writeFromSync(List.filled(File(path).lengthSync() - 4096, 7))
+          ..closeSync();
+        expect((await registry.add('a')).created, isTrue);
+        expect(await registry.list(), hasLength(1));
+        expect(aside(path), hasLength(1));
+      });
+
+      test('a background worker fails and leaves it to the app', () async {
+        final File file = File(await registryPath());
+        await file.writeAsString('not a database at all, but the user data of someone');
+        FluentLifecycleHooks.workerMode = true;
+        addTearDown(() => FluentLifecycleHooks.workerMode = false);
+        await expectLater(registry.list(), throwsA(isA<FluentException>().having((e) => e.code, 'code', FluentErrorCode.databaseCorrupt)));
+        expect(await file.readAsString(), startsWith('not a database'));
+        expect(registry.isOpen, isFalse);
+      });
     });
 
     test('a newer layout version is used as it is (its extra columns are kept)', () async {

@@ -59,7 +59,7 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
   /// the whole row first. A value under 1 is refused with a `configFallback` warning and counts as `null`. Read on
   /// every call, so `FluentDb.configure` takes effect at once.
   int? get _bigValueBytes {
-    final int? bytes = _tableConfig.bigValueBytes ?? FluentEngine().dbConfig(dbName)?.bigValueBytes ?? FluentEngine().config.bigValueBytes;
+    final int? bytes = _tableConfig.bigValueBytes ?? FluentEngine().dbConfig(dbName)?.bigValueBytes ?? _globalConfig.bigValueBytes;
     if (bytes == null || bytes >= 1) return bytes;
     FluentLog.issue(
       FluentIssueKind.configFallback,
@@ -102,6 +102,26 @@ extension _FluentBigRows<T extends FluentStorable> on FluentProvider<T> {
       // that fills a `NULL` looks the same. Such a read is run once more before it fails.
       if (e is! FluentRowLostError) rethrow;
       return _readPagedRows(all: all, paged: paged, limit: limit, fullRows: fullRows);
+    }
+  }
+
+  /// The stored rows matching [where], whole, for the library's own reads (a push, the rows around a captured write):
+  /// like a read of the app, rows too big for the window are read by key and in chunks. [ex] is the executor of the
+  /// running task ([executor]: inside a write its transaction, which the reads by key use too).
+  Future<List<Map<String, Object?>>> _wholeRows(DatabaseExecutor ex, FluentFilter where, {int? limit}) {
+    final String? condition = where.whereClause.isEmpty ? null : where.whereClause;
+    Future<List<Map<String, dynamic>>> rows([List<String>? columns]) => ex.query(tableName.quotedIdentifier, columns: columns, where: condition, whereArgs: _args(where), limit: limit);
+    return _wholeOrByKeys(() => rows(), keyRows: () => rows(keyColumnNames.quotedAll));
+  }
+
+  Future<List<Map<String, Object?>>> _wholeOrByKeys(Future<List<Map<String, dynamic>>> Function() all, {required Future<List<Map<String, dynamic>>> Function() keyRows}) async {
+    final int? bigFrom = _bigValueBytes;
+    if (bigFrom != null) return _readByKeys(keyRows, null, bigFrom);
+    try {
+      return _simulateWindow(await all());
+    } on DatabaseException catch (e) {
+      if (!isRowTooBig(e)) rethrow;
+      return _readByKeys(keyRows, e, null);
     }
   }
 

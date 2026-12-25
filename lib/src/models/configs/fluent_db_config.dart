@@ -25,7 +25,9 @@ class FluentDbConfig {
   /// The journal mode (default [FluentJournalMode.wal]: readers never block the writer, and parallel reads work).
   final FluentJournalMode journalMode;
 
-  /// How strictly writes are flushed to storage (default [FluentSynchronous.normal], safe with WAL).
+  /// How strictly writes are flushed to storage (default [FluentSynchronous.normal]). With WAL the file is always intact and
+  /// a crash of the app loses nothing, but a device that loses power can lose the last commits. [FluentSynchronous.full]
+  /// writes every commit at once: for databases that matter, such as payments; each write takes longer.
   final FluentSynchronous synchronous;
 
   /// The memory budget of the page cache (default about 10 MB).

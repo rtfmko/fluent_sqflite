@@ -65,7 +65,16 @@ final class FluentAccountGroup extends FluentGroup {
     required super.autoRelationFallback,
     required super.inMemory,
     required super.onMigrationPlan,
+    this.space = '',
   }) : super(dbKey: FluentDbKey(name), providerList: [for (final FluentProviderFactory make in providers) make()]);
+
+  /// The space the databases of the accounts belong to (`''`: the app).
+  @internal
+  final String space;
+
+  /// This group in [space].
+  @internal
+  FluentAccountGroup withSpace(String space) => _copy(space: space);
 
   /// The name of the group: the first part of each account's file name (`<name>_<short hash>.db`). Letters, digits
   /// and `_` only.
@@ -78,7 +87,7 @@ final class FluentAccountGroup extends FluentGroup {
   /// Fails with [FluentErrorCode.invalidArgument] for an empty id.
   String dbNameOf(String accountId) {
     FluentAccountIds.check(accountId, tag: 'FluentAccounts:open');
-    return '${name}_${FluentAccountIds.short(accountId)}';
+    return '${space.isEmpty ? '' : '$space/'}${name}_${FluentAccountIds.short(accountId)}';
   }
 
   /// Whether [dbName] has the shape of a database name of this group (`<name>_` and a short hash): a shared group with
@@ -144,6 +153,29 @@ final class FluentAccountGroup extends FluentGroup {
     FluentRelationType? autoRelationFallback,
     bool? inMemory,
     Object? onMigrationPlan = _keep,
+  }) => _copy(
+    config: config,
+    directory: directory,
+    removedColumns: removedColumns,
+    archiveRetention: archiveRetention,
+    historyLimit: historyLimit,
+    resetOnSchemaError: resetOnSchemaError,
+    autoRelationFallback: autoRelationFallback,
+    inMemory: inMemory,
+    onMigrationPlan: onMigrationPlan,
+  );
+
+  FluentAccountGroup _copy({
+    FluentDbConfig? config,
+    Object? directory = _keep,
+    FluentColumnRemoval? removedColumns,
+    Object? archiveRetention = _keep,
+    int? historyLimit,
+    bool? resetOnSchemaError,
+    FluentRelationType? autoRelationFallback,
+    bool? inMemory,
+    Object? onMigrationPlan = _keep,
+    String? space,
   }) => FluentAccountGroup._(
     name,
     providers,
@@ -156,6 +188,7 @@ final class FluentAccountGroup extends FluentGroup {
     autoRelationFallback: autoRelationFallback ?? this.autoRelationFallback,
     inMemory: inMemory ?? this.inMemory,
     onMigrationPlan: identical(onMigrationPlan, _keep) ? this.onMigrationPlan : onMigrationPlan as FluentMigrationPlanCallback?,
+    space: space ?? this.space,
   );
 
   /// "Keep the current value" in [copyWith].

@@ -16,7 +16,7 @@ enum FluentAccountState {
   closed,
 
   /// Signed out with unsent changes: its database only sends them (push only) until they are drained or the drain
-  /// deadline passes, then it is deleted. Signing in with the same id takes it back.
+  /// deadline passes, then it is deleted (or closed, with `FluentAccountData.sendAndKeep`). Signing in with the same id takes it back.
   retired,
 
   /// Its files are being deleted. A crash in the middle is finished at the next start.

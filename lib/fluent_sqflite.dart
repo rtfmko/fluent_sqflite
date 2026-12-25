@@ -19,7 +19,7 @@ export 'src/accounts/accounts.dart'
 export 'src/core/core.dart'
     hide
         FluentAccountMove, FluentDbInternals, FluentEventCapture, FluentOutboxCore, FluentFullTextSchema,
-        FluentLifecycleHooks, FluentProviderInternals, FluentPullStats, FluentRelationLink, FluentRelationSaveContext,
+        FluentLifecycleHooks, FluentSpaceHooks, fluentCallingPackage, FluentProviderInternals, FluentPullStats, FluentPullState, FluentPullDeletes, FluentRelationLink, FluentRelationSaveContext,
         FluentRelationSchema, FluentSchema, FluentSchemaSync, FluentSchemaSyncContext, FluentSyncCore,
         buildFluentRelationGraph, ensureFluentSchemaTables, fluentLazyTrash, fluentLazyWithTrash,
         fluentMigrateRelations, fluentAdoptLegacyNames, fluentAdoptLegacyTypeValues, fluentSchemaUpToDate, checkFluentTimeUnits, checkFluentConvertedReferences, fluentMicrosecondColumnsOf, FluentSchemaState, readFluentSchemaState,
@@ -29,7 +29,7 @@ export 'src/exceptions/exceptions.dart';
 export 'src/interfaces/interfaces.dart' hide FluentStorableInternals, fluentSameKeyValue;
 export 'src/models/models.dart'
     hide
-        FluentAccountDatabase, FluentDbColumnRules, fluentIsoText, fluentSqlLiteral,
+        FluentAccountDatabase, FluentGroupInternals, FluentDbColumnRules, fluentIsoText, fluentSqlLiteral,
         FluentValueKind, FluentUpdateOperation, FluentRedactedError, FluentAccountGroup, FluentDiagnostics,
         FluentLogRecord, FluentIssue, FluentTuning, FluentQueryCost, FluentQueryStats, FluentEngineStats,
         FluentIssueKind, FluentIssueImpact, FluentIssueType, FluentChangeEvent, FluentDbMigration,
@@ -44,7 +44,7 @@ export 'src/single/single.dart';
 export 'src/soft_delete/soft_delete.dart';
 export 'src/sync/sync.dart'
     hide
-        FluentEventRoute, FluentStateRoute, FluentSyncEngine, FluentThrottledResult, fluentOutboxEntryDb,
+        FluentEventRoute, FluentStateRoute, FluentManualClaim, FluentSyncEngine, FluentSyncableInternals, FluentThrottledResult, FluentBackgroundLink, FluentWorkerWatch, fluentOutboxEntryDb,
         fluentReachabilityChanges, FluentSyncRunner, FluentSyncSkip, FluentOutboxKind, FluentDrainReport,
         FluentSyncSetup, FluentRoute, FluentSend, FluentSendResult, FluentSendOutcome, FluentAutoSync,
         FluentAutoSyncStatus, FluentSyncProgress, FluentSyncError, FluentOutboxEntry, FluentOutboxStatus,
@@ -54,11 +54,11 @@ export 'src/timestamps/timestamps.dart';
 // Extensions the library uses itself stay internal: they would add members to String, Map, DateTime in user code.
 export 'src/utils/utils.dart'
     hide
-        fluentSqliteAtLeast, fluentSqliteVersions,
+        fluentSqliteAtLeast, fluentSqliteVersions, fluentSpaceOf,
         ExecutionPolicyUtils, FluentColorStrings, FluentDateTimeX, FluentDbAction, FluentDbActionX,
         FluentDeferredCondition, FluentFilterArgs, FluentFilterInternals, FluentIdentifier, FluentQuotedColumns,
         FluentQuotedRow, FluentJsonExtension, FluentKeyCondition, FluentListCondition, FluentRelatedCondition,
-        FluentRelatedMode, FluentSearchCondition, fluentRetryCanHelp, fluentRetryDelay, fluentMaxRetryDelay,
+        FluentRelatedMode, FluentSearchCondition, fluentRetryCanHelp, fluentIsNoAnswer, fluentAskAgainLater, fluentRetryDelay, fluentMaxRetryDelay,
         fluentValueKey, fluentFilterKey, FluentLogLevel, FluentChangeKind, FluentStatementCounter, FluentFullText, FluentDbDataType,
         FluentDateTimeFormat, FluentSyncStrategy, FluentRemoteDeleteBehavior, FluentRemoteStore, FluentRemotePhase,
         FluentRemoteSource;

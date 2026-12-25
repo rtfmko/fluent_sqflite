@@ -17,7 +17,7 @@ typedef _AccountSignal = ({String? closing, String? removed});
 ///   account database, `close`, `init` and the deletion of an account;
 /// * [_accountStream]: one stream that runs the watch in the right account's database and starts it again there when
 ///   the account (or its database) changes.
-extension _FluentDbAccountWatch on FluentDb {
+extension _FluentDbAccountWatch on FluentSpace {
   /// Tells the account watches to look again (see [_AccountSignal]). Synchronous: a watch of a closing database stops
   /// before the close goes on, so it never reads a database that is gone.
   void _signalAccounts({String? closing, String? removed}) {

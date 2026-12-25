@@ -66,25 +66,34 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   static const String _sqlNowMs = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
   /// The version columns of a `FluentSyncable` provider, or `null`.
-  ({String version, String synced, String changed})? get _syncColumns {
+  ({String version, String synced, String changed, String mark})? get _syncColumns {
     final FluentProvider<T> self = this;
     if (self is! FluentSyncable) return null;
     final FluentSyncable sync = self as FluentSyncable;
-    return (version: sync.syncVersionColumn, synced: sync.syncedVersionColumn, changed: sync.syncChangedAtColumn);
+    return (version: sync.syncVersionColumn, synced: sync.syncedVersionColumn, changed: sync.syncChangedAtColumn, mark: sync.syncMarkColumn);
   }
+
+  /// The bits of a `sync_mark`: 48, a number short enough for a key and exact everywhere.
+  static const int _markMask = 0xFFFFFFFFFFFF;
+  static final math.Random _markRandom = math.Random();
+
+  /// The mark of a row inserted here (an update makes its own in SQL).
+  static int _newMark() => (_markRandom.nextInt(1 << 24) << 24) | _markRandom.nextInt(1 << 24);
 
   /// SQL assignments keeping the sync versions: a local change raises `sync_version`; a change received from the
   /// server ([synced]) marks the row synced. Empty for providers without sync.
   ///
   /// A local change also sets `sync_changed_at` when the row had nothing waiting (SQLite reads the old values for every
   /// assignment of one `UPDATE`): the time the oldest unsent change was made, in the same statement.
+  /// It also sets a new `sync_mark` (a random number per row): the idempotency key of this change and no other, also when
+  /// an older copy of the file was put back and the versions count again from there.
   List<String> _versionSet({required bool synced}) {
-    final ({String version, String synced, String changed})? c = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? c = _syncColumns;
     if (c == null) return const [];
     final String v = c.version.quotedIdentifier;
     final String s = c.synced.quotedIdentifier;
     final String at = c.changed.quotedIdentifier;
-    return synced ? ['$s = $v'] : ['$at = CASE WHEN $v > $s THEN $at ELSE $_sqlNow END', '$v = $v + 1'];
+    return synced ? ['$s = $v'] : ['$at = CASE WHEN $v > $s THEN $at ELSE $_sqlNow END', '$v = $v + 1', '${c.mark.quotedIdentifier} = random() & $_markMask'];
   }
 
   /// `UPDATE` of [set] (+ [extra] SQL assignments, e.g. [FluentUpdate]s) on the rows matching [where].
@@ -94,6 +103,10 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     return ('UPDATE ${tableName.quotedIdentifier} SET ${parts.join(', ')}$condition', [...set.values, ...?_sqlArgs(where.whereArgs)]);
   }
 
+  /// Called inside a write transaction, before it commits, by every local write that leaves something to send (rows of
+  /// a synced table, deletions, outbox entries): see [FluentLifecycleHooks.beforeUnsent]. No cost without a hook.
+  Future<void> _announceUnsent() async => FluentLifecycleHooks.beforeUnsent?.call(dbName);
+
   /// Whether a local write of this table is captured for the sync outbox now (event routes).
   bool get _capturesWrites => _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0;
 
@@ -101,6 +114,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// [_versionSet]).
   Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const []}) async {
     if (!synced && _capturesWrites) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed));
+    if (!synced && _syncColumns != null) await _announceUnsent();
     if (FluentProviderInternals.pagedReadsOn) _learnRowSizes([set], whole: false);
     final List<String> extra = [...computed, ..._versionSet(synced: synced)];
     Future<int> update(FluentFilter rows) {
@@ -454,6 +468,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       // A plain update (no new tags, no event capture, one statement) goes to SQLite together with this read: one
       // round trip instead of two. The read is first in the batch, so it sees the rows before the update.
       if (tags.isEmpty && !_capturesWrites && _setsInOneStatement(set, where, computed)) {
+        if (_syncColumns != null) await _announceUnsent();
         final Batch first = ex.batch()..query(tableName.quotedIdentifier, columns: columns, where: tagged.whereClause, whereArgs: _sqlArgs(tagged.whereArgs));
         _addSet(first, set, where, computed);
         final List<Object?> results = await first.commit();
@@ -553,8 +568,8 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
 /// operations so far are committed (inside the same transaction) and the event loop runs, so the UI isolate neither
 /// builds nor encodes 100 000 operations in one block (an 800 ms freeze on a phone). A short batch is one commit.
 class _SlicedBatch {
-  _SlicedBatch(this._ex, int rows, {required this.keepResults}) : _sliced = FluentEngine().config.sliceAfterRows > 0 && rows >= FluentEngine().config.sliceAfterRows {
-    if (_sliced) _budget = FluentTuner().frameBudget(FluentEngine().config).inMicroseconds;
+  _SlicedBatch(FluentConfig config, this._ex, int rows, {required this.keepResults}) : _sliced = config.sliceAfterRows > 0 && rows >= config.sliceAfterRows {
+    if (_sliced) _budget = FluentTuner().frameBudget(config).inMicroseconds;
   }
 
   final DatabaseExecutor _ex;

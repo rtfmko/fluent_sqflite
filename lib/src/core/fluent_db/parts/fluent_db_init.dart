@@ -7,14 +7,15 @@ part of '../fluent_db.dart';
 
 // Owns `init`: opening the files of each group, start-up checks of the configuration and the failures of opening.
 
-extension _FluentDbInit on FluentDb {
+extension _FluentDbInit on FluentSpace {
   /// [FluentDb.init]: opens, syncs and registers every group. A failing group closes every database this call opened;
   /// with `resetOnSchemaError` (and not [isRetry]) its file is deleted and the whole init runs once more.
   Future<void> _init(Iterable<FluentGroup> groups, FluentConfig requested, {required bool isRetry}) async {
     if (_isInitialized) return;
 
-    // The caller's Iterable may be single-use: it is read once, the retry (resetOnSchemaError) reuses this list.
-    final List<FluentGroup> groupList = groups.toList(growable: false);
+    // The caller's Iterable may be single-use: it is read once, the retry (resetOnSchemaError) reuses this list. Names
+    // are checked as the caller wrote them; the space goes in front below.
+    final List<FluentGroup> groupList = [for (final FluentGroup g in groups) g.outOfSpace()];
     final Stopwatch stopwatch = Stopwatch()..start();
     final Map<String, FluentGroup> uniqueGroupsMap = {};
     // Account groups open no file here: each account's database is opened when that account is used.
@@ -76,20 +77,23 @@ extension _FluentDbInit on FluentDb {
       return;
     }
 
-    for (final String name in uniqueGroupsMap.keys.toList()) {
-      uniqueGroupsMap[name] = _checkedGroup(uniqueGroupsMap[name]!);
-    }
+    final List<FluentGroup> checked = [for (final FluentGroup g in uniqueGroupsMap.values) _checkedGroup(g.inSpace(name))];
+    uniqueGroupsMap
+      ..clear()
+      ..addAll({for (final FluentGroup g in checked) g.dbKey.dbName: g});
 
     _refuseSharedProviders(uniqueGroupsMap.values, tag: 'FluentDb:init');
 
-    final FluentConfig config = FluentDb._checkedConfig(requested);
-    FluentDb._lastConfig = [...uniqueGroupsMap.values, ...accountGroups.values];
-    FluentDb._lastFluentConfig = config;
-    _setAccountGroups(accountGroups.values);
-    FluentEngine().applyConfig(config);
+    final FluentConfig config = _checkedConfig(requested);
+    final List<FluentAccountGroup> ownAccountGroups = [for (final FluentAccountGroup g in accountGroups.values) g.inSpace(name) as FluentAccountGroup];
+    _lastConfig = [...uniqueGroupsMap.values, ...ownAccountGroups];
+    _lastFluentConfig = config;
+    _setAccountGroups(ownAccountGroups);
+    await _awaitEngineStop();
+    FluentEngine().applyConfig(config, space: name);
     // The settings of every database are known to the engine before the first schema sync and relation graph run: the
     // hints they raise follow the diagnostics of their own database.
-    FluentEngine().preloadDbConfigs({for (final FluentGroup g in uniqueGroupsMap.values) g.dbKey.dbName: g.config});
+    FluentEngine().preloadDbConfigs({for (final FluentGroup g in uniqueGroupsMap.values) g.dbKey.dbName: g.config}, space: name);
 
     final Map<String, FluentDbConfig> dbConfigs = {};
     final Map<String, Database> dbNameWithDb = {};
@@ -98,6 +102,15 @@ extension _FluentDbInit on FluentDb {
     final Set<String> persistStats = {};
 
 
+    if (!isRetry && previousName != null) {
+      try {
+        await _takePreviousFiles(uniqueGroupsMap.values, ownAccountGroups);
+      } catch (_) {
+        await _closeAll(dbs: const {}); // nothing is open yet: only what this call registered goes
+        FluentEngine().preloadDbConfigs(const {}, space: name);
+        rethrow;
+      }
+    }
     _readAppState(); // read pools are not opened for an app started in the background
     for (final FluentGroup group in uniqueGroupsMap.values) {
       final String currentDbName = group.dbKey.dbName;
@@ -118,7 +131,7 @@ extension _FluentDbInit on FluentDb {
         final FluentException failure = _initFailure(e, st, currentDbName, isRetry: isRetry);
 
         // Only a file whose content is the problem is deleted (see _recreateFixes).
-        if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group, opened: dbNameWithDb.containsKey(currentDbName))) {
+        if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group, opened: dbNameWithDb.containsKey(currentDbName)) && await _mayDeleteFile(group)) {
           // Every database this call opened is closed (the retry opens them again), then the failing file is deleted.
           await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
           final Object? left = await _deleteDatabaseFile(group);
@@ -132,7 +145,7 @@ extension _FluentDbInit on FluentDb {
               hint: 'Another process or connection probably holds the file. Close it, or delete the file by hand, and start again.',
               error: left,
             );
-            FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
+            FluentEngine().preloadDbConfigs(const {}, space: name); // nothing is open: no settings to follow
             Error.throwWithStackTrace(failure, st);
           }
           FluentLog.issue(
@@ -152,7 +165,7 @@ extension _FluentDbInit on FluentDb {
           stopwatch.stop();
           // Nothing stays half open: the databases this call opened before the failure are closed again.
           await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
-          FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
+          FluentEngine().preloadDbConfigs(const {}, space: name); // nothing is open: no settings to follow
           Error.throwWithStackTrace(failure, st);
         }
       }
@@ -167,6 +180,7 @@ extension _FluentDbInit on FluentDb {
         dbNameWithDb: dbNameWithDb,
         stats: stats,
         persistStats: persistStats,
+        space: name,
       );
       for (final FluentGroup group in uniqueGroupsMap.values) {
         if (!dbNameWithDb.containsKey(group.dbKey.dbName)) continue;
@@ -180,10 +194,10 @@ extension _FluentDbInit on FluentDb {
           : FluentEngineException('The databases could not be started: ${FluentLog.redact('$e')}', hint: 'Usually a file another process holds. Fix the cause and call FluentDb.init again.', cause: e, stackTrace: st);
       FluentLog.report(failure, tag: 'FluentDb:init');
       await _closeAll(dbs: {for (final Database db in dbNameWithDb.values) if (db.isOpen) db});
-      FluentEngine().preloadDbConfigs(const {}); // nothing is open: no settings to follow
+      FluentEngine().preloadDbConfigs(const {}, space: name); // nothing is open: no settings to follow
       Error.throwWithStackTrace(failure, st);
     }
-    if (!FluentLifecycleHooks.workerMode) unawaited(_deleteLegacyStatsDb());
+    if (name.isEmpty && !FluentLifecycleHooks.workerMode) unawaited(_deleteLegacyStatsDb());
 
     _isInitialized = true;
     // The read pools open behind the caller (about a third of a start on a phone): the first reads use the main
@@ -193,7 +207,10 @@ extension _FluentDbInit on FluentDb {
     stopwatch.stop();
     FluentLog.info('Registry: Initialization complete in ${stopwatch.elapsedMilliseconds}ms', tag: 'FluentDb:init', context: {'totalGroups': uniqueGroupsMap.length});
 
-    if (!FluentLifecycleHooks.workerMode) unawaited(_purgeSoftDeletedGlobal(afterOpen: true));
+    if (!FluentLifecycleHooks.workerMode) {
+      FluentBackgroundLink.listen();
+      unawaited(_purgeSoftDeletedGlobal(afterOpen: true));
+    }
     _restartTimers(config);
   }
 
@@ -261,48 +278,68 @@ extension _FluentDbInit on FluentDb {
       );
     }
 
-    if (group.directory != null && !group.inMemory) {
+    if ((group.directory != null || name.isNotEmpty) && !group.inMemory) {
       await Directory(path).parent.create(recursive: true);
     }
 
-    if (!group.inMemory) await _refuseDamagedFile(path, currentDbName);
-    // One native connection per path for the app (a second open of it in this isolate gets the same one), except:
-    // every in-memory group is its own database (a shared instance would mix the groups), and a background worker
-    // opens a connection of its own, since the plugin would hand it the app's (another isolate of the same process)
-    // and its close at the end of the run would close the app's connection.
-    final bool singleInstance = !group.inMemory && !FluentLifecycleHooks.workerMode;
-    final bool fullCheck = group.config.fullFileCheck ?? config.fullFileCheck;
-    if (!fullCheck && !readOnly && !group.inMemory && !FluentLifecycleHooks.workerMode && (FluentLifecycleHooks.platformDeletesDamaged ?? Platform.isAndroid)) {
-      FluentLog.issue(
-        FluentIssueKind.fileCheckOff,
-        'The full check of the file of "$currentDbName" is off (fullFileCheck: false): Android deletes the whole file when a call meets a damaged page.',
-        database: currentDbName,
-        tag: 'FluentDb:init',
-        hint: 'Turn it on unless the start of a very large database gets too slow (1 to 10 ms per MB); keep a backup of such a '
-            "database. To keep it off without this warning: FluentDb.setupLogging(mute: {'fileCheckOff:*'}).",
-      );
-    }
-    final Database db = FluentStatementCounter.track(readOnly
-        ? await FluentLifecycleHooks.openConnection(path, readOnly: true, singleInstance: singleInstance, busyKey: currentDbName, busyTimeout: group.config.busyTimeout, onConfigure: (db) => _applyPerformanceConfig(db, group.config))
-        : await FluentLifecycleHooks.openConnection(
-      path,
-      singleInstance: singleInstance,
-      // Waits for a file another connection holds within busyTimeout (the open, then every later call: FluentBusyWait).
-      busyKey: currentDbName,
-      busyTimeout: group.config.busyTimeout,
-      keepWal: group.config.journalMode == FluentJournalMode.wal,
-      fullCheck: fullCheck,
-      // Tables are created by the schema sync below (no separate onCreate pass). No `version:`: sqflite would read and
-      // write the version after onConfigure, outside the busy retry; onConfigure stamps it (`_stampVersion`).
-      onConfigure: (db) => _applyPerformanceConfig(db, group.config, isFullConfig: true),
-    ));
+    Future<Database> open() async {
+      if (!group.inMemory) {
+        _refuseOpenElsewhere(path, currentDbName);
+        await _refuseDamagedFile(path, currentDbName);
+      }
+      // One native connection per path for the app (a second open of it in this isolate gets the same one), except:
+      // every in-memory group is its own database (a shared instance would mix the groups), and a background worker
+      // opens a connection of its own, since the plugin would hand it the app's (another isolate of the same process)
+      // and its close at the end of the run would close the app's connection.
+      final bool singleInstance = !group.inMemory && !FluentLifecycleHooks.workerMode;
+      final bool fullCheck = group.config.fullFileCheck ?? config.fullFileCheck;
+      if (!fullCheck && !readOnly && !group.inMemory && !FluentLifecycleHooks.workerMode && (FluentLifecycleHooks.platformDeletesDamaged ?? Platform.isAndroid)) {
+        FluentLog.issue(
+          FluentIssueKind.fileCheckOff,
+          'The full check of the file of "$currentDbName" is off (fullFileCheck: false): Android deletes the whole file when a call meets a damaged page.',
+          database: currentDbName,
+          tag: 'FluentDb:init',
+          hint: 'Turn it on unless the start of a very large database gets too slow (1 to 10 ms per MB); keep a backup of such a '
+              "database. To keep it off without this warning: FluentDb.setupLogging(mute: {'fileCheckOff:*'}).",
+        );
+      }
+      final Database db = FluentStatementCounter.track(readOnly
+          ? await FluentLifecycleHooks.openConnection(path, readOnly: true, singleInstance: singleInstance, busyKey: currentDbName, busyTimeout: group.config.busyTimeout, onConfigure: (db) async {
+              await _refuseForeignFile(db, currentDbName);
+              await _applyPerformanceConfig(db, group.config);
+            })
+          : await FluentLifecycleHooks.openConnection(
+        path,
+        singleInstance: singleInstance,
+        // Waits for a file another connection holds within busyTimeout (the open, then every later call: FluentBusyWait).
+        busyKey: currentDbName,
+        busyTimeout: group.config.busyTimeout,
+        keepWal: group.config.journalMode == FluentJournalMode.wal,
+        fullCheck: fullCheck,
+        // Tables are created by the schema sync below (no separate onCreate pass). No `version:`: sqflite would read and
+        // write the version after onConfigure, outside the busy retry; onConfigure stamps it (`_stampVersion`).
+        onConfigure: (db) async {
+          // First of all: the statements after it change the file (journal mode, version).
+          if (!group.inMemory) await FluentBusyWait.retry(() => _refuseForeignFile(db, currentDbName));
+          await _applyPerformanceConfig(db, group.config, isFullConfig: true);
+        },
+      ));
 
-    opened(db);
-
-    for (final FluentProvider dao in group.providerList) {
-      dao.setDb(db);
+      opened(db);
+      try {
+        for (final FluentProvider dao in group.providerList) {
+          dao.setDb(db);
+        }
+        if (!readOnly && !group.inMemory && !FluentLifecycleHooks.workerMode) await _claimFile(db, group);
+        if (group is FluentAccountDatabase) await _claimAccountFile(db, group);
+      } catch (_) {
+        await db.close(); // before another space may open the file
+        rethrow;
+      }
+      return db;
     }
-    if (group is FluentAccountDatabase) await _claimAccountFile(db, group);
+
+    final Database db = group.inMemory ? await open() : await _FluentSpaceFiles._alone(path, open);
 
     if (readOnly) {
       FluentLog.info('Database "$currentDbName" opened read-only: schema sync, migrations and maintenance skipped.', tag: 'FluentDb:init');
@@ -404,7 +441,7 @@ extension _FluentDbInit on FluentDb {
   /// any other error the app's `onMigrate` throws (a failed download, its own bug), settings or models refused before
   /// the file was [opened], a refused plan, another account's file.
   bool _recreateFixes(FluentException failure, FluentGroup group, {required bool opened}) {
-    if (failure is _FluentAccountMismatch) return false; // another account's data: never deleted
+    if (failure is _FluentAccountMismatch || failure is _FluentForeignFile) return false; // another account's or space's data: never deleted
     if (group.inMemory || group.readOnly) return false; // no file to recreate, or a prebuilt one
     if (failure.code == FluentErrorCode.migrationRefused || failure.code == FluentErrorCode.databaseNotFound) return false;
     if (TableHelper.isCorrupt(failure)) return true;
@@ -564,7 +601,7 @@ extension _FluentDbInit on FluentDb {
   /// it holds one database name and connection, so the last group would silently win.
   void _refuseSharedProviders(Iterable<FluentGroup> groups, {required String tag}) {
     final Map<FluentProvider, String> owner = Map<FluentProvider, String>.identity();
-    for (final MapEntry<String, _FluentProviderIndex> e in _groupedRegistry.entries) {
+    for (final MapEntry<String, _FluentProviderIndex> e in [for (final FluentSpace s in FluentSpace._all) ...s._groupedRegistry.entries]) {
       for (final FluentProvider p in e.value.all) {
         owner[p] = e.key;
       }

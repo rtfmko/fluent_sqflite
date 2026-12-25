@@ -138,6 +138,10 @@ enum FluentIssueKind {
   /// A database was deleted and created again after a failed start (`resetOnSchemaError`).
   databaseRecreated(FluentIssueType.autoFix),
 
+  /// The list of accounts (`fluent_system.db`) was damaged: it was set aside and a new one made. The databases of the accounts
+  /// are untouched; signing in with the same id finds them.
+  accountsRecreated(FluentIssueType.autoFix),
+
   /// A column removed from the model was archived with its data.
   columnArchived(FluentIssueType.autoFix),
 
@@ -182,6 +186,20 @@ enum FluentIssueKind {
   /// Android: the full check of a database file before its open is off (`fullFileCheck: false`): a damaged page met later
   /// makes Android delete the whole file.
   fileCheckOff(FluentIssueType.warning),
+
+  /// A `FluentSpace` was made with a name that is not the package calling it (debug builds only).
+  spaceName(FluentIssueType.warning),
+
+  /// `FluentDb.init` was called again with other databases (a package without a `FluentSpace` of its own, often): they
+  /// were opened next to the ones already open.
+  secondInit(FluentIssueType.warning),
+
+  /// A database file without an owner holds none of the group's tables: it was probably made by something else.
+  unknownFile(FluentIssueType.warning),
+
+  /// Files of `FluentSpace(previousName: ...)` stayed at their old place: another file has the new name already, or they
+  /// are in use there.
+  previousFilesKept(FluentIssueType.warning, repeats: true),
 
   /// The same database name was given twice to `init`.
   duplicateGroup(FluentIssueType.warning),
@@ -291,9 +309,9 @@ enum FluentIssueKind {
   /// `rowTooBig`. Also reported once per table when the values of one row add up to over 1 MB.
   largeValue(FluentIssueType.warning),
 
-  /// A paged `watchRemote` with `store: mirror` / `replace` holds the server keys of every page it has fetched until
-  /// the last page (to know what to delete); the count passed `FluentProviderInternals.pageKeysWarnAt` (50 000).
-  /// Reported once per watch.
+  /// No longer reported (since 2.0.0-dev.8.4): a paged `watchRemote` with `store: mirror` / `replace` keeps the server
+  /// keys of a large answer in a temporary table instead of memory.
+  @Deprecated('Never reported since 2.0.0-dev.8.4: the keys of a large paged answer are kept in a temporary table.')
   pageKeysHeld(FluentIssueType.warning),
 
   /// A column of a full-text index was skipped, or the table cannot have one.
@@ -352,6 +370,10 @@ enum FluentIssueKind {
 
   /// A database file could not be deleted.
   fileDeleteFailed(FluentIssueType.error),
+
+  /// A second `init` named databases that could not be opened: a database open under that name with other providers, or
+  /// other databases for a `FluentSpace` that is open.
+  secondInitRefused(FluentIssueType.error),
 
   /// Start-up or periodic maintenance failed (expired rows, dangling references, trash).
   maintenanceFailed(FluentIssueType.error),

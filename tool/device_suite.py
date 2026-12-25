@@ -22,6 +22,7 @@ SKIP_FILES = ()
 # (workers, `runSync`, the claim between app and worker, app lifecycle paused / resumed, accounts draining after a sign-out). A file runs once: it is
 # taken out of its area (the area wrapper has only the other files) and runs in the background group only.
 BACKGROUND_FILES = (
+    'test/accounts/account_edges_test.dart',
     'test/accounts/account_fixes_test.dart',
     'test/accounts/account_pool_test.dart',
     'test/accounts/account_worker_test.dart',
@@ -34,12 +35,14 @@ BACKGROUND_FILES = (
     'test/engine/engine_lifecycle_edges_test.dart',
     'test/provider/sync/sync_crash_fuzz_test.dart',
     'test/provider/sync/sync_crash_test.dart',
+    'test/spaces/background_link_test.dart',
     'test/provider/sync/sync_engine_audit_test.dart',
     'test/provider/sync/sync_engine_dev34_audit_fixes_test.dart',
     'test/provider/sync/sync_engine_mutation_test.dart',
     'test/provider/sync/sync_engine_test.dart',
     'test/provider/sync/sync_isolates_fuzz_test.dart',
     'test/provider/sync/sync_worker_test.dart',
+    'test/spaces/space_sync_test.dart',
 )
 OUT = os.path.join(ROOT, 'example', 'integration_test', 'core')
 

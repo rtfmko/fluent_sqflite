@@ -34,7 +34,7 @@ extension _FluentSingleRows<T extends FluentStorable> on FluentProvider<T> {
   /// and, when the model has another key, changes the key of the stored row in place. `false`: the save is skipped.
   Future<bool> _alignSingle(DatabaseExecutor ex, Map<String, dynamic> row, FluentSaveStrategy strategy, {List<String>? conflictOn, required bool synced}) async {
     final List<String> keys = keyColumnNames.toList();
-    final ({String version, String synced, String changed})? sync = _syncColumns;
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
     final String? deleted = _softDeleteColumn;
     final String expiry = _expiryColumn.quotedIdentifier;
     // Only the columns needed here: the object may be bigger than one Android cursor window.

@@ -27,7 +27,9 @@ typedef _MovePlan = ({List<Object?> key, List<Object?>? found});
 /// * moved rows count as unsent in the target (they reach the target account's server), the source's unsent event
 ///   entries are re-created there (same idempotency key), the source's deletions waiting to be pushed are dropped (the
 ///   target account's server never had those rows);
-/// * the source is read in pages of [_pageSize] rows (keys only are kept for the whole table: the plan of each row);
+/// * the source is read in pages of [_pageSize] rows (keys only are kept for the whole table: the plan of each row, which
+///   reads no other columns); rows too big for Android's window are read by key and in chunks ([_FluentBigRows]), a few
+///   at a time ([_bigPageSize]);
 /// * all of it in one transaction of the target database, which also stores [moveGroup]'s `marker`: a move repeated
 ///   after a crash between the commit and the deletion of the source changes nothing.
 @internal
@@ -38,6 +40,12 @@ abstract final class FluentAccountMove {
 
   /// Source rows read per statement.
   static const int _pageSize = 500;
+
+  /// Bytes of event payloads read and written at once (one bigger payload goes alone).
+  static const int _entryBytes = 4 * 1024 * 1024;
+
+  /// Rows handed over at once from a page that holds rows too big for one read (each may take many MB).
+  static const int _bigPageSize = 16;
 
   /// The target's providers of the tables the source has, with their references and link tables.
   static ({List<FluentProvider> tables, Map<String, FluentProvider> byTable, List<_MoveRef> refs, Set<String> linkTables}) _shape(List<FluentProvider> from, List<FluentProvider> to) {
@@ -73,7 +81,7 @@ abstract final class FluentAccountMove {
     await to.first.bookkeeping((ex) async {
       if (await _holdsMarker(ex, marker)) return;
       for (final FluentProvider t in shape.tables) {
-        if (source.tables.contains(t.tableName)) await t._planMove(ex, source.db);
+        if (source.tables.contains(t.tableName)) await t._planMove(ex, source.db, from.firstWhere((p) => p.tableName == t.tableName));
       }
     }, write: false);
   }
@@ -88,6 +96,7 @@ abstract final class FluentAccountMove {
     final Map<String, FluentProvider> byTable = shape.byTable;
     final List<_MoveRef> refs = shape.refs;
     final ({Database db, Set<String> tables}) source = await _source(from);
+    final Map<String, FluentProvider> sources = {for (final FluentProvider p in from) p.tableName: p};
 
     return to.first.bookkeeping((txn) async {
       await txn.execute('CREATE TABLE IF NOT EXISTS $_syncMetaTable (key TEXT PRIMARY KEY, value TEXT)');
@@ -101,7 +110,7 @@ abstract final class FluentAccountMove {
       // writes it between the two passes).
       final Map<String, List<Map<String, Object?>>> smallTables = {};
       final Map<String, Map<String, _MovePlan>> plans = {
-        for (final FluentProvider t in tables) t.tableName: source.tables.contains(t.tableName) ? await t._planMove(txn, source.db, smallTables: smallTables) : <String, _MovePlan>{},
+        for (final FluentProvider t in tables) t.tableName: source.tables.contains(t.tableName) ? await t._planMove(txn, source.db, sources[t.tableName]!, smallTables: smallTables) : <String, _MovePlan>{},
       };
 
       // The values of [row] (of [holder]) with every reference to a moved row rewritten; [movedRow]: a merged row,
@@ -133,22 +142,21 @@ abstract final class FluentAccountMove {
         if (!source.tables.contains(t.tableName)) continue;
         final List<String> keys = t.keyColumnNames.toList();
         final Set<String> columns = await _columnsOf(txn, t.tableName);
-        final ({String version, String synced, String changed})? sync = t._syncColumns;
+        final ({String version, String synced, String changed, String mark})? sync = t._syncColumns;
         final FluentStorable Function(FluentStorable moved, FluentStorable kept)? merge = conflicts?.mergeOf(t.modelType);
         final Map<String, String?> rowKeys = entryKeys[t.tableName] = {};
         final Map<String, _MovePlan> plan = plans[t.tableName]!;
         bool wrote = false;
         final List<Map<String, Object?>>? small = smallTables[t.tableName];
-        await for (final List<Map<String, Object?>> page in small != null ? Stream.value(small) : _pages(source.db, t.tableName, keys)) {
+        await for (final List<Map<String, Object?>> page in small != null ? Stream.value(small) : _pages(source.db, t.tableName, keys, reader: sources[t.tableName])) {
           // The target's rows a rule merges with, read for this page in one batch.
           final List<List<Object?>> wanted = [
             if (merge != null)
               for (final Map<String, Object?> row in page)
                 ?plan[t._valuesKey(keys, [for (final String c in keys) row[c]])]?.found,
           ];
-          final List<Map<String, Object?>?> foundRows = await t._rowsWithSame(txn, keys, [for (final List<Object?> k in wanted) {for (int i = 0; i < keys.length; i++) keys[i]: k[i]}]);
           final Map<String, Map<String, Object?>> foundByKey = {
-            for (final Map<String, Object?> r in foundRows.nonNulls) t._valuesKey(keys, [for (final String c in keys) r[c]]): r,
+            for (final Map<String, Object?> r in await t._rowsByStoredKeys(txn, [for (final List<Object?> k in wanted) t.idFromRow({for (int i = 0; i < keys.length; i++) keys[i]: k[i]})!])) t._valuesKey(keys, [for (final String c in keys) r[c]]): r,
           };
           final Batch inserts = txn.batch();
           for (final Map<String, Object?> source in page) {
@@ -166,6 +174,7 @@ abstract final class FluentAccountMove {
                 row[sync.version] = version + 1;
                 row[sync.synced] = 0;
                 row[sync.changed] = now;
+                row[sync.mark] = _FluentCrudHelper._newMark();
               }
               inserts.insert(t.tableName.quotedIdentifier, row.quotedKeys);
               rowKeys[sourceKey] = t.rowKeyText(t._dartIdOf(row)!);
@@ -211,14 +220,16 @@ abstract final class FluentAccountMove {
 
       // 4. Unsent event entries: re-created for the target's rows, in their order, with the same idempotency key.
       if (source.tables.contains(_outboxTable)) {
+        if (byTable.isNotEmpty) await FluentLifecycleHooks.beforeUnsent?.call(byTable.values.first.dbName);
         int after = 0;
         while (true) {
-          final List<Map<String, Object?>> page = await source.db.rawQuery(
-            "SELECT id, tbl, row_key, route, created_at, entry_key, payload, op FROM $_outboxTable WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending') AND id > ? ORDER BY id LIMIT $_pageSize",
-            [after],
-          );
-          if (page.isEmpty) break;
-          after = page.last['id']! as int;
+          const String unsent = "WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending') AND id > ?";
+          final List<Map<String, Object?>> sizes = await source.db.rawQuery('SELECT id, LENGTH(CAST(payload AS BLOB)) AS bytes FROM $_outboxTable $unsent ORDER BY id LIMIT $_pageSize', [after]);
+          if (sizes.isEmpty) break;
+          int bytes = 0;
+          final int last = sizes.takeWhile((r) => (bytes += r['bytes'] as int? ?? 0) <= _entryBytes).lastOrNull?['id'] as int? ?? sizes.first['id']! as int;
+          final List<Map<String, Object?>> page = await FluentOutboxCore.outboxRows(source.db, '$unsent AND id <= ? ORDER BY id', [after, last]);
+          after = last;
           final Batch outbox = txn.batch();
           for (final Map<String, Object?> e in page) {
             final String table = e['tbl']! as String;
@@ -262,9 +273,13 @@ abstract final class FluentAccountMove {
   }
 
   /// The rows of [table] in [db], [_pageSize] at a time: in key order after the last key of the page before when
-  /// [keys] are given (stable while rows are read), else by `LIMIT` / `OFFSET` (a link table).
-  static Stream<List<Map<String, Object?>>> _pages(Database db, String table, List<String>? keys) async* {
-    final String from = 'SELECT * FROM ${table.quotedIdentifier}';
+  /// [keys] are given (stable while rows are read), else by `LIMIT` / `OFFSET` (a link table). Only [columns] when given
+  /// (the keys among them). A page with a row too big for the window is read by key through [reader] (the provider of
+  /// [table] in [db]) and comes [_bigPageSize] rows at a time.
+  /// [last]: the key values to go on after.
+  static Stream<List<Map<String, Object?>>> _pages(Database db, String table, List<String>? keys, {List<String>? columns, FluentProvider? reader, List<Object?>? last}) async* {
+    String select(List<String>? columns) => 'SELECT ${columns == null ? '*' : columns.quotedAll.join(', ')} FROM ${table.quotedIdentifier}';
+    final String from = select(columns);
     if (keys == null) {
       for (int offset = 0;; offset += _pageSize) {
         final List<Map<String, Object?>> page = await db.rawQuery('$from LIMIT $_pageSize OFFSET $offset');
@@ -274,7 +289,6 @@ abstract final class FluentAccountMove {
       }
     }
     final String order = keys.map((c) => c.quotedIdentifier).join(', ');
-    List<Object?>? last;
     while (true) {
       // (k1, k2) > (v1, v2) spelled out: row values need SQLite 3.15, older Android phones have less.
       final String? after = last == null
@@ -283,9 +297,22 @@ abstract final class FluentAccountMove {
               for (int i = 0; i < keys.length; i++) '(${[for (int j = 0; j < i; j++) '${keys[j].quotedIdentifier} = ?', '${keys[i].quotedIdentifier} > ?'].join(' AND ')})',
             ].join(' OR ');
       final List<Object?> args = last == null ? const [] : [for (int i = 0; i < keys.length; i++) ...last.sublist(0, i + 1)];
-      final List<Map<String, Object?>> page = await db.rawQuery('$from${after == null ? '' : ' WHERE $after'} ORDER BY $order LIMIT $_pageSize', args);
-      if (page.isEmpty) return;
-      yield [for (final Map<String, Object?> r in page) Map<String, Object?>.of(r)];
+      final String tail = '${after == null ? '' : ' WHERE $after'} ORDER BY $order LIMIT $_pageSize';
+      List<Map<String, Object?>> page;
+      try {
+        page = await db.rawQuery('$from$tail', args);
+        if (page.isEmpty) return;
+        yield [for (final Map<String, Object?> r in page) Map<String, Object?>.of(r)];
+      } on DatabaseException catch (e) {
+        if (reader == null || !_FluentBigRows.isRowTooBig(e)) rethrow;
+        page = await db.rawQuery('${select(keys)}$tail', args);
+        // The columns of the file, not of the model: a column the model no longer has is moved too, like in a whole read.
+        final List<String> all = columns ?? (await _columnsOf(db, table)).toList();
+        for (int i = 0; i < page.length; i += _bigPageSize) {
+          final List<Map<String, Object?>> part = page.sublist(i, math.min(i + _bigPageSize, page.length));
+          yield [for (final Map<String, Object?> r in await reader._readByKeys(() async => part, e, null, all)) Map<String, Object?>.of(r)];
+        }
+      }
       if (page.length < _pageSize) return;
       last = [for (final String c in keys) page.last[c]];
     }
@@ -340,8 +367,10 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
   /// the database makes it (in the source's key order). Reads [txn] (the target) and the source in pages. Fails with
   /// [FluentErrorCode.uniqueViolation] when a row matches two different rows of the target: no rule can settle that.
   ///
-  /// [smallTables]: a table that fits one page is kept there (by table name) for the caller to copy from, instead of being read again.
-  Future<Map<String, _MovePlan>> _planMove(DatabaseExecutor txn, Database source, {Map<String, List<Map<String, Object?>>>? smallTables}) async {
+  /// Only the columns that say which rows are the same are read (a row may hold values too big for one read). [reader]:
+  /// the provider of this table in the source. [smallTables]: a table that fits one page is read whole and kept there (by
+  /// table name) for the caller to copy from, instead of being read again.
+  Future<Map<String, _MovePlan>> _planMove(DatabaseExecutor txn, Database source, FluentProvider reader, {Map<String, List<Map<String, Object?>>>? smallTables}) async {
     final List<String> keys = keyColumnNames.toList();
     final bool made = _keyIsMade;
     final List<String> identity = _serverKey;
@@ -354,13 +383,28 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
     // FluentSingle: the target's object is the one the source's object meets, whatever its key.
     final List<Map<String, Object?>> only = _single ? await txn.query(tableName.quotedIdentifier, columns: keys.quotedAll, limit: 1) : const [];
     final Map<String, _MovePlan> plans = {};
-    int pages = 0;
-    await for (final List<Map<String, Object?>> page in FluentAccountMove._pages(source, tableName, keys)) {
-      pages++;
-      if (smallTables != null && pages == 1 && page.length < FluentAccountMove._pageSize) smallTables[tableName] = page;
+    final List<String> needed = {...keys, if (byIdentity) ...identity, for (final List<String> u in uniques) ...u}.toList();
+    Stream<List<Map<String, Object?>>> pages() async* {
+      List<Object?>? last;
+      if (smallTables != null) {
+        try {
+          final List<Map<String, Object?>> read = await source.query(tableName.quotedIdentifier, orderBy: keys.quotedAll.join(', '), limit: FluentAccountMove._pageSize);
+          final List<Map<String, Object?>> first = [for (final Map<String, Object?> r in read) Map<String, Object?>.of(r)];
+          if (first.length < FluentAccountMove._pageSize) smallTables[tableName] = first;
+          yield first;
+          if (first.length < FluentAccountMove._pageSize) return;
+          last = [for (final String c in keys) first.last[c]];
+        } on DatabaseException catch (e) {
+          if (!_FluentBigRows.isRowTooBig(e)) rethrow; // not kept: the copy reads its pages itself
+        }
+      }
+      yield* FluentAccountMove._pages(source, tableName, keys, columns: needed, reader: reader, last: last);
+    }
+
+    await for (final List<Map<String, Object?>> page in pages()) {
       final List<List<Map<String, Object?>?>> matches = [
-        if (byIdentity) await _rowsWithSame(txn, identity, page),
-        for (final List<String> u in uniques) await _rowsWithSame(txn, u, page),
+        if (byIdentity) await _keysWithSame(txn, identity, page),
+        for (final List<String> u in uniques) await _keysWithSame(txn, u, page),
       ];
       for (int i = 0; i < page.length; i++) {
         List<Object?>? found;
@@ -402,8 +446,8 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
     return out;
   }
 
-  /// For each of [rows], the stored row with the same values in [columns] (`null`: none, or a value is empty).
-  Future<List<Map<String, Object?>?>> _rowsWithSame(DatabaseExecutor ex, List<String> columns, List<Map<String, Object?>> rows) async {
+  /// For each of [rows], the key of the stored row with the same values in [columns] (`null`: none, or a value is empty).
+  Future<List<Map<String, Object?>?>> _keysWithSame(DatabaseExecutor ex, List<String> columns, List<Map<String, Object?>> rows) async {
     final List<Map<String, Object?>?> out = List.filled(rows.length, null);
     final String where = columns.map((c) => '${c.quotedIdentifier} = ?').join(' AND ');
     for (int start = 0; start < rows.length; start += FluentAccountMove._lookupChunk) {
@@ -412,7 +456,7 @@ extension _FluentAccountMoveRows<T extends FluentStorable> on FluentProvider<T> 
       for (int i = start; i < math.min(start + FluentAccountMove._lookupChunk, rows.length); i++) {
         final List<Object?> values = [for (final String c in columns) rows[i][c]];
         if (values.contains(null)) continue;
-        lookups.query(tableName.quotedIdentifier, where: where, whereArgs: values, limit: 1);
+        lookups.query(tableName.quotedIdentifier, columns: keyColumnNames.quotedAll, where: where, whereArgs: values, limit: 1);
         asked.add(i);
       }
       if (asked.isEmpty) continue;

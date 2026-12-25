@@ -7,17 +7,19 @@ part of '../fluent_db.dart';
 
 // Owns opening and closing one database at run time.
 
-extension _FluentDbRuntime on FluentDb {
+extension _FluentDbRuntime on FluentSpace {
   /// [FluentDbInternals.openDatabase]: opens one more database while the others keep running, the way [_init] opens
   /// each of its groups (checked settings, schema sync, migrations, start-up clean-up, read pool, stored query costs),
   /// then hands it to the engine. Already open: nothing changes. A failure closes what this call opened and leaves the
   /// other databases as they were; with `resetOnSchemaError` the file is deleted and opened once more.
-  Future<void> _openDatabase(FluentGroup requested) async {
-    final String name = requested.dbKey.dbName;
+  Future<void> _openDatabase(FluentGroup given) async {
+    final FluentGroup plain = given.outOfSpace();
+    final FluentGroup requested = given.inSpace(name);
+    final String dbName = requested.dbKey.dbName;
     if (!_isInitialized) {
       throw FluentLog.raise(
         FluentConfigException(
-          'Database "$name" cannot be opened: FluentDb.init has not completed.',
+          'Database "$dbName" cannot be opened: FluentDb.init has not completed.',
           code: FluentErrorCode.notInitialized,
           hint: 'Call FluentDb.init([...]) first; databases opened while the app runs join the ones it opened.',
         ),
@@ -33,18 +35,18 @@ extension _FluentDbRuntime on FluentDb {
         tag: 'FluentDb:open',
       );
     }
-    _refuseUnsafeName(requested.dbKey, tag: 'FluentDb:open');
-    _refuseReservedName(requested, _accountGroups.values, tag: 'FluentDb:open');
+    if (plain is! FluentAccountDatabase) _refuseUnsafeName(plain.dbKey, tag: 'FluentDb:open');
+    _refuseReservedName(plain, _accountGroups.values, tag: 'FluentDb:open');
     _refuseMixedZones([requested], _accountGroups.values, tag: 'FluentDb:open');
-    if (_groupedRegistry.containsKey(name)) {
-      FluentLog.debug('Database "$name" is already open; nothing changes.', tag: 'FluentDb:open');
+    if (_groupedRegistry.containsKey(dbName)) {
+      FluentLog.debug('Database "$dbName" is already open; nothing changes.', tag: 'FluentDb:open');
       return;
     }
     if (requested.providerList.isEmpty) {
       FluentLog.issue(
         FluentIssueKind.noGroups,
-        'Database "$name" has no providers, so it was not opened.',
-        database: name,
+        'Database "$dbName" has no providers, so it was not opened.',
+        database: dbName,
         tag: 'FluentDb:open',
         hint: 'Pass the providers of its tables: FluentGroup(dbKey: ..., providerList: [...]).',
       );
@@ -52,27 +54,27 @@ extension _FluentDbRuntime on FluentDb {
     }
     final FluentGroup group = _checkedGroup(requested);
     _refuseSharedProviders([group], tag: 'FluentDb:open');
-    _openingDbs.add(name);
+    _openingDbs.add(dbName);
     try {
-      await _openDatabaseFiles(group, isRetry: false);
+      await runZoned(() => _openDatabaseFiles(group, isRetry: false), zoneValues: {FluentSpace._openingZone: dbName});
     } finally {
-      _openingDbs.remove(name);
+      _openingDbs.remove(dbName);
     }
-    for (final Future<void> Function(String dbName) hook in List.of(FluentLifecycleHooks.afterOpenDatabase)) {
+    for (final Future<void> Function(String dbName) hook in List.of(_hooks.afterOpenDatabase)) {
       try {
-        await hook(name);
+        await hook(dbName);
       } catch (e, st) {
         FluentLog.report(e, stackTrace: st, tag: 'FluentDb:open');
       }
     }
-    if (_accountDbs.contains(name)) _signalAccounts(); // pinned watches of a closed account go on
+    if (_accountDbs.contains(dbName)) _signalAccounts(); // pinned watches of a closed account go on
   }
 
   /// [_openDatabase] of a checked [group]: its files, schema and connections, then the engine. Runs while the name is
-  /// in [FluentDb._openingDbs]; a failure leaves nothing of it behind.
+  /// in [FluentSpace._openingDbs]; a failure leaves nothing of it behind.
   Future<void> _openDatabaseFiles(FluentGroup group, {required bool isRetry}) async {
     final String name = group.dbKey.dbName;
-    final FluentConfig config = FluentDb._lastFluentConfig;
+    final FluentConfig config = _lastFluentConfig;
     FluentEngine().preloadDbConfig(name, group.config);
 
     Database? opened;
@@ -83,7 +85,7 @@ extension _FluentDbRuntime on FluentDb {
       final FluentException failure = _initFailure(e, st, name, isRetry: isRetry);
       // Nothing of this database stays: its connection is closed, its providers are forgotten.
       await _forgetOpening(name, opened);
-      if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group, opened: opened != null)) {
+      if (group.resetOnSchemaError && !isRetry && !FluentLifecycleHooks.workerMode && _recreateFixes(failure, group, opened: opened != null) && await _mayDeleteFile(group)) {
         final Object? left = await _deleteDatabaseFile(group);
         if (left != null) {
           FluentLog.issue(
@@ -131,8 +133,8 @@ extension _FluentDbRuntime on FluentDb {
       Error.throwWithStackTrace(failure, st);
     }
     // restart() opens it again; deleteDatabases() and purgeArchivedColumns() see it.
-    (FluentDb._lastConfig ??= []).removeWhere((g) => g.dbKey.dbName == name);
-    FluentDb._lastConfig!.add(group);
+    (_lastConfig ??= []).removeWhere((g) => g.dbKey.dbName == name);
+    _lastConfig!.add(group);
     FluentLog.info('Database "$name" opened.', tag: 'FluentDb:open');
     // Its read pool opens behind the caller; inactive accounts and an app in the background get none (it opens when
     // they become active / resume). After `_lastConfig` above: the warm-up finds the group there.
@@ -183,7 +185,7 @@ extension _FluentDbRuntime on FluentDb {
 
   /// [_closeDatabase] once its watches stopped: the hooks, the drain, the connections.
   Future<bool> _closeDatabaseNow(String name, _FluentProviderIndex providers, Duration drainTimeout) async {
-    for (final Future<void> Function(String dbName) hook in List.of(FluentLifecycleHooks.beforeCloseDatabase)) {
+    for (final Future<void> Function(String dbName) hook in List.of(_hooks.beforeCloseDatabase)) {
       try {
         await hook(name);
       } catch (e, st) {
@@ -202,7 +204,7 @@ extension _FluentDbRuntime on FluentDb {
     }
     _groupedRegistry.remove(name);
     _forgetAccountDbs(only: name);
-    FluentDb._lastConfig?.removeWhere((g) => g.dbKey.dbName == name);
+    _lastConfig?.removeWhere((g) => g.dbKey.dbName == name);
     FluentLog.info('Database "$name" closed.', tag: 'FluentDb:closeDatabase');
     return true;
   }

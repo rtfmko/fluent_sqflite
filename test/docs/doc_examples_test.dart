@@ -523,6 +523,10 @@ void main() {
       keepRuns: const FluentRunRetention.duration(Duration(days: 3)),
     );
     expect(setup().routes.map((r) => r.name), ['published', 'batch']);
+    // The body of a background task the system can stop (doc/sync.md, "Background workers"); compiled only.
+    final FluentCancelToken stopped = FluentCancelToken();
+    Future<FluentSyncRunReport> task() => FluentDb.runSync(setup, budget: const Duration(minutes: 9), cancel: stopped);
+    expect(task, isA<Function>());
     // doc/sync.md, the sync skill: the account of a batch and a request picks the token (null: no account database).
     final FluentRoute routed = FluentRoute.state<Post>(
       onPush: (batch) async => batch.account == null ? const FluentPushResult<Post>.accepted() : const FluentPushResult<Post>.failed(),
@@ -745,6 +749,9 @@ void main() {
     const FluentTableConfig config = FluentTableConfig(batchKeys: FluentBatchKeys.fromModels);
     expect(config.batchKeys, FluentBatchKeys.fromModels);
     expect(const FluentConfig().batchKeys, FluentBatchKeys.fromRows);
+    // doc/models.md: a wrapped databaseFactory on iOS / macOS; a database whose every commit must survive a power loss.
+    expect((const FluentConfig().escapeNul, const FluentConfig(escapeNul: true).escapeNul), (null, true));
+    expect((const FluentDbConfig().synchronous, const FluentDbConfig(synchronous: FluentSynchronous.full).synchronous), (FluentSynchronous.normal, FluentSynchronous.full));
     expect((const FluentConfig().fullFileCheck, const FluentDbConfig(fullFileCheck: false).fullFileCheck), (true, false));
     expect(posts.policy, const ExecutionPolicy());
     // doc/sync.md: sync reads wait for a transaction at most committedReadTimeout, then fail with databaseBusy.
@@ -855,6 +862,8 @@ void main() {
     expect([for (final FluentAccount a in await FluentDb.accounts()) a.id], ['u42']);
 
     await FluentDb.signOut(data: FluentAccountData.keep);
+    await FluentDb.signIn('u42');
+    await FluentDb.signOut(data: FluentAccountData.sendAndKeep);
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(FluentDb.account, isNull);
     expect(active, containsAllInOrder(['guest', 'u42', null]));
@@ -898,5 +907,34 @@ void main() {
     await one.save(Post(id: 9, title: 'Bob'));
     expect((await one.findFirst())!.id, 9);
     await db.close();
+  });
+
+  test('spaces.md: FluentSpace, space:, addGroups and addProviders', () async {
+    await db.close();
+    final FluentSpace pack = FluentSpace('acme_docs');
+    addTearDown(() async {
+      await pack.close();
+      await FluentDb.close();
+    });
+    await FluentDb.init([
+      FluentGroup(dbKey: FluentDbKey('shop'), providerList: [PostProvider()], inMemory: true),
+    ]);
+    await pack.init([
+      FluentGroup(dbKey: FluentDbKey('main'), providerList: [PostProvider()], inMemory: true),
+    ]);
+    await Post(title: 'mine').save(space: pack);
+    expect(await FluentDb.count<Post>(space: FluentSpace.app), 0);
+    expect((await pack.find<Post>()).single.title, 'mine');
+    await pack.transaction(() async => pack.save(Post(title: 'two')));
+    expect(await pack.count<Post>(), 2);
+
+    final FluentProvider<Todo> todos = FluentProvider<Todo>.table('todos', sample: Todo(title: ''), fromJson: Todo.fromJson);
+    await FluentDb.addProviders([todos], dbKey: FluentDbKey('shop'));
+    await Todo(title: 'milk').save();
+    expect(await FluentDb.count<Todo>(), 1);
+    await pack.addGroups([
+      FluentGroup(dbKey: FluentDbKey('chat'), inMemory: true, providerList: [FluentProvider<Todo>.table('todos', sample: Todo(title: ''), fromJson: Todo.fromJson)]),
+    ]);
+    expect(await pack.count<Todo>(), 0);
   });
 }

@@ -35,7 +35,7 @@ fvm dart analyze
   `utils/fluent_internal_enum.dart`. A new public top-level name must be wanted by users; otherwise add it to the
   `hide` list (or show it in one other entry file). Tests may import `src/internal.dart`; `test/docs` uses the public
   files only.
-- `FluentDb` has only static members. Calls depend on the model's mixins: trash calls are extensions on
+- `FluentDb` has only static members; the state and the logic live in `FluentSpace` (`FluentSpace.app` for the app), one per package. Calls depend on the model's mixins: trash calls are extensions on
   `FluentProvider<T extends FluentSoftDeletable>`, relation calls on `FluentProvider<T extends FluentRelations>`
   (relations are declared on the model); the same split applies to the `FluentDb` statics (generic bounds) and the
   model extensions in `utils/fluent_extensions.dart`. Writes take `tag:` (carried on `FluentTask.tag`, never in the policy).
@@ -56,11 +56,13 @@ your change reaches that area from somewhere else:
 - `relations.md`: relation declarations and graph, polymorphic links, composite references, 1.x legacy names
   (also for anything that derives a name from a type or relation name).
 - `schema.md`: schema sync, archives, quarantine, fingerprint, migration plans.
+- `spaces.md`: `FluentSpace`, resolving a call by class, owner mark, `previousName`, `addGroups` / `addProviders`.
 - `sync.md`: mixins, sync internals, server keys, sync engine 2, outbox.
 - `tests.md`: test layout, `fluent_sqflite_test` helpers, benchmark, schema and query-counter helpers.
 
 ## Conventions
 
+- Before writing a new method or helper, check through Serena whether one already exists; reuse or extend it.
 - Strict analyzer (`strict-casts`, `strict-inference`, `strict-raw-types`) and
   `public_member_api_docs`: every public member needs a `///` doc comment.
 - Relative imports inside `lib`, trailing commas, `final` locals, no `print` (use `FluentLog`).

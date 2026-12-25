@@ -35,6 +35,26 @@ waits for the calls still running.
 
 `FluentSecretsConfig(keepLostFor: Duration(days: 30), maxValueBytes: 64 * 1024, watchInterval: Duration(seconds: 1))`.
 
+
+## Secrets of a package
+
+A package with a `FluentSpace` passes it, so its ids never meet those of the app or of another package:
+
+```dart
+await FluentSecrets.account(user.id, space: db).write('token', token);
+await FluentSecrets.account('main', space: db).write('api_key', key);   // of no account
+await FluentSecrets.accounts(space: db);
+```
+
+Deleting an account of the space (`db.signOut()`, `db.removeAccount`) removes its secrets only. A space renamed with
+`previousName` keeps them: they move at the first call of the app (a background task moves nothing). There is one store
+and one key per app: `open` may be called by the app and by packages, with the same settings.
+
+`FluentSecrets.reset(space: db)` clears the secrets of the space and nothing else; without `space` the calls mean the app's
+own. The secrets of a space are reached only with its object, never with its name. This guards against mistakes; it is no
+security boundary, since the code of one app can read its own files and keys: `FluentSecrets.account(id)` without `space:` always means the
+app's secrets, also when a package calls it.
+
 ## Values and accounts
 
 ```dart
@@ -79,6 +99,7 @@ if (r.statusCode == 401) {
 }
 ```
 
+An expired value counts as stale. A value somebody else stored while the fetch ran wins: `refresh` returns it.
 `refresh(name, stale:, fetch:)` runs one fetch at a time per account and name over all isolates and processes (a lease
 row in the store): a call whose `stale` value was already replaced gets the new value without fetching; calls during
 a refresh wait for it. An error of `fetch` reaches the caller.
@@ -112,6 +133,12 @@ The task opens the store when the first secret is read (one key-store call per r
 closes it when the run ends. `reset`, `rotateKey` and `deleteStore` do nothing there (an `ignoredCall` warning). With
 your own provider pass the same one to `handleTasks(syncSetup, keyProvider: ...)` (and `secretsDirectory:` on
 desktop). A task on a store the app never opened reads `null` (`secretsNoKey`); the run goes on.
+
+iOS runs a one-off task (`syncWhenOnline`) inside the app's isolate: there the task uses the store the app has open, with the
+app's provider, and leaves it open.
+
+The app and a task can use the store at once: a write waits up to 10 s for the other's transaction, in a task never longer
+than the budget of its run, then fails with nothing written.
 
 ## Recipes: dio and http
 
@@ -177,8 +204,8 @@ A failure that may pass is tried 3 more times inside the call (50 / 200 / 800 ms
 is ever deleted for it. A store wrapped by another provider than the one passed (`open` and `handleTasks` disagree, or
 `rotateKey(to:)` was not followed) is `unavailable` with an issue naming both, never `keyLost`: the right provider
 reads it again. A store that stays `unavailable` (a key store broken for good on some devices) has one way out the
-app chooses: `FluentSecrets.reset()` makes a new key and an empty store (the user signs in again). On Android and iOS a directory the platform cannot give is a passing failure too (never another
-directory, which would split the store and could be backed up). After a lost key the old rows stay for `keepLostFor` (30 days; `null`: until `reset`) and are
+app chooses: `FluentSecrets.deleteWholeStore()` makes a new key and an empty store (the user signs in again). On Android and iOS a directory the platform cannot give is a passing failure too (never another
+directory, which would split the store and could be backed up). After a lost key a new key is made and the old values do not come back, even if the old key does; their rows stay for `keepLostFor` (30 days; `null`: until `reset`) and are
 then deleted by the app. A table deleted from outside is made again, a value that does not open is skipped and kept,
 a damaged file is moved aside (`fluent_secrets.db.corrupt-<time>`) and a new store opens. Each of these is an issue
 (`secretsNoKey`, `secretsUnavailable`, `secretsKeyLost`, `secretsRepaired`, `secretsLostPurged`, `secretsTooLarge`):
@@ -194,13 +221,16 @@ or `FluentArgumentException` (over `maxValueBytes`).
   in that window loses the store). Rotate while the app is in the foreground.
 * `FluentSecrets.rotateKey(to: provider)` — moves the store to another provider without losing anything; pass the new
   provider to `open` and `handleTasks` from then on.
-* `FluentSecrets.reset()` — forgets every key and value; the store goes on working with a new key.
-* `FluentSecrets.deleteStore()` — deletes the file (with its WAL and journal) and the key: for "delete my data". It
+* `FluentSecrets.reset()` — forgets every value, account and import of the app; the store goes on working, with a new key
+  while no package has secrets in it. `reset(space: db)`: those of one space.
+* `FluentSecrets.deleteStore()` — for "delete my data": while no package has secrets in the store it deletes the file and the
+  key like `deleteWholeStore`, else it does the same as `reset()`. `deleteStore(space: db)`: the secrets of one space.
+* `FluentSecrets.deleteWholeStore()` — for the app only: deletes the file (with its WAL and journal, and the damaged ones set aside) and the key, for every space. It
   never opens a store just to delete it. Another isolate that holds the file open (a running task) keeps its old
   connection until it closes: delete while no task runs (`FluentBackgroundSync.cancel()` first).
 * `FluentSecrets.close()` — closes the store of this isolate; the next call opens it again.
 
-`reset()` and `deleteStore()` run alone: the calls running on the store end first and new calls wait for them. Called
+A `reset` or `deleteStore` that clears the whole store and `deleteWholeStore()` run alone: the calls running on the store end first and new calls wait for them. Called
 from inside a callback of another secrets call (a `fetch` of `refresh`, a `read` of `importOnce`) they would wait for
 themselves, so there they do nothing and report `ignoredCall`; call them after that call returned.
 

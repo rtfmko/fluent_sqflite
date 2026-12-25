@@ -8,9 +8,9 @@ part of '../fluent_db.dart';
 /// database a call by type runs in.
 ///
 /// Responsibilities:
-/// * the active account of this app run ([FluentDb._activeAccount]) and its stream; the stored one lives in the
+/// * the active account of this app run ([FluentSpace._activeAccount]) and its stream; the stored one lives in the
 ///   registry (`fluent_system.db`) so the next start finds it;
-/// * the ids this run knows ([FluentDb._knownAccounts], loaded from the registry), so a call with `account:` is checked
+/// * the ids this run knows ([FluentSpace._knownAccounts], loaded from the registry), so a call with `account:` is checked
 ///   without a file read;
 /// * account operations run one at a time, in call order ([_accountOp]);
 /// * foreground / background of the open account databases in the engine ([_applyAccountPriority]): the active
@@ -18,13 +18,11 @@ part of '../fluent_db.dart';
 /// * the sign-out drain ([_retire], [_drainCheck]): an account signed out with unsent changes is retired, stays open
 ///   for the sync engine to send them, and is deleted once drained or after [FluentAccountsConfig.drainFor];
 ///   deletions a crash or a background worker interrupted are finished at the next start ([_finishPendingDeletes]).
-extension _FluentDbAccounts on FluentDb {
+extension _FluentDbAccounts on FluentSpace {
   static const String _tag = 'FluentAccounts';
 
   /// The registry setting that carries [FluentAccountsConfig.drainFor] to a background worker.
   static const String _drainForKey = 'drainFor';
-
-  FluentAccountRegistry get _registry => FluentAccountRegistry.instance;
 
   /// Runs [body] after every account operation made before it (its error goes to its caller only).
   Future<R> _accountOp<R>(Future<R> Function() body) {
@@ -55,6 +53,13 @@ extension _FluentDbAccounts on FluentDb {
         for (final FluentAccount a in all)
           if (a.state == FluentAccountState.retired) a.id: (a.retiredAt ?? FluentClock.now()).millisecondsSinceEpoch,
       });
+    final ({Set<String> draining, Set<String> signedOut}) kept = await _registry.keptIds();
+    _keptRetired
+      ..clear()
+      ..addAll(kept.draining);
+    _signedOutKept
+      ..clear()
+      ..addAll(kept.signedOut);
     // Unfinished moves: their sources stay blocked (calls fail with accountBusy) until the move is finished.
     final List<({String source, String target, bool rules})> moves = await _registry.pendingMoves();
     _pendingMoves
@@ -72,7 +77,7 @@ extension _FluentDbAccounts on FluentDb {
   /// Opens every database of [accountId] (one per account group); an open one costs nothing.
   Future<void> _openAccountDbs(String accountId) async {
     for (final FluentAccountGroup g in _requireAccountGroups()) {
-      await FluentDbInternals.openAccount(accountId, group: g.name);
+      await FluentDbInternals.openAccount(space: this, accountId, group: g.name);
     }
     _applyAccountPriority();
   }
@@ -85,6 +90,15 @@ extension _FluentDbAccounts on FluentDb {
     // Signing in again takes a retired database back: its drain ends, the changes go on as the active account's.
     _retiredAccounts.remove(accountId);
     _setActive(accountId);
+    _syncAgain(accountId);
+  }
+
+  /// [accountId] is active: when its last sign-out kept its data unsent, it syncs again from now on.
+  void _syncAgain(String accountId) {
+    if (!_signedOutKept.remove(accountId)) return;
+    for (final void Function() hook in List.of(_hooks.afterRetire)) {
+      hook();
+    }
   }
 
   void _setActive(String? accountId) {
@@ -124,7 +138,7 @@ extension _FluentDbAccounts on FluentDb {
 
   /// Registers [_onDatabaseOpened] once (again when a test cleared the hooks).
   void _addPriorityHook() {
-    if (!FluentLifecycleHooks.afterOpenDatabase.contains(FluentDb._priorityHook)) FluentLifecycleHooks.afterOpenDatabase.add(FluentDb._priorityHook);
+    if (!_hooks.afterOpenDatabase.contains(_priorityHook)) _hooks.afterOpenDatabase.add(_priorityHook);
   }
 
   /// [FluentDb.signIn].
@@ -135,15 +149,28 @@ extension _FluentDbAccounts on FluentDb {
     _addPriorityHook();
     await _loadKnownAccounts();
     if (_movingAccounts.contains(accountId)) throw _busyMoving(accountId);
-    final ({FluentAccount account, bool created}) added = await _registry.add(accountId, meta: meta);
-    if (added.account.state == FluentAccountState.deleting) throw _unknownAccount(accountId, deleting: true);
+    ({FluentAccount account, bool created}) added = await _registry.add(accountId, meta: meta);
+    if (added.account.state == FluentAccountState.deleting) {
+      // Its deletion had to wait (a background worker, a held file): done now when the files are free.
+      await _finishPendingDeletes(only: accountId);
+      added = await _registry.add(accountId, meta: meta);
+      if (added.account.state == FluentAccountState.deleting) throw _unknownAccount(accountId, deleting: true);
+    }
     // Secrets of an earlier account of this id that are still to be removed go now, before this one writes its own.
-    if (added.created && FluentLifecycleHooks.accountDeleted.isNotEmpty && (await _registry.pendingRemovals()).contains(accountId)) {
-      await _removeSecretsOf(accountId);
-      await _registry.dropPendingRemoval(accountId);
+    if (added.created && _hooks.accountDeleted.isNotEmpty && (await _registry.pendingRemovals()).contains(accountId) && !await _removeSecretsOf(accountId)) {
+      await _registry.remove(accountId);
+      throw FluentLog.raise(
+        FluentConfigException(
+          'The secrets of the earlier ${FluentAccountIds.label(accountId)} could not be removed yet, so it cannot sign in again: it would read them.',
+          code: FluentErrorCode.accountBusy,
+          hint: 'Try again later; the log says why the secrets store refused (usually a key store that is not reachable now).',
+        ),
+        tag: _tag,
+      );
     }
     // A clean start while the last sign-out still sends: that database drains on under a key of its own.
     if (fresh && added.account.state == FluentAccountState.retired) await _splitRetired(accountId);
+    if (_waitingSplits.containsKey(accountId)) await _takeBackSplits(accountId);
     _knownAccounts.add(accountId);
     try {
       await _openAccountDbs(accountId);
@@ -158,14 +185,17 @@ extension _FluentDbAccounts on FluentDb {
 
   /// Removes what a failed first sign-in of [accountId] made: its open databases, files and record.
   Future<void> _dropNewAccount(String accountId) async {
+    _deletingAccounts.add(accountId);
     try {
-      await FluentDbInternals.closeAccount(accountId);
+      await FluentDbInternals.closeAccount(space: this, accountId);
       final List<String> left = await FluentAccountRegistry.deleteFiles(await _accountFiles(accountId));
       if (left.isEmpty) await _registry.remove(accountId);
       _knownAccounts.remove(accountId);
       _signalAccounts(removed: accountId);
     } catch (e, st) {
       FluentLog.report(e, stackTrace: st, tag: _tag);
+    } finally {
+      _deletingAccounts.remove(accountId);
     }
   }
 
@@ -188,6 +218,7 @@ extension _FluentDbAccounts on FluentDb {
       if (record == null || record.state == FluentAccountState.deleting) throw _unknownAccount(accountId, deleting: record != null);
       _knownAccounts.add(accountId);
     }
+    if (_waitingSplits.containsKey(accountId)) await _takeBackSplits(accountId);
     await _openAccountDbs(accountId);
     if (_retiredAccounts.containsKey(accountId)) {
       await _makeActive(accountId); // takes the retired database back: stored before it counts as active
@@ -198,6 +229,7 @@ extension _FluentDbAccounts on FluentDb {
     // account operation never overtakes it; a crash before it lands only makes the next start open the account active
     // before.
     _setActive(accountId);
+    _syncAgain(accountId);
     unawaited(_registry.activate(accountId).then<void>(
       (FluentAccount? record) {
         if (record == null || record.state != FluentAccountState.active) {
@@ -221,35 +253,45 @@ extension _FluentDbAccounts on FluentDb {
     if (!_knownAccounts.contains(accountId)) throw _unknownAccount(accountId);
     // A source of an unfinished move: only removeAccount (its data dropped) ends it.
     if (_movingAccounts.contains(accountId) && data != FluentAccountData.deleteNow) throw _busyMoving(accountId);
+    final bool everything = data == FluentAccountData.deleteNow; // asked for by the app, not only nothing left to send
     if (data == FluentAccountData.delete) {
       if (await _retire(accountId)) return;
       data = FluentAccountData.deleteNow; // nothing to send: deleted at once
     }
+    if (data == FluentAccountData.sendAndKeep && await _retire(accountId, keep: true)) return; // else nothing to send: closed at once
     if (data == FluentAccountData.deleteNow) {
-      if (_activeAccount == accountId) {
-        await _registry.deactivate();
-        _setActive(null);
+      // Earlier sign-ins (fresh sign-ins) still send their changes, unless the user's data goes entirely: they go with it,
+      // also one that is only being set aside. All are marked first: a crash finishes every one.
+      final List<String> keys = everything ? await _registry.drainKeysOf(accountId) : const [];
+      if (keys.isNotEmpty) await _registry.markDeleting(accountId, await _filesToDelete(accountId));
+      for (final String key in keys) {
+        await _registry.markDeleting(key, await _filesToDelete(key));
       }
       await _deleteAccountNow(accountId);
-      // The user's data goes entirely: earlier sign-ins that still send (fresh sign-ins) go with it.
-      for (final String key in await _registry.drainKeysOf(accountId)) {
-        if (_retiredAccounts.containsKey(key)) await _deleteAccountNow(key);
+      for (final String key in keys) {
+        await _deleteAccountNow(key, secrets: false); // gone with those of the user
       }
       return;
     }
-    await FluentDbInternals.closeAccount(accountId);
-    if (_activeAccount == accountId) {
-      await _registry.deactivate();
-      _setActive(null);
-    }
-    await _registry.markClosed(accountId);
-    _retiredAccounts.remove(accountId); // a retired account kept: its drain ends, the changes stay for its next sign-in
+    await _closeSignedOut(accountId);
     FluentLog.info('${FluentAccountIds.label(accountId)} signed out; its data is kept.', tag: _tag);
   });
 
+  /// Ends the sign-out of [accountId] with its data kept: a worker stops, its databases close, and nothing of it is sent
+  /// until it is active again. A retired account's drain ends with it.
+  Future<void> _closeSignedOut(String accountId) async {
+    await _stopWorkerOn(accountId);
+    await _registry.markClosed(accountId, signedOut: true); // first: when it fails, the account stays as it was
+    _signedOutKept.add(accountId); // before it closes: a call that opens it again must not make it sync
+    await FluentDbInternals.closeAccount(space: this, accountId);
+    if (_activeAccount == accountId) _setActive(null);
+    _retiredAccounts.remove(accountId);
+    _statusChanged();
+  }
+
   /// The removals noted while no hook could run ([_afterAccountDeleted]). Nothing without a hook or a registry file.
   Future<void> _runPendingRemovals() async {
-    if (FluentLifecycleHooks.accountDeleted.isEmpty || !await _registry.exists()) return;
+    if (_hooks.accountDeleted.isEmpty || !await _registry.exists()) return;
     for (final String id in await _registry.pendingRemovals()) {
       await _removeSecretsOf(id);
     }
@@ -270,11 +312,12 @@ extension _FluentDbAccounts on FluentDb {
 
   /// At start: finishes the splits ([_splitRetired]) and deletions a crash or a background worker left (files marked in
   /// the registry), deletes the
-  /// retired accounts whose drain ran out, and opens the other retired ones so the sync engine can drain them.
+  /// retired accounts whose drain ran out (closes them when their data stays), and opens the other retired ones so the sync engine can drain them.
   Future<void> _resumeAccounts() async {
     await _finishSplits();
     await _finishPendingDeletes();
     for (final String id in List.of(_retiredAccounts.keys)) {
+      if (_waitingSplits[id] ?? false) continue; // its files are not at its names: the next sign-in or start settles it
       try {
         if (await _drainCheck(id, drained: false)) continue;
         await _openAccountDbs(id);
@@ -354,6 +397,8 @@ extension _FluentDbAccounts on FluentDb {
 
   /// [FluentDb.accounts].
   Future<List<FluentAccount>> _accounts() async {
+    // Before init nothing is created: a list at the previous place (`previousName`) could not move to it any more.
+    if (!_isInitialized && !await _registry.exists()) return const [];
     final List<FluentAccount> all = await _registry.list(isOpen: _accountIsOpen);
     // The registry stores who was active last; this run's active account is the one in memory.
     return [
@@ -370,6 +415,7 @@ extension _FluentDbAccounts on FluentDb {
   /// After `init`: loads the known accounts and makes the start account active ([FluentAccountsConfig.startAccount]).
   /// Nothing happens without account groups and in a background worker.
   Future<void> _startAccounts(FluentAccountsConfig config) async {
+    _accountsConfig = config;
     _drainFor = config.drainFor;
     _configurePool(config);
     if (_accountGroups.isEmpty) return;
@@ -426,14 +472,14 @@ extension _FluentDbAccounts on FluentDb {
   /// now (shared table, [dbKey] given, already open, or an error the resolution reports itself).
   ({String accountId, FluentAccountGroup group})? _accountToOpen({Type? modelType, Type? providerType, String? tableName, FluentDbKey? dbKey, String? account}) {
     if (dbKey != null || _accountGroups.isEmpty) return null;
-    final FluentAccountGroup? group = FluentDbInternals.accountGroupOf(modelType: modelType, providerType: providerType, tableName: tableName);
+    final FluentAccountGroup? group = FluentDbInternals.accountGroupOf(space: this, modelType: modelType, providerType: providerType, tableName: tableName);
     if (group == null) return null;
     final String? accountId = account ?? _transactionAccount() ?? _activeAccount;
     if (accountId == null || accountId.trim().isEmpty) return null;
     if (account != null && _knownLoaded && !_knownAccounts.contains(account)) return null;
     if (_movingAccounts.contains(accountId)) return null; // the resolution fails with accountBusy; nothing to open
     final String name = group.dbNameOf(accountId);
-    if (_groupedRegistry.containsKey(name) && !_closingDbs.contains(name)) return null;
+    if (_takesCalls(name)) return null;
     return (accountId: accountId, group: group);
   }
 
@@ -441,7 +487,7 @@ extension _FluentDbAccounts on FluentDb {
   /// type inside it stay in that account, even when another account becomes active meanwhile.
   String? _transactionAccount() {
     final FluentTransactionScope? scope = FluentTransactionScope.current;
-    return scope == null ? null : FluentOutboxCore.accountsByDb[scope.dbName];
+    return scope == null || !identical(FluentSpace._ofDb(scope.dbName), this) ? null : FluentOutboxCore.accountsByDb[scope.dbName];
   }
 
   FluentConfigException _unknownAccount(String accountId, {bool deleting = false}) => FluentLog.raise(

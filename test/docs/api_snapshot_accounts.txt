@@ -11,9 +11,10 @@ enum FluentAccountData
   FluentAccountData get delete
   FluentAccountData get deleteNow
   FluentAccountData get keep
+  FluentAccountData get sendAndKeep
   FluentAccountData()
   List<FluentAccountData> get values
-final class FluentAccountDb
+final class FluentAccountDb extends _FluentCalls
   FluentTrash<T> trash<T extends FluentSoftDeletable>()
   FluentWithTrash<T> withTrash<T extends FluentSoftDeletable>()
   Future<FluentPage<T>> findPage<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool descending = false, int limit = 50, FluentCursor? after, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
@@ -70,6 +71,7 @@ final class FluentAccountGroup extends FluentGroup
   List<FluentProvider<FluentStorable> Function()> get providers
   String dbNameOf(String accountId)
   String get name
+  String get space
 enum FluentAccountState
   FluentAccountState get active
   FluentAccountState get closed
@@ -103,8 +105,9 @@ final class FluentAccountsConfig
   int get maxOpen
   int get maxOpenLimit
 class FluentDrainReport
-  FluentDrainReport({int sent = 0, int dead = 0, int left = 0, bool expired = false})
+  FluentDrainReport({int sent = 0, int dead = 0, int left = 0, bool expired = false, bool kept = false})
   bool get expired
+  bool get kept
   int get dead
   int get left
   int get sent

@@ -323,6 +323,136 @@ void main() {
     });
   });
 
+  // dev.8.4: signOut with `keep` or `deleteNow` stops a worker that is sending from the account's database.
+  group('a sign-out next to a worker', () {
+    Future<Map<String, Object?>> claimOf(String id, {bool byWorker = false}) async {
+      final Database raw = await databaseFactory.openDatabase(await fileOf(id), options: OpenDatabaseOptions(singleInstance: false));
+      try {
+        if (byWorker) await raw.rawUpdate("UPDATE __fluent_sync_owner SET owner = 'worker-x', kind = 'worker', alive_until = ?, wanted = 0 WHERE id = 1", [FluentClock.millis + 60000]);
+        return (await raw.rawQuery('SELECT * FROM __fluent_sync_owner')).single;
+      } finally {
+        await raw.close();
+      }
+    }
+
+    test('keep: a worker that holds the account is asked to stop, open or closed account alike', () async {
+      await appWithUnsent(['a', 'b']);
+      await sync!.stop();
+      sync = null;
+      await claimOf('a', byWorker: true);
+      await claimOf('b', byWorker: true);
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      expect((await claimOf('b'))['wanted'], 1);
+      expect((await claimOf('a'))['wanted'], 0, reason: 'the other account stays with the worker');
+      await FluentDbInternals.closeAccount('a');
+      await FluentDb.signOut(account: 'a', data: FluentAccountData.keep);
+      expect((await claimOf('a'))['wanted'], 1);
+    });
+
+    test('deleteNow: asked to stop too; its files stay until the next start (it may be in a call)', () async {
+      await appWithUnsent(['a']);
+      await sync!.stop();
+      sync = null;
+      await claimOf('a', byWorker: true);
+      await FluentDb.signOut(data: FluentAccountData.deleteNow);
+      expect((await claimOf('a'))['wanted'], 1);
+      expect(await stateOf('a'), FluentAccountState.deleting);
+    });
+
+    test('keep: a run that has not come to the account yet leaves it out and syncs the others', () async {
+      await appWithUnsent(['a', 'b']);
+      await FluentDb.signOut(data: FluentAccountData.keep); // b
+      await appGone();
+      final FluentSyncRunReport r = await FluentDb.runSync(setup);
+      expect(api.calls, ['a:1']);
+      expect((r.sent, r.errors.length), (1, 0));
+      for (int i = 0; i < 2; i++) {
+        clock.advance(const Duration(days: 1));
+        expect((await FluentDb.runSync(setup)).sent, 0, reason: 'nothing of a kept account is sent until it signs in again');
+        await appGone();
+      }
+      expect(api.calls, ['a:1']);
+      await init();
+      expect([for (final FluentAccount a in await FluentDbInternals.workerAccounts()) a.id], ['a'], reason: 'its file is not even opened');
+      await FluentDb.signIn('b');
+      await FluentDb.switchTo('a'); // b only is not active: workers send it
+      await FluentDb.accounts(); // the switch is stored
+      await appGone();
+      clock.advance(const Duration(minutes: 11));
+      expect((await FluentDb.runSync(setup)).sent, 1);
+      expect(api.calls, ['a:1', 'b:2']);
+    });
+
+    test('sendAndKeep: a worker sends the changes; the app closes the account at its next run, later workers leave it alone', () async {
+      await appWithUnsent(['a']);
+      api.down = true;
+      await FluentDb.signOut(data: FluentAccountData.sendAndKeep);
+      await appGone();
+      api.down = false;
+      expect((await FluentDb.runSync(setup)).sent, 1);
+      expect(await stateOf('a'), FluentAccountState.retired, reason: 'the drain ends in the app');
+      await appGone();
+      await init();
+      sync = await FluentDb.autoSync(setup);
+      await sync!.syncNow();
+      for (int i = 0; i < 300 && await stateOf('a') != FluentAccountState.closed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await stateOf('a'), FluentAccountState.closed);
+      expect(File(await fileOf('a')).existsSync(), isTrue);
+      final int pulls = api.pulls.length;
+      await appGone();
+      clock.advance(const Duration(days: 1));
+      await FluentDb.runSync(setup);
+      expect(api.calls, ['a:1']);
+      expect(api.pulls.length, pulls);
+    });
+
+    test('keep: a worker in the middle of the account ends its call, sends nothing more from it and goes on with the others', () async {
+      await appWithUnsent(['b', 'a']);
+      await Order(id: 5, status: 'new').save();
+      await Order(id: 6, status: 'new').save();
+      await appGone();
+      int calls = 0;
+      FluentSyncSetup leaving() => FluentSyncSetup(
+        groups: groups(),
+        routes: const [],
+        accountRoutes: (a) => [
+          FluentRoute.event<Order>('status', when: (o, n) => n != null, send: FluentSend.one((e) async {
+            api.calls.add('${e.account}:${e.model!.id}');
+            if (calls++ == 0) {
+              // The app's isolate signs the account out while this call runs.
+              final Database raw = await databaseFactory.openDatabase(await fileOf('a'), options: OpenDatabaseOptions(singleInstance: false));
+              expect(await raw.transaction(FluentManualClaim.keepWorkersOff), isTrue);
+              await raw.close();
+            }
+            return const FluentSendResult.sent();
+          }), window: FluentWindow.immediate),
+        ],
+        stableFor: Duration.zero,
+      );
+      final FluentSyncRunReport r = await FluentDb.runSync(leaving);
+      expect(api.calls, ['a:2', 'b:1']);
+      expect((r.sent, r.failed, r.errors.length), (2, 0, 0), reason: 'the answer of the call that ran is stored');
+    });
+
+    test('signed in again: the app syncs the account at once', () async {
+      await appWithUnsent(['a']);
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      await FluentDb.signIn('a');
+      await sync!.syncNow();
+      expect(api.calls, ['a:1']);
+    });
+
+    test('an account auto sync never touched signs out without sync tables', () async {
+      await init();
+      await FluentDb.signIn('a');
+      await Order(id: 1, status: 'new').save();
+      await FluentDb.signOut(data: FluentAccountData.keep);
+      expect(await stateOf('a'), FluentAccountState.closed);
+    });
+  });
+
   group('worker reports in the app', () {
     Future<List<FluentSyncRunReport>> appSees({FluentRunRetention keep = FluentRunRetention.untilSeen}) async {
       await init();

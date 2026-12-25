@@ -5,7 +5,7 @@
 part of '../fluent_db.dart';
 
 /// Registration of providers in the registry.
-extension _FluentDbLocator on FluentDb {
+extension _FluentDbLocator on FluentSpace {
   /// Forgets the registered providers and the groups of the last init, without closing anything (test resets and the
   /// `resetOnSchemaError` retry of init).
   void _reset() {
@@ -14,7 +14,8 @@ extension _FluentDbLocator on FluentDb {
     _groupedRegistry.clear();
     _setAccountGroups(const []);
     _forgetAccountDbs();
-    FluentDb._lastConfig?.clear();
+    _lastConfig?.clear();
+    _refused.clear();
     _isInitialized = false;
     // The maintenance timers belong to the forgotten databases.
     _trashPurgeTimer?.cancel();

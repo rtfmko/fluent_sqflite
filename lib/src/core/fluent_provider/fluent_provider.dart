@@ -134,13 +134,16 @@ abstract class FluentProvider<T extends FluentStorable> {
     return keyColumnNames.toList();
   }
 
+  /// The global settings of the space this provider's database belongs to (`FluentConfig`).
+  FluentConfig get _globalConfig => FluentEngine().configFor(_dbName ?? '');
+
   /// How long rows of this table stay in the trash: table → database → global setting.
   /// A negative value (it would purge the whole trash at once) is skipped with a `configFallback` warning.
   Duration get _trashRetention {
     final List<(String, Duration?)> levels = [
       ('FluentTableConfig', _tableConfig.trashRetention),
       ('FluentDbConfig', FluentEngine().dbConfig(dbName)?.trashRetention),
-      ('FluentConfig', FluentEngine().config.trashRetention),
+      ('FluentConfig', _globalConfig.trashRetention),
     ];
     for (final (String level, Duration? value) in levels) {
       if (value == null) continue;
@@ -197,8 +200,8 @@ abstract class FluentProvider<T extends FluentStorable> {
 
   /// Columns of the library's own bookkeeping that `fromJson` never receives: the expiry and the sync versions.
   Set<String> get _hiddenColumns {
-    final ({String version, String synced, String changed})? sync = _syncColumns;
-    return {_expiryColumn, if (sync != null) ...[sync.version, sync.synced, sync.changed]};
+    final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
+    return {_expiryColumn, if (sync != null) ...[sync.version, sync.synced, sync.changed, sync.mark]};
   }
 
   /// A sample instance of the model [T]: its schema, settings, relations and mixins describe the table. Read once
@@ -515,9 +518,10 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
   /// window, and a text chunk is cut at a quarter of it in characters (four bytes each at most). Tests make it small.
   static int chunkBytes = 512 * 1024;
 
-  /// Server keys a paged `watchRemote` (`mirror` / `replace`) may hold before it warns (`pageKeysHeld`, once per watch).
+  /// Server keys a paged `watchRemote` (`mirror` / `replace`) holds in memory; more go into a temporary table
+  /// (`_AnsweredKeys`). Tests make it small.
   @visibleForTesting
-  static int pageKeysWarnAt = 50000;
+  static int pageKeysInMemory = 5000;
 
   /// How many rows were read in chunks since the process started (tests and diagnostics).
   static int chunkedRows = 0;

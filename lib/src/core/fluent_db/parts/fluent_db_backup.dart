@@ -6,11 +6,11 @@ part of '../fluent_db.dart';
 
 /// [FluentDb.checkpoint] and [FluentDb.backup]: merging the write-ahead log into the database file, and copying the
 /// database while the queue is paused.
-extension _FluentDbBackup on FluentDb {
+extension _FluentDbBackup on FluentSpace {
   /// `PRAGMA wal_checkpoint(TRUNCATE)` on the main connection of [dbName]: merges the log into the file and empties
   /// it. `true` when the whole log was merged (also without a log: not WAL, in memory), `false` when a reader of
   /// another connection held it back (`busy`).
-  static Future<bool> _checkpointNow(Database database, String dbName) async {
+  Future<bool> _checkpointNow(Database database, String dbName) async {
     final List<Map<String, Object?>> rows = await database.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
     final bool complete = rows.isEmpty || (rows.first.values.first as num?) == 0;
     FluentLog.debug('Checkpoint of "$dbName": ${complete ? 'complete' : 'held back by a reader'}', tag: 'FluentDb:checkpoint');
@@ -18,11 +18,11 @@ extension _FluentDbBackup on FluentDb {
   }
 
   /// The main connection of the open database group [dbName].
-  static Database _mainOf(String dbName) => FluentDb._instance._groupedRegistry[dbName]!.all.first.db;
+  Database _mainOf(String dbName) => _groupedRegistry[dbName]!.all.first.db;
 
   /// [FluentDb.checkpoint]: queued as a barrier, so it runs after every earlier call and nothing later overtakes it.
-  static Future<bool> _checkpoint(FluentDbKey? dbKey) => Future.sync(() async {
-    final String dbName = FluentDb._transactionDbName(dbKey);
+  Future<bool> _checkpoint(FluentDbKey? dbKey) => Future.sync(() async {
+    final String dbName = _transactionDbName(dbKey);
     if (FluentTransactionScope.of(dbName) != null || FluentEngine().holdsDatabase(dbName)) {
       throw FluentLog.raise(
         FluentArgumentException(
@@ -43,7 +43,7 @@ extension _FluentDbBackup on FluentDb {
   /// live file for a plain copy and closing it again drops the locks SQLite holds on it in the whole process, and a
   /// copy of a WAL file cannot be opened read-only on iOS. SQLite before 3.27 (Android 10 and older) has no
   /// `VACUUM INTO`: the file is copied there and switched to a rollback journal.
-  static Future<void> _copyDatabase(Database database, String dbName, String partial) async {
+  Future<void> _copyDatabase(Database database, String dbName, String partial) async {
     bool vacuumed = true;
     try {
       await database.execute('VACUUM INTO ?', [partial]);
@@ -71,8 +71,8 @@ extension _FluentDbBackup on FluentDb {
   }
 
   /// [FluentDb.backup].
-  static Future<void> _backup(String to, FluentDbKey? dbKey) => Future.sync(() async {
-    final String dbName = FluentDb._transactionDbName(dbKey);
+  Future<void> _backup(String to, FluentDbKey? dbKey) => Future.sync(() async {
+    final String dbName = _transactionDbName(dbKey);
     final Database database = _mainOf(dbName);
     if (database.path == inMemoryDatabasePath) {
       throw FluentLog.raise(
@@ -93,7 +93,7 @@ extension _FluentDbBackup on FluentDb {
     if (!File(partial).parent.existsSync()) throw FileSystemException('The folder of the backup does not exist', to);
     // A pause the caller already holds stays theirs: backup neither pauses again nor resumes it at the end.
     final bool callerPaused = FluentEngine().isQueuePaused(dbName);
-    if (!callerPaused) await FluentDb.pauseQueue(dbKey: FluentDbKey(dbName)); // drains the running calls, holds the later ones
+    if (!callerPaused) await pauseQueue(dbKey: FluentDbKey(dbName)); // drains the running calls, holds the later ones
     try {
       final File stale = File(partial); // left by a crash: VACUUM INTO refuses an existing file
       if (stale.existsSync()) stale.deleteSync();
@@ -102,7 +102,7 @@ extension _FluentDbBackup on FluentDb {
       await _copyDatabase(database, dbName, partial);
       await File(partial).rename(to); // a half-written backup never has the final name
     } finally {
-      if (!callerPaused) FluentDb.resumeQueue(dbKey: FluentDbKey(dbName));
+      if (!callerPaused) resumeQueue(dbKey: FluentDbKey(dbName));
       final File left = File(partial);
       if (left.existsSync()) left.deleteSync();
     }

@@ -279,7 +279,7 @@ void main() {
       await FluentDb.saveAll<DayStat>([for (int d = 0; d < 1200; d++) DayStat(userId: 1, day: 'd${d.toString().padLeft(4, '0')}')]);
       counter.statements.clear();
       await FluentDb.moveAccount(from: 'guest', to: 'u42');
-      final List<String> reads = [for (final String s in counter.statements) if (s.contains('SELECT * FROM "day_stats"')) s];
+      final List<String> reads = [for (final String s in counter.statements) if (s.contains('FROM "day_stats"') && s.contains(' LIMIT ')) s];
       expect(reads, everyElement(contains('LIMIT 500')));
       // 3 pages (1200 rows) for each pass: the check, the plan and the copy.
       expect(reads, hasLength(9));
@@ -307,7 +307,7 @@ void main() {
         await FluentDb.saveAll<DayStat>([for (int d = 0; d < rows; d++) DayStat(userId: 1, day: 'd${d.toString().padLeft(4, '0')}')]);
         counter.statements.clear();
         final FluentMoveReport r = await FluentDb.moveAccount(from: 'guest', to: 'u42');
-        final List<String> reads = [for (final String s in counter.statements) if (s.contains('SELECT * FROM "day_stats"')) s];
+        final List<String> reads = [for (final String s in counter.statements) if (s.contains('FROM "day_stats"') && s.contains(' LIMIT ')) s];
         expect(reads, hasLength(expected), reason: '$reads');
         expect(r.moved, rows);
         expect(await FluentDb.count<DayStat>(account: 'u42'), rows);

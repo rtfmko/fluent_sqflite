@@ -162,125 +162,118 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
     FluentRemotePhase phase = FluentRemotePhase.cached;
     Object? error;
     List<T>? fetched; // the answer itself with `store: none`
+    _AnsweredKeys<T>? held; // the keys of a paged answer, to be dropped however this ends
 
-    if (source != FluentRemoteSource.cacheOnly) {
-      if (source == FluentRemoteSource.cacheThenRemote) {
-        cache = await read();
-        yield FluentRemoteEvent(phase: FluentRemotePhase.cached, items: cache);
-      }
-      final String fetchKey = _fetchKey(where, limit);
-      final DateTime? stored = maxAge == null ? null : await _lastFetch(fetchKey);
-      if (stored != null && FluentClock.now().difference(stored) < maxAge!) {
-        FluentLog.debug('watchRemote of "$tableName": the cache is fresh (stored ${FluentClock.now().difference(stored).inSeconds} s ago), fetch skipped', tag: 'sync:$tableName');
-        phase = FluentRemotePhase.fresh;
-      } else {
-        yield FluentRemoteEvent(phase: FluentRemotePhase.fetching, items: cache);
-        final (FluentRemoteResponse<T>?, Object?) first = await _fetchRemote(fetchPage!, const FluentRemoteRequest(), retries, retryDelay, cancelled);
-        if (cancelled()) {
-          FluentLog.debug('watchRemote of "$tableName" was cancelled during the fetch; the answer is not stored', tag: 'sync:$tableName');
-          return;
+    try {
+      if (source != FluentRemoteSource.cacheOnly) {
+        if (source == FluentRemoteSource.cacheThenRemote) {
+          cache = await read();
+          yield FluentRemoteEvent(phase: FluentRemotePhase.cached, items: cache);
         }
-        error = first.$2;
-        FluentRemoteResponse<T>? page = first.$1;
-        if (error == null && page!.hasMore) {
-          // An answer in pages: each page is stored when it arrives (like a pull); `mirror` / `replace` delete the
-          // rows the server lacks only after the last page, so a failure or a cancel in between deletes nothing.
-          final FluentRemoteStore each = _storeFor(store, limit);
-          final bool deletes = each == FluentRemoteStore.mirror || each == FluentRemoteStore.replace;
-          final Set<String> answered = {};
-          bool keyless = false;
-          bool keysWarned = false;
-          bool storeFailed = false;
-          final List<T> collected = [];
-          for (int number = 0;; number++) {
-            if (store == FluentRemoteStore.none) {
-              collected.addAll(page!.items);
-            } else {
-              try {
-                if (deletes && !keyless && !_collectAnswered(page!.items, answered)) keyless = true;
-                if (!keysWarned && answered.length > FluentProviderInternals.pageKeysWarnAt) {
-                  keysWarned = true;
-                  FluentLog.issue(
-                    FluentIssueKind.pageKeysHeld,
-                    'watchRemote of "$tableName" holds the server keys of ${answered.length} fetched rows in memory (store: ${each.name}).',
-                    details: 'mirror / replace need every key of the answer to know what to delete, so they are kept until the last page.',
-                    table: tableName,
-                    tag: 'sync:$tableName',
-                    hint: 'Use store: merge for a very large answer (nothing is deleted, no keys are kept), or fetch a smaller set with a `where`.',
-                    code: 'posts.watchRemote(fetchPage: ..., store: FluentRemoteStore.merge)',
-                  );
+        final String fetchKey = _fetchKey(where, limit);
+        final DateTime? stored = maxAge == null ? null : await _lastFetch(fetchKey);
+        if (stored != null && FluentClock.now().difference(stored) < maxAge!) {
+          FluentLog.debug('watchRemote of "$tableName": the cache is fresh (stored ${FluentClock.now().difference(stored).inSeconds} s ago), fetch skipped', tag: 'sync:$tableName');
+          phase = FluentRemotePhase.fresh;
+        } else {
+          yield FluentRemoteEvent(phase: FluentRemotePhase.fetching, items: cache);
+          final (FluentRemoteResponse<T>?, Object?) first = await _fetchRemote(fetchPage!, const FluentRemoteRequest(), retries, retryDelay, cancelled);
+          if (cancelled()) {
+            FluentLog.debug('watchRemote of "$tableName" was cancelled during the fetch; the answer is not stored', tag: 'sync:$tableName');
+            return;
+          }
+          error = first.$2;
+          FluentRemoteResponse<T>? page = first.$1;
+          if (error == null && page!.hasMore) {
+            // An answer in pages: each page is stored when it arrives (like a pull); `mirror` / `replace` delete the
+            // rows the server lacks only after the last page, so a failure or a cancel in between deletes nothing.
+            final FluentRemoteStore each = _storeFor(store, limit);
+            final bool deletes = each == FluentRemoteStore.mirror || each == FluentRemoteStore.replace;
+            final _AnsweredKeys<T> answered = held = _AnsweredKeys<T>(this);
+            bool keyless = false;
+            bool storeFailed = false;
+            final List<T> collected = [];
+            for (int number = 0;; number++) {
+              if (store == FluentRemoteStore.none) {
+                collected.addAll(page!.items);
+              } else {
+                try {
+                  if (deletes && !keyless && !_collectAnswered(page!.items, answered)) keyless = true;
+                  await answered.spill();
+                  await _storeRemote(page!.items, FluentRemoteStore.merge, where, null, relationSync);
+                } catch (e) {
+                  _reportStoreFailed();
+                  error = e;
+                  storeFailed = true;
+                  break;
                 }
-                await _storeRemote(page!.items, FluentRemoteStore.merge, where, null, relationSync);
+              }
+              if (cancelled()) return;
+              if (!page.hasMore) break;
+              if (store != FluentRemoteStore.none) yield FluentRemoteEvent(phase: FluentRemotePhase.fetching, items: await read());
+              if (cancelled()) return;
+              if (number + 1 >= _maxRemotePages) {
+                error = FluentSyncException(
+                  'The server of "$tableName" kept sending pages (more than $_maxRemotePages)',
+                  code: FluentErrorCode.apiError,
+                  hint: 'Return hasMore: false on the last page, and a cursor that moves on with every page.',
+                );
+                break;
+              }
+              final (FluentRemoteResponse<T>?, Object?) next = await _fetchRemote(fetchPage, FluentRemoteRequest(cursor: page.cursor, page: number + 1), retries, retryDelay, cancelled);
+              if (cancelled()) {
+                FluentLog.debug('watchRemote of "$tableName" was cancelled during the fetch; the pages after page $number are not stored', tag: 'sync:$tableName');
+                return;
+              }
+              if (next.$2 != null) {
+                error = next.$2;
+                break;
+              }
+              page = next.$1;
+            }
+            if (error == null && store == FluentRemoteStore.none) {
+              fetched = collected;
+            } else if (error == null && deletes && !keyless) {
+              try {
+                await _removeMissing(await _missingOnServer(answered, where), relationSync);
               } catch (e) {
                 _reportStoreFailed();
                 error = e;
                 storeFailed = true;
-                break;
+              }
+            }
+            if (error == null && store != FluentRemoteStore.none && maxAge != null) {
+              try {
+                await _markFetched(fetchKey);
+              } catch (e) {
+                _reportStoreFailed();
+                error = e;
               }
             }
             if (cancelled()) return;
-            if (!page.hasMore) break;
-            if (store != FluentRemoteStore.none) yield FluentRemoteEvent(phase: FluentRemotePhase.fetching, items: await read());
-            if (cancelled()) return;
-            if (number + 1 >= _maxRemotePages) {
-              error = FluentSyncException(
-                'The server of "$tableName" kept sending pages (more than $_maxRemotePages)',
-                code: FluentErrorCode.apiError,
-                hint: 'Return hasMore: false on the last page, and a cursor that moves on with every page.',
-              );
-              break;
-            }
-            final (FluentRemoteResponse<T>?, Object?) next = await _fetchRemote(fetchPage, FluentRemoteRequest(cursor: page.cursor, page: number + 1), retries, retryDelay, cancelled);
-            if (cancelled()) {
-              FluentLog.debug('watchRemote of "$tableName" was cancelled during the fetch; the pages after page $number are not stored', tag: 'sync:$tableName');
-              return;
-            }
-            if (next.$2 != null) {
-              error = next.$2;
-              break;
-            }
-            page = next.$1;
-          }
-          if (error == null && store == FluentRemoteStore.none) {
-            fetched = collected;
-          } else if (error == null && deletes && !keyless) {
-            try {
-              await _removeMissing(await _missingOnServer(answered, where), relationSync);
-            } catch (e) {
-              _reportStoreFailed();
-              error = e;
-              storeFailed = true;
-            }
-          }
-          if (error == null && store != FluentRemoteStore.none && maxAge != null) {
-            try {
-              await _markFetched(fetchKey);
-            } catch (e) {
-              _reportStoreFailed();
-              error = e;
-            }
-          }
-          if (cancelled()) return;
-          phase = error == null ? FluentRemotePhase.fresh : FluentRemotePhase.failed;
-          if (error != null && !storeFailed) await _reportFetchFailed(error, clearCacheOn, where);
-        } else if (error != null) {
-          phase = FluentRemotePhase.failed;
-          await _reportFetchFailed(error, clearCacheOn, where);
-        } else if (store == FluentRemoteStore.none) {
-          phase = FluentRemotePhase.fresh;
-          fetched = page!.items;
-        } else {
-          try {
-            await _storeRemote(page!.items, store, where, limit, relationSync);
-            if (maxAge != null) await _markFetched(fetchKey);
-            phase = FluentRemotePhase.fresh;
-          } catch (e) {
-            _reportStoreFailed();
+            phase = error == null ? FluentRemotePhase.fresh : FluentRemotePhase.failed;
+            if (error != null && !storeFailed) await _reportFetchFailed(error, clearCacheOn, where);
+          } else if (error != null) {
             phase = FluentRemotePhase.failed;
-            error = e;
+            await _reportFetchFailed(error, clearCacheOn, where);
+          } else if (store == FluentRemoteStore.none) {
+            phase = FluentRemotePhase.fresh;
+            fetched = page!.items;
+          } else {
+            try {
+              await _storeRemote(page!.items, store, where, limit, relationSync);
+              if (maxAge != null) await _markFetched(fetchKey);
+              phase = FluentRemotePhase.fresh;
+            } catch (e) {
+              _reportStoreFailed();
+              phase = FluentRemotePhase.failed;
+              error = e;
+            }
           }
         }
       }
+    } finally {
+      await held?.drop();
     }
 
     if (fetched != null) {
@@ -419,7 +412,7 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
       case FluentRemoteStore.mirror:
         List<Object> missing = const [];
         if (store == FluentRemoteStore.mirror) {
-          final Set<String> answered = {};
+          final _AnsweredKeys<T> answered = _AnsweredKeys<T>(this); // one answer: never spilled
           if (_collectAnswered(items, answered)) missing = await _missingOnServer(answered, where);
         }
         if (_syncColumns != null) {
@@ -469,7 +462,7 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
 
   /// Adds the typed server keys of [items] to [answered]. `false` (with a warning) when a fetched row has no server
   /// key: then nothing can be matched safely and `mirror` deletes nothing.
-  bool _collectAnswered(List<T> items, Set<String> answered) {
+  bool _collectAnswered(List<T> items, _AnsweredKeys<T> answered) {
     final List<String> columns = _serverKey;
     for (final T item in items) {
       final Map<String, dynamic> row = _prepareSqlJson(item);
@@ -494,7 +487,7 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
 
   /// Server keys of the cached rows of [where] whose key is not in [answered]. The cached keys are read page by page
   /// (keyset paging over the primary key), so memory holds one page and the keys to delete, not every cached row.
-  Future<List<Object>> _missingOnServer(Set<String> answered, FluentFilter? where) async {
+  Future<List<Object>> _missingOnServer(_AnsweredKeys<T> answered, FluentFilter? where) async {
     final List<String> columns = _serverKey;
     final List<String> keys = keyColumnNames.toList();
     final List<String> selected = {...keys, ...columns}.toList();
@@ -505,12 +498,89 @@ extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T> {
     FluentFilter? after;
     for (;;) {
       final List<Map<String, dynamic>> page = await findMaps(where: after == null ? where : _scoped(where, after), columns: selected, orderBy: order, limit: _mirrorPageSize, includeExpired: true);
-      for (final Map<String, dynamic> r in page) {
-        if (_serverKeyOf(r) case final Object key when !answered.contains(_valuesKey(columns, [for (final String c in columns) stored(r[c])]))) missing.add(key);
-      }
+      final Map<String, Object> cached = {
+        for (final Map<String, dynamic> r in page)
+          if (_serverKeyOf(r) case final Object key) _valuesKey(columns, [for (final String c in columns) stored(r[c])]): key,
+      };
+      final Set<String> known = await answered.among(cached.keys);
+      missing.addAll([for (final MapEntry<String, Object> e in cached.entries) if (!known.contains(e.key)) e.value]);
       if (page.length < _mirrorPageSize) return missing;
       final Map<String, dynamic> last = page.last;
       after = _afterCursor(FluentCursor(orderBy: keys.first, descending: false, value: stored(last[keys.first]), key: {for (final String k in keys) k: stored(last[k])}), keys.first, keys, false);
     }
   }
+}
+
+/// The typed server keys of the rows a paged `watchRemote` fetched (`mirror` / `replace` delete the cached rows whose
+/// key is not among them after the last page): a few in memory, more in a temporary table of the main connection, so a
+/// very large answer never holds its keys in Dart. The table is made once: when the connection it was made on is gone
+/// (a restart during the fetch), the next statement fails and nothing is deleted.
+final class _AnsweredKeys<T extends FluentStorable> {
+  _AnsweredKeys(this._provider);
+
+  static int _counter = 0;
+
+  final FluentProvider<T> _provider;
+  final Set<String> _memory = {};
+  String? _table;
+
+  void add(String key) => _memory.add(key);
+
+  /// Moves the keys to the table once more than [FluentProviderInternals.pageKeysInMemory] wait in memory.
+  Future<void> spill() async {
+    if (_memory.length <= FluentProviderInternals.pageKeysInMemory) return;
+    await _onMain((db) async {
+      if (_table == null) {
+        final String name = 'temp.${'__fluent_answered_${++_counter}'.quotedIdentifier}';
+        await db.execute('CREATE TABLE $name (k TEXT PRIMARY KEY) WITHOUT ROWID');
+        _table = name;
+      }
+      for (final List<String> chunk in _chunks(_memory)) {
+        await db.rawInsert('INSERT OR IGNORE INTO $_table (k) VALUES ${List.filled(chunk.length, '(?)').join(', ')}', chunk.map(_stored).toList());
+      }
+    });
+    _memory.clear();
+  }
+
+  /// The ones of [keys] the server answered.
+  Future<Set<String>> among(Iterable<String> keys) async {
+    final Set<String> known = {for (final String k in keys) if (_memory.contains(k)) k};
+    if (_table == null) return known;
+    final Map<String, String> asked = {for (final String k in keys) if (!known.contains(k)) _stored(k): k};
+    if (asked.isEmpty) return known;
+    await _onMain((db) async {
+      for (final List<String> chunk in _chunks(asked.keys)) {
+        final List<Map<String, Object?>> rows = await db.rawQuery('SELECT k FROM $_table WHERE k IN (${List.filled(chunk.length, '?').join(', ')})', chunk);
+        known.addAll([for (final Map<String, Object?> r in rows) asked[r['k']! as String]!]);
+      }
+    });
+    return known;
+  }
+
+  /// Drops the table (best effort: with a closed connection it is gone already).
+  Future<void> drop() async {
+    final String? table = _table;
+    _memory.clear();
+    _table = null;
+    if (table == null || !(_provider._db?.isOpen ?? false)) return;
+    try {
+      await _onMain((db) => db.execute('DROP TABLE IF EXISTS $table'));
+    } catch (e) {
+      FluentLog.debug('The keys of a watchRemote answer were not dropped: $e', tag: 'sync:${_provider.tableName}');
+    }
+  }
+
+  /// A write task always runs on the main connection, the only one that has the table (never on a pooled read one).
+  Future<void> _onMain(Future<void> Function(DatabaseExecutor db) body) => _provider._run<void>(FluentDbAction.relationWrite, data: () => body(_provider.executor));
+
+  static Iterable<List<String>> _chunks(Iterable<String> keys) sync* {
+    final List<String> all = keys.toList();
+    const int size = FluentFilterInternals.maxListArguments;
+    for (int i = 0; i < all.length; i += size) {
+      yield all.sublist(i, math.min(i + size, all.length));
+    }
+  }
+
+  /// SQLite text functions of old systems end at a NUL character, so none is stored.
+  static String _stored(String key) => key.contains('\u0000') ? key.replaceAll('\u0000', '\u0001\u0002') : key;
 }

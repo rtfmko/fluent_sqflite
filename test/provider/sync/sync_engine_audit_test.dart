@@ -406,7 +406,7 @@ void main() {
       expect(probes, 0, reason: 'nothing waits');
       await orders.save(Order(id: 1, status: 'a'));
       await quiet();
-      // Minute by minute for 20 minutes: 5 s doubling up to 5 min.
+      // Minute by minute for 20 minutes: 5 s doubling up to 2 min.
       final List<int> at = [];
       for (int m = 1; m <= 20; m++) {
         final int before = probes;
@@ -414,9 +414,27 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 60));
         if (probes > before) at.add(m);
       }
-      expect(at.length, inInclusiveRange(3, 9), reason: 'probed at minutes $at');
-      expect(at.last - at[at.length - 2], greaterThanOrEqualTo(3), reason: 'the wait grew: $at');
+      expect(at.length, inInclusiveRange(8, 13), reason: 'probed at minutes $at');
+      expect(at.last - at[at.length - 2], 2, reason: 'the wait grew: $at');
     });
+  });
+
+  test('a route whose server fails waits 2 min at most, and not at all once the user is back', () async {
+    final FluentSyncSetup setup = setupOf([todoRoute(window: FluentWindow.immediate, onPush: (_) => throw FluentSyncException('down', statusCode: 500))]);
+    await start(setup);
+    await todos.save(Todo(id: 1, title: 'a'));
+    await eventually(() => calls.isNotEmpty, 'the first try');
+    await quiet();
+    for (int i = 0; i < 9; i++) {
+      final int before = calls.length;
+      db.clock.advance(const Duration(minutes: 2, seconds: 1));
+      await eventually(() => calls.length > before, 'try ${i + 2}');
+      await quiet();
+    }
+    await sync!.handleLifecycle(AppLifecycleState.paused); // leaving tries once more, whatever the pause
+    final int before = calls.length;
+    await sync!.handleLifecycle(AppLifecycleState.resumed);
+    await eventually(() => calls.length > before, 'back in front');
   });
 
   group('claim and starts', () {

@@ -120,6 +120,15 @@ class FluentConfig {
   /// override it. No effect on other platforms, which keep a damaged file.
   final bool fullFileCheck;
 
+  /// iOS / macOS: whether a text with a NUL character (`'a\u0000b'`) is stored escaped, because sqflite cuts it at the
+  /// NUL there. `null` (default): yes while `databaseFactory` is sqflite's own. An app that wraps that factory (to log
+  /// calls, for example) sets `true`: the library cannot see what is behind the wrapper, and the text would be cut
+  /// without a word. `false` turns it off. Reads give the whole text back either way.
+  ///
+  /// It holds for the whole process: the app's value, else the one a `FluentSpace` set. Pass the same config to
+  /// `FluentSyncSetup(config:)`, which background runs use. No effect on other platforms, which keep the NUL.
+  final bool? escapeNul;
+
   /// Creates the library settings; every value has a default tuned for apps.
   const FluentConfig({
     this.transactionWatchdog = const Duration(seconds: 2),
@@ -139,6 +148,7 @@ class FluentConfig {
     this.batchKeys = FluentBatchKeys.fromRows,
     this.bigValueBytes,
     this.fullFileCheck = true,
+    this.escapeNul,
   });
 
   /// The shortest [trashPurgeInterval] / [optimizeInterval] (1 s): a shorter one would run its job again as soon as
@@ -194,6 +204,7 @@ class FluentConfig {
       batchKeys: batchKeys,
       bigValueBytes: bigValueBytes,
       fullFileCheck: fullFileCheck,
+      escapeNul: escapeNul,
     );
   }
 }

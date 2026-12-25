@@ -43,7 +43,8 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflit
 
 - Paged answers: `watchRemote(fetchPage: (FluentRemoteRequest r) async => FluentRemoteResponse(items, hasMore: ...,
   cursor: ...))`; `mirror` / `replace` delete only after the last page. `syncWithServer` pages pulls (`hasMore` /
-  `cursor`) and pushes `batchSize` (500) per call.
+  `cursor`) and pushes `batchSize` (500) per call. An interrupted pull goes on after its last stored page with the kept
+  cursor (JSON values only; answer an unknown one with a 4xx such as 410, it starts over; 5xx keeps it): use a cursor that stays right while rows change, not an offset.
 - Stop a running sync with `syncWithServer(cancel: token)` + `token.cancel()` (`FluentCancelToken`); the result has
   `isCancelled: true` and is not an error. A push answer that arrives after the cancel is ignored: the batch is sent
   again next time.
@@ -112,8 +113,8 @@ for it, then run. Rows edited again while they are pushed go with the next sync.
 are reported in `deletedKeys` of their table.
 
 `remoteDeletes` (`FluentRemoteDeleteBehavior`): `auto` (default: trash for `FluentSoftDeletable` models, else delete),
-`soft` (trash; models without a trash keep the rows, with a warning), `hard`, `keep` (ignore the server's deletions). The bookkeeping columns are `sync_version` / `synced_version` / `sync_changed_at`
-(`syncVersionColumn` / `syncedVersionColumn` / `syncChangedAtColumn` on the provider rename them). `retries: 3, retryDelay: Duration(seconds: 1)` retries a failed sync with exponential backoff and jitter
+`soft` (trash; models without a trash keep the rows, with a warning), `hard`, `keep` (ignore the server's deletions). The bookkeeping columns are `sync_version` / `synced_version` / `sync_changed_at` / `sync_mark`
+(`syncVersionColumn` / `syncedVersionColumn` / `syncChangedAtColumn` / `syncMarkColumn` on the provider rename them). `retries: 3, retryDelay: Duration(seconds: 1)` retries a failed sync with exponential backoff and jitter
 (not on 4xx except 408 / 429); sync again from the app's connectivity listener when the device is back online.
 A sync never reads uncommitted data: during a `FluentDb.transaction` on the same database it waits for the commit, at most
 `FluentConfig.committedReadTimeout` (30 s), then fails with the transient `FluentErrorCode.databaseBusy` (retried by `retries`).
@@ -132,7 +133,8 @@ Synced tables need keys made on the device (text / UUID) or a `serverKey`: auto-
 ## Auto sync and background workers
 
 Declare a **top-level** `FluentSyncSetup syncSetup()` (groups, routes, reachability, ready); the app calls
-`FluentDb.autoSync(syncSetup)` (instead of `init`), a worker `FluentDb.runSync(syncSetup, budget: ...)`.
+`FluentDb.autoSync(syncSetup)` (instead of `init`), a worker `FluentDb.runSync(syncSetup, budget: ..., cancel: token)`
+(`cancel`: the system stops the task; `handleTasks` does it itself).
 
 ```dart
 FluentRoute.state<Project>(onPush: pushProjects, onPull: pullProjects);                  // mirror (syncWithServer)
@@ -148,8 +150,15 @@ network / 5xx / 408 / 429 back off (the entry; three in a row: the route; no ans
 `maxAttempts`), 401 / 403 pause the route (`needsAttention`, `syncNow()` resumes), other 4xx →
 `dead` (`retry` / `discard`). Windows: `maxItems`, `quiet`, `maxWait`. `sync.syncNow()`, `sync.status`,
 `sync.stats()`, `sync.entries()`, `sync.backgroundRuns()`. The app holds a claim (renewed every 2 min for 5 min, only
-while auto sync runs in the foreground): a worker then does nothing; a worker never deletes (the app applies server
+while auto sync runs in the foreground): a worker then does nothing; the app's own `syncWithServer` and a sign-out make a
+running worker give that database up (3 s wait at most); a worker never deletes (the app applies server
 deletions). Reachability: `FluentReachability.host / check / stream` (no plugin in the core; `stream` is listened to again after a restart and for each worker run: pass a broadcast stream). A worker that finds the file locked at open ends the run with `skipped: appActive` (no retry inside the run).
+`fluent_sqflite_background`: one system task for the app and its packages. App: `initialize()`, `schedule(every:)`,
+`handleTasks(syncSetup, order:, atOnce: 4)`. Package: `FluentBackgroundSync.register(setup, space: db, wake: FluentWake.whenPending)`
+at every start, never `Workmanager().initialize`. Own work: `addFunction('name', fn, space:, every:)`, `fn(FluentCancelToken)`,
+databases open, its changes are sent in the same run. `setup` / `fn`: top-level, `@pragma('vm:entry-point')`. Look: `status(space:)`,
+`wakeUps()`, `runNow()` (debug / profile). Own dispatcher or push: `flush(setup: syncSetup)`.
+Android tries a one-off `FluentBackgroundSync.syncWhenOnline` run again when it failed or was skipped (app syncing, offline); iOS does not.
 
 Types: `FluentAutoSync` (the handle), `FluentAutoSyncStatus`, `FluentSyncStats` / `FluentRouteStats`, `FluentOutboxEntry`
 (`FluentOutboxStatus`: pending, sending, sent, failed, dead, discarded; `FluentOutboxKind`: row, delete, event),

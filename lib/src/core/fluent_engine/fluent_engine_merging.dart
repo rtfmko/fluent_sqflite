@@ -220,7 +220,7 @@ extension _FluentEngineMerging on FluentEngine {
   /// never lets it in, and that transaction may be waiting for it (a sync started outside it and awaited inside). A
   /// queue held by something else (a pause, reads) is waited for again.
   void _watchCommittedRead(FluentTask task, Stopwatch waited) {
-    final Duration? bound = _config.committedReadTimeout;
+    final Duration? bound = configFor(task.dbName).committedReadTimeout;
     if (bound == null) return;
     Timer(bound, () {
       final _FluentDbQueue? queue = _queues[task.dbName];

@@ -308,6 +308,26 @@ void main() {
       await expectLater(FluentBusyWait.run('db', null, l.attempt), throwsA(isA<DatabaseException>()));
       expect(l.tries, [1]);
     });
+
+    for (final (String name, Duration? limit, int left, Duration waits) in [
+      ('a budget used up', null, -10000, const Duration(seconds: 2)),
+      ('a budget almost used up', null, 500, const Duration(seconds: 2)),
+      ('more budget left than the reserve', null, 2500, const Duration(milliseconds: 2500)),
+      ('a shorter busyTimeout still wins', const Duration(seconds: 1), -10, const Duration(seconds: 1)),
+    ]) {
+      test('a worker storing an answer waits with a small reserve: $name', () async {
+        FluentBusyWait.testCap = null;
+        FluentLifecycleHooks.workerMode = true;
+        FluentBusyWait.workerDeadline = FluentClock.millis + left;
+        await expectLater(FluentBusyWait.storing(() => FluentBusyWait.run('db', limit, lockedUntil(null).attempt)), throwsA(isA<DatabaseException>()));
+        expect(total(), waits);
+        // The reserve ends with the storing, also after a failure.
+        FluentBusyWait.workerDeadline = FluentClock.millis - 10;
+        final l = lockedUntil(null);
+        await expectLater(FluentBusyWait.run('db', null, l.attempt), throwsA(isA<DatabaseException>()));
+        expect(l.tries, [1]);
+      });
+    }
   });
 
   test('a worker never leaves the app-waiting signal; the app removes its signal after the wait', () async {

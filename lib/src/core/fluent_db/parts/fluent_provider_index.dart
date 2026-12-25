@@ -26,6 +26,18 @@ class _FluentProviderIndex {
   /// The provider of [table], if registered.
   FluentProvider? byTable(String table) => _byTable[table];
 
+  /// Whether a provider here matches the one criterion given; no copy is made (every call by class asks once other
+  /// spaces exist).
+  bool _has({Type? model, Type? provider, String? table}) =>
+      model != null ? _byModel.containsKey(model) : (provider != null ? _byProvider.containsKey(provider) : _byTable.containsKey(table));
+
+  /// A copy with the same providers.
+  _FluentProviderIndex _copy() {
+    final _FluentProviderIndex copy = _FluentProviderIndex();
+    _all.forEach(copy._add);
+    return copy;
+  }
+
   /// Adds [provider]; `false` when this instance is registered already (nothing changes then).
   bool _add(FluentProvider provider) {
     if (_all.any((p) => identical(p, provider))) return false;

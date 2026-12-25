@@ -60,7 +60,7 @@ class StoreFile {
   final List<Database> opened = [];
 
   Future<Database> connect() async {
-    final Database db = await databaseFactory.openDatabase(path, options: OpenDatabaseOptions(singleInstance: false));
+    final Database db = await SecretStoreCore.openFile(path);
     opened.add(db);
     return db;
   }

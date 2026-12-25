@@ -182,7 +182,8 @@ class FluentGroup {
   static const Object _keep = Object();
 
   /// Full path of the database file ([inMemoryDatabasePath] for an [inMemory] database).
-  Future<String> resolvePath() async => inMemory ? inMemoryDatabasePath : FluentLifecycleHooks.databasePath(directory, dbKey.dbName);
+  Future<String> resolvePath({FluentSpace? space}) async =>
+      inMemory ? inMemoryDatabasePath : FluentLifecycleHooks.databasePath(directory, space == null ? dbKey.dbName : inSpace(space.name).dbKey.dbName);
 
   /// Throws a [FluentSchemaException] when two providers of the group use the same table name.
   void _validateTableNames() {
@@ -235,4 +236,60 @@ class FluentGroup {
     sb.write('}');
     return sb.toString();
   }
+}
+
+/// Which space a group belongs to inside the library (hidden from the public API).
+extension FluentGroupInternals on FluentGroup {
+  /// This group as the space [space] opens it: its database is named `<space>/<name>` ([fluentSpaceOf]). A group that is
+  /// in the space already, and every group of the app (`''`), stays as it is.
+  FluentGroup inSpace(String space) {
+    if (space.isEmpty) return this;
+    return switch (this) {
+      final FluentAccountDatabase g => g, // made by a group of the space
+      final FluentAccountGroup g => g.space == space ? g : g.withSpace(space),
+      _ => dbKey is _FluentSpaceDbKey ? this : _withKey(_FluentSpaceDbKey(space, dbKey)),
+    };
+  }
+
+  /// This group as the caller declared it: [inSpace] undone.
+  FluentGroup outOfSpace() => switch (this) {
+    final FluentAccountDatabase g => g,
+    final FluentAccountGroup g => g.space.isEmpty ? g : g.withSpace(''),
+    _ => switch (dbKey) {
+      final _FluentSpaceDbKey key => _withKey(key.given),
+      _ => this,
+    },
+  };
+
+  /// This group with other [providers] (its key and settings stay).
+  FluentGroup withProviders(Iterable<FluentProvider> providers) => _withKey(dbKey, providers: providers);
+
+  FluentGroup _withKey(FluentDbKey key, {Iterable<FluentProvider>? providers}) => FluentGroup(
+    dbKey: key,
+    providerList: providers ?? providerList,
+    config: config,
+    directory: directory,
+    readOnly: readOnly,
+    removedColumns: removedColumns,
+    archiveRetention: archiveRetention,
+    historyLimit: historyLimit,
+    resetOnSchemaError: resetOnSchemaError,
+    autoRelationFallback: autoRelationFallback,
+    inMemory: inMemory,
+    onMigrationPlan: onMigrationPlan,
+  );
+}
+
+/// The key of a database of a space; it keeps the [given] one, which the app gets back in `restart(update:)`.
+class _FluentSpaceDbKey implements FluentDbKey {
+  _FluentSpaceDbKey(this.space, this.given);
+
+  final String space;
+  final FluentDbKey given;
+
+  @override
+  String get dbName => '$space/${given.dbName}';
+
+  @override
+  String toString() => dbName;
 }

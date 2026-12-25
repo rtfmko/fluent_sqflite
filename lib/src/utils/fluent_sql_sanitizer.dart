@@ -169,8 +169,10 @@ mixin FluentSqlSanitizer {
   /// is the database factory (`sqflite_common_ffi`, used by desktop tests, keeps the NUL). Tests set it.
   static bool? nulCuts;
 
-  /// [nulCuts] resolved: the checked default is the platform and the factory in use.
-  static bool get nulCutsText => nulCuts ?? ((Platform.isIOS || Platform.isMacOS) && (databaseFactoryOrNull == null || identical(databaseFactoryOrNull, databaseFactorySqflitePlugin)));
+  /// [nulCuts] resolved: the platform, then `FluentConfig.escapeNul`, then the factory in use.
+  static bool get nulCutsText =>
+      nulCuts ??
+      ((Platform.isIOS || Platform.isMacOS) && (FluentEngine().escapeNul ?? (databaseFactoryOrNull == null || identical(databaseFactoryOrNull, databaseFactorySqflitePlugin))));
 
   /// Reports once per column that the stored form of [value] drops its [lost] part.
   static void _reportLost(String lost, String? tableName, String? key, Object? value) {

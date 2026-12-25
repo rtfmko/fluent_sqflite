@@ -20,12 +20,13 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:math';
 import 'dart:typed_data';
 
 // The package lives in the same repository and version as fluent_sqflite: it may use its internals.
 // ignore: implementation_imports
-import 'package:fluent_sqflite/src/internal.dart' show FluentClock, FluentIssueKind, FluentLog;
+import 'package:fluent_sqflite/src/internal.dart' show FluentClock, FluentException, FluentIssueKind, FluentLifecycleHooks, FluentLog;
 import 'package:sqflite/sqflite.dart';
 
 import 'fluent_key_provider.dart';
@@ -150,6 +151,14 @@ final class SecretStoreCore {
   /// The end of the last key operation ([rewrap], [_finishRewrap]): they run one after another.
   Future<void> _keyOps = Future<void>.value();
 
+  /// How long one call waits for the store file while another connection (the app, a background task) holds it.
+  static const Duration busyTimeout = Duration(seconds: 10);
+
+  /// Opens a connection to the store file at [path] that waits for a busy file like every connection of the library
+  /// (`FluentBusyWait`: [busyTimeout] in all, in a background task never past its budget). `FluentDb.close` does not stop
+  /// these waits: the store is no database of `FluentDb`.
+  static Future<Database> openFile(String path) => FluentLifecycleHooks.openConnection(path, busyKey: storeName, busyTimeout: busyTimeout, apart: true);
+
   /// Opens the core on [db]: the schema, then the store key (made by the app on a new store, under a lease so two
   /// connections never make two keys).
   ///
@@ -173,17 +182,18 @@ final class SecretStoreCore {
   // ---------------------------------------------------------------------------------------------------- schema --
 
   Future<void> _prepare() async {
-    await db.rawQuery('PRAGMA busy_timeout = 100');
     await db.rawQuery('PRAGMA journal_mode = WAL');
     // WAL with NORMAL: a commit is not synced to disk on its own (a power loss may lose the last commits, never the file).
     await db.execute('PRAGMA synchronous = NORMAL');
+    // What is deleted is overwritten, so a removed key and its values do not stay in free pages.
+    await db.rawQuery('PRAGMA secure_delete = ON');
     if ((Sqflite.firstIntValue(await db.rawQuery('PRAGMA user_version')) ?? 0) >= schemaVersion) return;
     await _createSchema();
   }
 
-  /// Makes what is missing of the schema (also a table dropped from outside: see [_locked]).
+  /// Makes what is missing of the schema (also a table dropped from outside: see [_repairing]).
   Future<void> _createSchema() async {
-    await _locked(
+    await _repairing(
       () => db.transaction((Transaction t) async {
         await t.execute(
           'CREATE TABLE IF NOT EXISTS "keys" ("key_id" BLOB PRIMARY KEY NOT NULL, "wrapped" BLOB NOT NULL, "provider" TEXT NOT NULL, '
@@ -224,7 +234,7 @@ final class SecretStoreCore {
   // -------------------------------------------------------------------------------------------------- the key --
 
   Future<Map<String, Object?>?> _currentSlot() async {
-    final List<Map<String, Object?>> r = await _locked(
+    final List<Map<String, Object?>> r = await _repairing(
       () => db.rawQuery('SELECT "key_id", "wrapped", "provider" FROM "keys" WHERE "lost_at" IS NULL ORDER BY "created_at" DESC LIMIT 1'),
     );
     return r.isEmpty ? null : r.single;
@@ -269,7 +279,7 @@ final class SecretStoreCore {
           if (again != null) {
             final FluentSecretsState s = _sameSlot(slot, again) ? FluentSecretsState.keyLost : await _unwrap(again);
             if (s != FluentSecretsState.keyLost) return _setState(s);
-            await _locked(() => db.rawUpdate('UPDATE "keys" SET "lost_at" = ? WHERE "key_id" = ? AND "lost_at" IS NULL', [FluentClock.millis, again['key_id']]));
+            await _repairing(() => db.rawUpdate('UPDATE "keys" SET "lost_at" = ? WHERE "key_id" = ? AND "lost_at" IS NULL', [FluentClock.millis, again['key_id']]));
             _setState(FluentSecretsState.keyLost); // reported before the new key is made: the old secrets are gone either way
           }
           return _setState(await _makeStoreKey());
@@ -318,7 +328,7 @@ final class SecretStoreCore {
       _lastError = e;
       return e.missing ? FluentSecretsState.keyLost : FluentSecretsState.unavailable;
     }
-    await _locked(
+    await _repairing(
       () => db.transaction((Transaction t) async {
         await t.insert('"keys"', {'"key_id"': id, '"wrapped"': wrapped, '"provider"': provider.id, '"created_at"': FluentClock.millis});
         await _raiseBase(t);
@@ -415,7 +425,7 @@ final class SecretStoreCore {
         _issue(
           FluentIssueKind.secretsUnavailable,
           'The key provider of the secrets store could not be reached for now.',
-          hint: 'Nothing was lost; the next call tries again. On iOS a task before the first unlock after a restart cannot read the Keychain. If it never passes on a device (a broken key store), FluentSecrets.reset() starts over with a new key and an empty store.',
+          hint: 'Nothing was lost; the next call tries again. On iOS a task before the first unlock after a restart cannot read the Keychain. If it never passes on a device (a broken key store), FluentSecrets.deleteWholeStore() starts over with a new key and an empty store.',
           error: error,
         );
       case FluentSecretsState.keyLost:
@@ -460,10 +470,10 @@ final class SecretStoreCore {
   /// Deletes the accounts and values of keys lost more than [keep] ago (the app only).
   Future<void> _purgeLost(Duration keep) async {
     final int before = FluentClock.millis - keep.inMilliseconds;
-    final List<Map<String, Object?>> lost = await _locked(() => db.rawQuery('SELECT "key_id" FROM "keys" WHERE "lost_at" IS NOT NULL AND "lost_at" <= ?', [before]));
+    final List<Map<String, Object?>> lost = await _repairing(() => db.rawQuery('SELECT "key_id" FROM "keys" WHERE "lost_at" IS NOT NULL AND "lost_at" <= ?', [before]));
     if (lost.isEmpty) return;
     int values = 0;
-    await _locked(
+    await _repairing(
       () => db.transaction((Transaction t) async {
         values = 0;
         for (final Map<String, Object?> k in lost) {
@@ -500,7 +510,7 @@ final class SecretStoreCore {
 
   static final Object _callKey = Object();
 
-  Future<int?> _readDataVersion() async => Sqflite.firstIntValue(await _locked(() => db.rawQuery('PRAGMA data_version')));
+  Future<int?> _readDataVersion() async => Sqflite.firstIntValue(await _repairing(() => db.rawQuery('PRAGMA data_version')));
 
   // ------------------------------------------------------------------------------------------------- accounts --
 
@@ -611,7 +621,7 @@ final class SecretStoreCore {
   Future<_Account?> _account(String id) async {
     if (_accounts.containsKey(id)) return _accounts[id];
     final Uint8List hash = _keys.accountHash(id);
-    final Map<String, Object?> row = await _locked(() => _accountRow(db, hash));
+    final Map<String, Object?> row = await _repairing(() => _accountRow(db, hash));
     _epochs[id] = row['epoch']! as int;
     return _accounts[id] = row['key_id'] == null ? null : _accountOf(row, hash);
   }
@@ -638,15 +648,18 @@ final class SecretStoreCore {
       'VALUES (?, ?, ?, ?, ?, 0, 0, ?)',
       [hash, _storeKeyId, keyId, _keys.wrapAccountKey(dek, keyId: keyId), _keys.seal(Uint8List.fromList(utf8.encode(id)), 'account id'), FluentClock.millis],
     );
+    // Readable without the key: `FluentSecrets.reset` / `deleteStore` ask before they clear the whole store ([holdsSpaces]).
+    if (spaceOf(id).isNotEmpty) await t.rawInsert('INSERT OR IGNORE INTO "meta" ("name", "value") VALUES (?, 1)', [_spacesFlag]);
     final SecretAccountKeys keys = _accountKeys[base64Url.encode(keyId)] = SecretAccountKeys(dek);
     dek.fillRange(0, dek.length, 0);
     return _Account(hash, keyId, keys, epoch);
   }
 
   /// The ids of the accounts that have a store (rows whose sealed id does not belong to them are skipped).
-  Future<List<String>> accounts() async {
-    if (!await _ready()) return const [];
-    final List<Map<String, Object?>> r = await _locked(() => db.rawQuery('SELECT "account", "id_sealed" FROM "accounts" WHERE "store_key_id" = ?', [_storeKeyId]));
+  Future<List<String>> accounts() async => await _ready() ? await _repairing(() => _accountsIn(db)) : const [];
+
+  Future<List<String>> _accountsIn(DatabaseExecutor ex) async {
+    final List<Map<String, Object?>> r = await ex.rawQuery('SELECT "account", "id_sealed" FROM "accounts" WHERE "store_key_id" = ?', [_storeKeyId]);
     final List<String> ids = [];
     for (final Map<String, Object?> row in r) {
       final Uint8List? sealed = _keys.open(row['id_sealed']! as Uint8List, 'account id');
@@ -695,8 +708,9 @@ final class SecretStoreCore {
 
   static Uint8List _nameAad(Uint8List account) => Uint8List.fromList([...utf8.encode('fluent_secrets name '), ...account]);
 
-  /// The value [name] of the account [id]; null when there is none, it expired, or the store is not ready.
-  Future<SecretRecord?> read(String id, String name) async {
+  /// The value [name] of the account [id]; null when there is none, it expired (not with [expired]), or the store is not
+  /// ready.
+  Future<SecretRecord?> read(String id, String name, {bool expired = false}) async {
     if (!await _ready()) return null;
     final Map<String, SecretRecord?>? known = _values[id];
     final SecretRecord? r;
@@ -706,17 +720,25 @@ final class SecretStoreCore {
       final SecretRecord? loaded = await _load(id, name);
       r = _cacheOf(id)[name] = loaded;
     }
-    if (r == null) return null;
+    return r == null || (!expired && hasExpired(r)) ? null : r;
+  }
+
+  /// Whether the time of [r] is over.
+  static bool hasExpired(SecretRecord r) {
     final DateTime? until = r.expiresAt;
-    return until != null && !FluentClock.now().isBefore(until) ? null : r;
+    return until != null && !FluentClock.now().isBefore(until);
   }
 
   Future<SecretRecord?> _load(String id, String name) async {
     final _Account? a = await _account(id);
-    if (a == null) return null;
+    return a == null ? null : await _repairing(() => _rowOf(db, a, name));
+  }
+
+  Future<SecretRecord?> _rowOf(DatabaseExecutor ex, _Account a, String name) async {
     final Uint8List nameHash = a.keys.nameHash(name);
-    final List<Map<String, Object?>> rows = await _locked(
-      () => db.rawQuery('SELECT "value", "updated_at", "expires_at" FROM "secret_values" WHERE "account" = ? AND "name" = ?', [a.hash, nameHash]),
+    final List<Map<String, Object?>> rows = await ex.rawQuery(
+      'SELECT "value", "updated_at", "expires_at" FROM "secret_values" WHERE "account" = ? AND "name" = ?',
+      [a.hash, nameHash],
     );
     if (rows.isEmpty) return null;
     final SecretRecord? r = _recordOf(a, rows.single, nameHash);
@@ -745,7 +767,7 @@ final class SecretStoreCore {
     if (!await _ready()) return const [];
     final _Account? a = await _account(id);
     if (a == null) return const [];
-    final List<Map<String, Object?>> rows = await _locked(() => db.rawQuery('SELECT "name", "name_sealed", "expires_at" FROM "secret_values" WHERE "account" = ?', [a.hash]));
+    final List<Map<String, Object?>> rows = await _repairing(() => db.rawQuery('SELECT "name", "name_sealed", "expires_at" FROM "secret_values" WHERE "account" = ?', [a.hash]));
     final int now = FluentClock.millis;
     final List<String> names = [];
     for (final Map<String, Object?> row in rows) {
@@ -770,8 +792,8 @@ final class SecretStoreCore {
 
   Future<Map<String, SecretRecord>> _rowsOf(DatabaseExecutor ex, _Account a) async {
     const String sql = 'SELECT "name", "name_sealed", "value", "updated_at", "expires_at" FROM "secret_values" WHERE "account" = ?';
-    // Inside a transaction the caller's _locked repairs a missing table (a repair here would wait for the transaction).
-    final List<Map<String, Object?>> rows = ex is Transaction ? await ex.rawQuery(sql, [a.hash]) : await _locked(() => ex.rawQuery(sql, [a.hash]));
+    // Inside a transaction the caller's _repairing repairs a missing table (a repair here would wait for the transaction).
+    final List<Map<String, Object?>> rows = ex is Transaction ? await ex.rawQuery(sql, [a.hash]) : await _repairing(() => ex.rawQuery(sql, [a.hash]));
     final int now = FluentClock.millis;
     final Map<String, SecretRecord> out = {};
     for (final Map<String, Object?> row in rows) {
@@ -791,12 +813,43 @@ final class SecretStoreCore {
 
   /// The mark of the import [mark] into the account [id] (bound to the store key, not to the account's key: kept when
   /// the account is removed).
-  Uint8List _markOf(String id, String mark) => _keys.mark(_keys.accountHash(id), 'import:$mark');
+  /// A [resetSpace] of its space makes new marks of all, so its imports run again.
+  Future<Uint8List> _markOf(DatabaseExecutor ex, String id, String mark) async {
+    final int resets = Sqflite.firstIntValue(await ex.rawQuery('SELECT "value" FROM "meta" WHERE "name" = ?', [_resetsKey(spaceOf(id))])) ?? 0;
+    return _keys.mark(_keys.accountHash(id), 'import:$mark${resets == 0 ? '' : '\u0000$resets'}');
+  }
+
+  /// The part of the stored id [id] that names its space (`''`: an id of the app).
+  static String spaceOf(String id) => id.startsWith('\u0001') ? id.substring(0, id.indexOf('\u0001', 1) + 1) : '';
+
+  /// The row of `meta` that says that a space has (or had) secrets here.
+  static const String _spacesFlag = 'spaces';
+
+  /// The row of `meta` with the number of resets of [space].
+  String _resetsKey(String space) => 'resets:${base64Url.encode(_keys.accountHash('$space\u0000'))}';
+
+  /// Whether secrets of a space are in the store file at [path], asked without its key and without opening the store;
+  /// `null` when the file cannot be read.
+  static Future<bool?> holdsSpaces(String path) async {
+    if (!File(path).existsSync()) return false;
+    try {
+      final Database db = await openFile(path);
+      try {
+        return (await db.rawQuery('SELECT 1 FROM "meta" WHERE "name" = ?', [_spacesFlag])).isNotEmpty;
+      } finally {
+        await db.close();
+      }
+    } on DatabaseException catch (e) {
+      return e.isNoSuchTableError() ? false : null;
+    } on FluentException {
+      return null;
+    }
+  }
 
   /// Whether the import [mark] was done for the account [id] (false when the store is not ready).
   Future<bool> imported(String id, String mark) async {
     if (!await _ready()) return false;
-    return (await _locked(() => db.rawQuery('SELECT 1 FROM "imports" WHERE "mark" = ?', [_markOf(id, mark)]))).isNotEmpty;
+    return (await _repairing(() async => db.rawQuery('SELECT 1 FROM "imports" WHERE "mark" = ?', [await _markOf(db, id, mark)]))).isNotEmpty;
   }
 
   /// Runs [body] in a write transaction under this connection's current store key; when another connection marked
@@ -805,7 +858,7 @@ final class SecretStoreCore {
     for (int attempt = 0; ; attempt++) {
       await _requireReady();
       try {
-        return await _locked(() => db.transaction(body, exclusive: true));
+        return await _repairing(() => db.transaction(body, exclusive: true));
       } on _SlotChanged {
         if (attempt > 0) {
           throw FluentLog.raise(FluentKeyException('The key of the secrets store was replaced during the write.', hint: 'Try again; another connection replaced a lost key.'), tag: 'FluentSecrets');
@@ -818,8 +871,9 @@ final class SecretStoreCore {
 
   /// Writes [values] of the account [id] in one transaction (null deletes a value). With [ifEpoch], nothing is
   /// written and false is returned when the account signed out since that epoch; with [importMark], when that import
-  /// was done already (the mark is written with the values).
-  Future<bool> write(String id, Map<String, SecretPlain?> values, {DateTime? expiresAt, int? ifEpoch, String? importMark}) async {
+  /// was done already (the mark is written with the values); with [ifStill], when a value of it is not the stored one any
+  /// more (null: there was none).
+  Future<bool> write(String id, Map<String, SecretPlain?> values, {DateTime? expiresAt, int? ifEpoch, String? importMark, Map<String, SecretRecord?>? ifStill}) async {
     final Map<String, SecretRecord?> written = {};
     final bool done = await _writing((Transaction t) async {
       written.clear();
@@ -827,8 +881,11 @@ final class SecretStoreCore {
       final _Account? a = await _accountForWrite(t, id, create: importMark != null || values.values.any((SecretPlain? v) => v != null));
       if (a == null) return true;
       if (ifEpoch != null && a.epoch != ifEpoch) return false;
+      for (final MapEntry<String, SecretRecord?> e in (ifStill ?? const <String, SecretRecord?>{}).entries) {
+        if (!_sameValue(await _rowOf(t, a, e.key), e.value)) return false;
+      }
       if (importMark != null) {
-        final Uint8List mark = _markOf(id, importMark);
+        final Uint8List mark = await _markOf(t, id, importMark);
         if ((await t.rawQuery('SELECT 1 FROM "imports" WHERE "mark" = ?', [mark])).isNotEmpty) return false;
         await t.rawInsert('INSERT INTO "imports" ("mark") VALUES (?)', [mark]);
       }
@@ -839,6 +896,32 @@ final class SecretStoreCore {
     });
     if (done) _cacheOf(id).addAll(written);
     return done;
+  }
+
+  static bool _sameValue(SecretRecord? a, SecretRecord? b) =>
+      a == null || b == null ? a == b : a.updatedAt == b.updatedAt && a.plain.kind == b.plain.kind && SecretCrypto.same(a.plain.payload, b.plain.payload);
+
+  /// Moves the account [from] to the id [to] in one transaction: its values keep their expiry, and a name [to] has already
+  /// keeps its value (it is newer). False when the store is not ready.
+  Future<bool> moveAccount(String from, String to) async {
+    if (!await _ready()) return false;
+    await _writing((Transaction t) async {
+      final _Account? source = await _accountForWrite(t, from, create: false);
+      if (source != null) {
+        final Map<String, SecretRecord> values = await _rowsOf(t, source);
+        if (values.isNotEmpty) {
+          final _Account target = (await _accountForWrite(t, to))!;
+          for (final MapEntry<String, SecretRecord> e in values.entries) {
+            if ((await t.rawQuery('SELECT 1 FROM "secret_values" WHERE "account" = ? AND "name" = ?', [target.hash, target.keys.nameHash(e.key)])).isNotEmpty) continue;
+            await _putAll(t, target, {e.key: e.value.plain}, e.value.expiresAt, {});
+          }
+        }
+      }
+      await _endAccountIn(t, _keys.accountHash(from), remove: true);
+    });
+    _forgetAccount(from);
+    _forgetAccount(to);
+    return true;
   }
 
   Future<void> _putAll(Transaction t, _Account a, Map<String, SecretPlain?> values, DateTime? expiresAt, Map<String, SecretRecord?> written) async {
@@ -962,7 +1045,7 @@ final class SecretStoreCore {
   }
 
   Future<void> _storeWrap(Uint8List id, Uint8List wrapped, FluentKeyProvider to) async {
-    await _locked(() => db.rawUpdate('UPDATE "keys" SET "wrapped" = ?, "provider" = ? WHERE "key_id" = ?', [wrapped, to.id, id]));
+    await _repairing(() => db.rawUpdate('UPDATE "keys" SET "wrapped" = ?, "provider" = ? WHERE "key_id" = ?', [wrapped, to.id, id]));
     provider = to;
     _pendingRewrap = null;
     _storeKey = null;
@@ -1002,12 +1085,13 @@ final class SecretStoreCore {
   /// Deletes every key, account and value and makes a new store key (`reset`, the app only). A provider that fails to
   /// forget its key does not stop it: the store works on a new store key, the error reaches the caller.
   Future<void> resetAll() async {
-    await _locked(
+    await _repairing(
       () => db.transaction((Transaction t) async {
         await _raiseBase(t);
         for (final String table in ['secret_values', 'accounts', 'keys', 'leases', 'epochs', 'imports']) {
           await t.rawDelete('DELETE FROM "$table"');
         }
+        await t.rawDelete('DELETE FROM "meta" WHERE "name" = ? OR "name" LIKE \'resets:%\'', [_spacesFlag]);
       }, exclusive: true),
     );
     _pendingRewrap = null;
@@ -1026,6 +1110,27 @@ final class SecretStoreCore {
     if (failed != null) Error.throwWithStackTrace(failed, failedAt!);
   }
 
+  /// Removes every account of [space] ([spaceOf]) and forgets its import marks, in one transaction; the key and all
+  /// others stay. Returns the ids it ended: those stored and those this connection read (a session of an account without
+  /// a value must not write after it either).
+  Future<Set<String>> resetSpace(String space) async {
+    final Set<String> ids = {};
+    await _writing((Transaction t) async {
+      ids
+        ..clear()
+        ..addAll([...await _accountsIn(t), ..._epochs.keys].where((id) => spaceOf(id) == space));
+      for (final String id in ids) {
+        await _endAccountIn(t, _keys.accountHash(id), remove: true);
+      }
+      await t.rawInsert(
+        'INSERT OR REPLACE INTO "meta" ("name", "value") VALUES (?, COALESCE((SELECT "value" FROM "meta" WHERE "name" = ?), 0) + 1)',
+        [_resetsKey(space), _resetsKey(space)],
+      );
+    });
+    ids.forEach(_forgetAccount);
+    return ids;
+  }
+
   /// Raises the epoch of the account [hash] in [t] (made at the base when it has none yet).
   static Future<void> _bumpEpoch(Transaction t, Uint8List hash) => t.rawInsert(
     'INSERT OR REPLACE INTO "epochs" ("account", "epoch") VALUES (?, COALESCE((SELECT "epoch" FROM "epochs" WHERE "account" = ?), $_base) + 1)',
@@ -1042,15 +1147,20 @@ final class SecretStoreCore {
   Future<void> _endAccount(String id, {required bool remove}) async {
     await _requireReady();
     final Uint8List hash = _keys.accountHash(id);
-    await _locked(
-      () => db.transaction((Transaction t) async {
-        await t.rawDelete('DELETE FROM "secret_values" WHERE "account" = ?', [hash]);
-        if (remove) await t.rawDelete('DELETE FROM "accounts" WHERE "account" = ?', [hash]);
-        await _bumpEpoch(t, hash);
-      }, exclusive: true),
-    );
+    await _repairing(() => db.transaction((Transaction t) => _endAccountIn(t, hash, remove: remove), exclusive: true));
+    _forgetAccount(id, key: remove);
+  }
+
+  static Future<void> _endAccountIn(Transaction t, Uint8List hash, {required bool remove}) async {
+    await t.rawDelete('DELETE FROM "secret_values" WHERE "account" = ?', [hash]);
+    if (remove) await t.rawDelete('DELETE FROM "accounts" WHERE "account" = ?', [hash]);
+    await _bumpEpoch(t, hash);
+  }
+
+  /// Drops what this connection keeps of the account [id], with [key] also its key.
+  void _forgetAccount(String id, {bool key = true}) {
     final _Account? a = _accounts.remove(id);
-    if (remove && a != null) _accountKeys.remove(base64Url.encode(a.keyId));
+    if (key && a != null) _accountKeys.remove(base64Url.encode(a.keyId));
     _epochs.remove(id);
     _values.remove(id);
   }
@@ -1072,54 +1182,42 @@ final class SecretStoreCore {
   Future<bool> tryLease(String name, Duration ttl) async {
     final int now = FluentClock.millis, until = now + ttl.inMilliseconds;
     // Each statement is atomic: of two connections only one takes a free or expired lease.
-    if (await _locked(() => db.rawUpdate('UPDATE "leases" SET "owner" = ?, "until" = ? WHERE "name" = ? AND ("owner" = ? OR "until" <= ?)', [owner, until, name, owner, now])) > 0) {
+    if (await _repairing(() => db.rawUpdate('UPDATE "leases" SET "owner" = ?, "until" = ? WHERE "name" = ? AND ("owner" = ? OR "until" <= ?)', [owner, until, name, owner, now])) > 0) {
       return true;
     }
-    return await _locked(() => db.rawInsert('INSERT OR IGNORE INTO "leases" ("name", "owner", "until") VALUES (?, ?, ?)', [name, owner, until])) > 0;
+    return await _repairing(() => db.rawInsert('INSERT OR IGNORE INTO "leases" ("name", "owner", "until") VALUES (?, ?, ?)', [name, owner, until])) > 0;
   }
 
   /// Whether another connection holds a live lease [name] (one read, no write: a waiter asks this before [tryLease]).
   Future<bool> leaseHeldElsewhere(String name) => _leaseHeldElsewhere(name);
 
   Future<bool> _leaseHeldElsewhere(String name) async {
-    final List<Map<String, Object?>> r = await _locked(() => db.rawQuery('SELECT 1 FROM "leases" WHERE "name" = ? AND "owner" <> ? AND "until" > ?', [name, owner, FluentClock.millis]));
+    final List<Map<String, Object?>> r = await _repairing(() => db.rawQuery('SELECT 1 FROM "leases" WHERE "name" = ? AND "owner" <> ? AND "until" > ?', [name, owner, FluentClock.millis]));
     return r.isNotEmpty;
   }
 
   /// Gives the lease [name] back (only when this connection holds it). The row stays, expired: the next [tryLease]
   /// takes it with one statement.
-  Future<void> endLease(String name) => _locked(() => db.rawUpdate('UPDATE "leases" SET "until" = 0 WHERE "name" = ? AND "owner" = ?', [name, owner]));
+  Future<void> endLease(String name) => _repairing(() => db.rawUpdate('UPDATE "leases" SET "until" = 0 WHERE "name" = ? AND "owner" = ?', [name, owner]));
 
-  // ----------------------------------------------------------------------------------------------------- busy --
+  // --------------------------------------------------------------------------------------------------- repair --
 
-  /// Runs [f] again while another connection holds the file (`SQLITE_BUSY` / `SQLITE_LOCKED`): in one isolate two
-  /// connections cannot wait for each other inside SQLite, so the wait happens here, between tries.
-  ///
-  /// A table missing (dropped from outside) is made again once per call, reported as a repair.
-  Future<R> _locked<R>(Future<R> Function() f) async {
-    final Stopwatch waited = Stopwatch()..start();
-    bool repaired = false;
-    for (int attempt = 0; ; attempt++) {
-      try {
-        return await f();
-      } on DatabaseException catch (e) {
-        if (!repaired && e.isNoSuchTableError()) {
-          repaired = true;
-          await _createSchema();
-          _issue(
-            FluentIssueKind.secretsRepaired,
-            'A table of the secrets store was missing and was made again.',
-            details: 'It was deleted outside the store (a tool, a cleanup of the app data).',
-            hint: 'Nothing to do; secrets that were in it are gone and are written again by the app (sign in again if needed).',
-          );
-          continue;
-        }
-        final int code = (e.getResultCode() ?? 0) & 0xff;
-        final bool busy = code == 5 || code == 6 || '$e'.contains('database is locked');
-        if (!busy || waited.elapsed >= const Duration(seconds: 10)) rethrow;
-      }
-      await _pause(attempt);
+  /// Runs [f]; when it finds a table missing (dropped from outside), makes it again and runs [f] once more, reported as
+  /// a repair. The wait for a file another connection holds is the library's (`FluentBusyWait`, see [openFile]).
+  Future<R> _repairing<R>(Future<R> Function() f) async {
+    try {
+      return await f();
+    } on DatabaseException catch (e) {
+      if (!e.isNoSuchTableError()) rethrow;
     }
+    await _createSchema();
+    _issue(
+      FluentIssueKind.secretsRepaired,
+      'A table of the secrets store was missing and was made again.',
+      details: 'It was deleted outside the store (a tool, a cleanup of the app data).',
+      hint: 'Nothing to do; secrets that were in it are gone and are written again by the app (sign in again if needed).',
+    );
+    return f();
   }
 
   static Future<void> _pause(int attempt) => Future<void>.delayed(Duration(milliseconds: min(10 << min(attempt, 6), 500)));

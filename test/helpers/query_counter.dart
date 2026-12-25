@@ -1,4 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:fluent_sqflite/src/internal.dart' show FluentSqlSanitizer;
 import 'package:sqflite_common/src/factory.dart' show SqfliteDatabaseFactory;
 import 'package:sqflite_common/src/mixin/import_mixin.dart' show SqfliteInvokeHandler, buildDatabaseFactory;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -15,6 +16,7 @@ class QueryCounter {
   QueryCounter._(this._previous);
 
   final DatabaseFactory _previous;
+  final bool? _nulCuts = FluentSqlSanitizer.nulCuts;
   int reads = 0;
   int writes = 0;
 
@@ -77,6 +79,8 @@ class QueryCounter {
         return inner is SqfliteDatabaseFactory ? inner.wrapDatabaseException<Object?>(call0) : call0();
       },
     );
+    // The library knows a platform that cuts texts at a NUL (iOS) by sqflite's own factory: tell it for the wrapper.
+    if (FluentSqlSanitizer.nulCutsText) FluentSqlSanitizer.nulCuts = true;
     await counting.setDatabasesPath(await inner.getDatabasesPath());
     databaseFactoryOrNull = counting; // the setter without the "changing default factory" console warning
     return counter;
@@ -95,5 +99,8 @@ class QueryCounter {
   }
 
   /// Restores the previous factory.
-  void uninstall() => databaseFactoryOrNull = _previous;
+  void uninstall() {
+    databaseFactoryOrNull = _previous;
+    FluentSqlSanitizer.nulCuts = _nulCuts;
+  }
 }

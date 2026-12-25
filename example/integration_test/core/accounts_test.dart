@@ -21,9 +21,10 @@ import '../../../test/accounts/account_watch_test.dart' as t9;
 import '../../../test/accounts/move_account_routes_audit_fixes_test.dart' as t10;
 import '../../../test/accounts/move_account_safety_test.dart' as t11;
 import '../../../test/accounts/move_account_test.dart' as t12;
-import '../../../test/accounts/relative_directory_split_test.dart' as t13;
-import '../../../test/accounts/single_move_test.dart' as t14;
-import '../../../test/accounts/split_crash_wal_test.dart' as t15;
+import '../../../test/accounts/move_big_rows_test.dart' as t13;
+import '../../../test/accounts/relative_directory_split_test.dart' as t14;
+import '../../../test/accounts/single_move_test.dart' as t15;
+import '../../../test/accounts/split_crash_wal_test.dart' as t16;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -40,7 +41,8 @@ void main() {
   group('accounts/move_account_routes_audit_fixes_test.dart', t10.main);
   group('accounts/move_account_safety_test.dart', t11.main);
   group('accounts/move_account_test.dart', t12.main);
-  group('accounts/relative_directory_split_test.dart', t13.main);
-  group('accounts/single_move_test.dart', t14.main);
-  group('accounts/split_crash_wal_test.dart', t15.main);
+  group('accounts/move_big_rows_test.dart', t13.main);
+  group('accounts/relative_directory_split_test.dart', t14.main);
+  group('accounts/single_move_test.dart', t15.main);
+  group('accounts/split_crash_wal_test.dart', t16.main);
 }

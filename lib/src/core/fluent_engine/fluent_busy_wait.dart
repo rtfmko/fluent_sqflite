@@ -19,12 +19,13 @@ part of '../fluent_sqflite_internal.dart';
 /// a duration is the total wait of that operation, then the call fails with the last busy error (the callers make it
 /// a typed `databaseBusy`); `Duration.zero` tries once. A long wait is never silent: a `databaseLocked` warning
 /// after [firstWarning], then every [warningEvery], once each per operation. A background worker never waits past
-/// its run budget ([workerDeadline]), and without `busyTimeout` never longer than [workerLimit]: it gives way to the
+/// its run budget ([workerDeadline]; storing an answer has a small reserve, [storing]), and without `busyTimeout` never longer than [workerLimit]: it gives way to the
 /// app (`skipped: appActive`).
 ///
 /// No wait outlives its database: [cancel] (`FluentDb.close`, `restart`, `deleteDatabases`, closing one database)
 /// wakes every waiter of the database at once with a [FluentCancelledException]; a call that meets a busy file while
-/// its database closes fails the same way instead of starting to wait.
+/// its database closes fails the same way instead of starting to wait. A file that is no database of `FluentDb` (the
+/// secrets store, [apart]) is not touched by a cancel of all databases.
 @internal
 final class FluentBusyWait {
   FluentBusyWait._(this.key, this.limit, this.path, this._isOpen, this._cancelsWaitsOnly) : _startedAt = FluentClock.millis;
@@ -55,6 +56,22 @@ final class FluentBusyWait {
   /// The end of the running background worker's budget ([FluentClock.millis]), or `null`: no worker wait goes past it.
   static int? workerDeadline;
 
+  /// How long a worker whose budget is over may still wait for a busy file to store what the server already answered,
+  /// and to give its claim back ([storing]): without it the entries would be sent again.
+  static const Duration workerReserve = Duration(seconds: 2);
+
+  static int _storing = 0;
+
+  /// Runs [store], the storing of an answer the server gave: its waits may take [workerReserve] whatever is left of the worker's budget.
+  static Future<R> storing<R>(Future<R> Function() store) async {
+    _storing++;
+    try {
+      return await store();
+    } finally {
+      _storing--;
+    }
+  }
+
   /// The native `busy_timeout` for a database whose operations wait at most [limit]: [nativeTimeout], or [limit]
   /// when it is shorter (`Duration.zero`: SQLite does not wait at all).
   static Duration nativeTimeoutFor(Duration? limit) => limit != null && limit < nativeTimeout ? limit : nativeTimeout;
@@ -66,6 +83,12 @@ final class FluentBusyWait {
 
   /// Database keys being closed ([cancel]); `*` stands for all of them.
   static final Set<String> _closing = {};
+
+  /// Spaces being closed ([cancelSpace]; `''`: the app).
+  static final Set<String> _closingSpaces = {};
+
+  /// The keys of files that live apart from the databases of `FluentDb`: closing all of them does not stop these waits.
+  static final Set<String> apart = {};
 
   /// The database (its name, or the file name of a connection of its own) the operation belongs to.
   final String key;
@@ -118,15 +141,30 @@ final class FluentBusyWait {
   /// [FluentCancelledException], and calls of it that meet a busy file fail the same way until [closed] is called.
   static void cancel([String? key]) {
     _closing.add(key ?? '*');
-    for (final FluentBusyWait op in [for (final MapEntry<String, Set<FluentBusyWait>> e in _live.entries) if (key == null || e.key == key) ...e.value]) {
+    for (final FluentBusyWait op in [for (final MapEntry<String, Set<FluentBusyWait>> e in _live.entries) if (key == null ? !apart.contains(e.key) : e.key == key) ...e.value]) {
       op._cancel();
     }
+  }
+
+  /// [cancel] for every database of [space] (`''`: the app); the waits of other spaces go on. Ends with [closedSpace].
+  static void cancelSpace(String space) {
+    _closingSpaces.add(space);
+    for (final FluentBusyWait op in [for (final MapEntry<String, Set<FluentBusyWait>> e in _live.entries) if (!apart.contains(e.key) && fluentSpaceOf(e.key) == space) ...e.value]) {
+      op._cancel();
+    }
+  }
+
+  /// The close of [space] is over ([closed]).
+  static void closedSpace(String space) {
+    _closingSpaces.remove(space);
+    _closing.removeWhere((key) => key != '*' && fluentSpaceOf(key) == space);
   }
 
   /// The close of database [key] (of all when `null`) is over: later calls wait again like before (an open after it).
   static void closed([String? key]) {
     if (key == null) {
       _closing.clear();
+      _closingSpaces.clear();
     } else {
       _closing.remove(key);
     }
@@ -166,7 +204,7 @@ final class FluentBusyWait {
       final int? end = workerDeadline;
       Duration worker = l ?? workerLimit;
       if (end != null) {
-        final Duration budget = Duration(milliseconds: end - _startedAt);
+        final Duration budget = Duration(milliseconds: math.max(end - _startedAt, _storing > 0 ? workerReserve.inMilliseconds : 0));
         if (budget < worker) worker = budget.isNegative ? Duration.zero : budget;
       }
       l = worker;
@@ -183,7 +221,8 @@ final class FluentBusyWait {
     return clock > _slept ? clock : _slept;
   }
 
-  bool get _closingNow => _closing.contains('*') || _closing.contains(key);
+  bool get _closingNow =>
+      _closing.contains(key) || (!apart.contains(key) && (_closing.contains('*') || (_closingSpaces.isNotEmpty && _closingSpaces.contains(fluentSpaceOf(key)))));
 
   Future<R> _loop<R>(Future<R> Function(void Function() started) attempt, String what) async {
     bool began = false;

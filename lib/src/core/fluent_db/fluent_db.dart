@@ -5,16 +5,20 @@
 // ignore_for_file: avoid_redundant_argument_values
 
 import 'dart:async';
-import 'dart:io' show Directory, File, FileStat, FileSystemException, Platform, RandomAccessFile;
+import 'dart:convert' show jsonDecode;
+import 'dart:io' show Directory, File, FileStat, FileSystemEntity, FileSystemException, Platform, RandomAccessFile;
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
-import 'package:path/path.dart' show isAbsolute, join;
+import 'package:path/path.dart' show basename, basenameWithoutExtension, dirname, isAbsolute, join;
 import 'package:sqflite/sqflite.dart';
 
 import '../../internal.dart';
 
 part 'parts/fluent_account_db.dart';
+part 'parts/fluent_space.dart';
+part 'parts/fluent_space_files.dart';
+part 'parts/fluent_space_growth.dart';
 part 'parts/fluent_db_account_pool.dart';
 part 'parts/fluent_db_account_status.dart';
 part 'parts/fluent_db_account_watch.dart';
@@ -47,154 +51,8 @@ part 'parts/fluent_db_backup.dart';
 /// final List<User> admins = await FluentDb.find<User>(where: FluentFilter.eq('role', 'admin'));
 /// ```
 class FluentDb {
-  /// Singleton instance of the registry.
-  static final FluentDb _instance = FluentDb._internal();
-
-  /// The groups of the last [init] (kept for [restart], [deleteDatabases] and [purgeArchivedColumns]).
-  static List<FluentGroup>? _lastConfig;
-
-  /// The global settings of the last `init` (kept for [restart]).
-  static FluentConfig _lastFluentConfig = const FluentConfig();
-
-  /// Internal storage mapping database group names (dbName) to their respective
-  /// provider registries.
-  ///
-  /// This multi-level registry ensures strict isolation between different
-  /// database contexts and enables both strict-context resolution and system-wide "smart" lookups.
-  final Map<String, _FluentProviderIndex> _groupedRegistry = {};
-
-  /// The account groups of the last [init] by name ([FluentGroup.account]): shapes only, a database is opened per
-  /// account. Their template providers (never opened) are indexed in [_accountTemplates], each mapped to its group in
-  /// [_templateGroup]: a call by type finds its account group in O(1).
-  final Map<String, FluentAccountGroup> _accountGroups = {};
-  _FluentProviderIndex _accountTemplates = _FluentProviderIndex();
-  final Map<FluentProvider, FluentAccountGroup> _templateGroup = Map<FluentProvider, FluentAccountGroup>.identity();
-
-  /// The open account databases (their account is in `FluentOutboxCore.accountsByDb`, set when the file is claimed).
-  final Set<String> _accountDbs = {};
-
-  /// Lifecycle calls queued or running now ([_serialized]). An account database opened from inside a task skips the
-  /// queue only while it is empty: a queued `close` could be waiting for that task.
-  int _lifecycleRunning = 0;
-
-  /// The active account of this app run ([account]); `null` while nobody is signed in.
-  String? _activeAccount;
-
-  /// [accountChanges].
-  final StreamController<String?> _accountChanges = StreamController<String?>.broadcast();
-
-  /// The signals the watches of account group tables follow ([_FluentDbAccountWatch]); synchronous, see
-  /// [_FluentDbAccountWatch._signalAccounts].
-  final StreamController<_AccountSignal> _accountSignals = StreamController<_AccountSignal>.broadcast(sync: true);
-
-  /// The end of the last account operation ([signIn], [switchTo], [signOut]): they run one after another.
-  Future<void> _accountTail = Future<void>.value();
-
-  /// The account ids this run knows (from the registry; deleted ones left out), once [_knownLoaded].
-  final Set<String> _knownAccounts = {};
-  bool _knownLoaded = false;
-
-  /// Retired accounts (signed out with unsent changes, still draining): id -> when they were signed out (epoch ms).
-  final Map<String, int> _retiredAccounts = {};
-
-  /// Accounts whose data [moveAccount] is moving now: calls into them fail with `accountBusy` (they would be lost).
-  final Set<String> _movingAccounts = {};
-
-  /// Moves that did not finish (source → target, from the registry): their sources stay in [_movingAccounts] until a
-  /// `moveAccount` call or the next start finishes them.
-  final Map<String, String> _pendingMoves = {};
-
-  /// [FluentAccountsConfig.drainFor] of the last `init`.
-  Duration? _drainFor = const Duration(days: 7);
-
-  /// [FluentAccountsConfig.maxOpen] and [FluentAccountsConfig.closeIdleAfter] of the last `init`, clamped (zero: close
-  /// as soon as idle).
-  int _maxOpen = 4;
-  Duration _closeIdleAfter = const Duration(minutes: 5);
-
-  /// When each open account was last used (library clock, epoch ms): its last call ended, it opened or it stopped being
-  /// active. The idle close and the open limit close the one used longest ago first.
-  final Map<String, int> _lastUsed = {};
-
-  /// Watches reading each database now ([_FluentDbAccountWatch._accountStream]): a watched account is never idle.
-  final Map<String, int> _watchedDbs = {};
-
-  /// The next idle check ([_FluentDbAccountPool._scheduleIdleCheck]).
-  FluentClockAlarm? _idleAlarm;
-
-  /// Whether the app is in the background (paused / hidden): no read pools then.
-  bool _appInBackground = false;
-
-  /// Per database: bumped by every reader change, so a warm-up that finishes late sees it is no longer wanted.
-  final Map<String, int> _readerGeneration = {};
-
-  /// Account databases running with the small page cache of an inactive account.
-  final Set<String> _smallCache = {};
-
-  /// Accounts with unsent changes: not looked at by the idle close before this time (epoch ms).
-  final Map<String, int> _recheckAt = {};
-
-  /// Per database: the read pool change running now (an open in the background or a close; one after another), and the
-  /// databases that get no pool (not configured, in memory, no WAL, or the open failed).
-  final Map<String, Future<void>> _readerJobs = {};
-  final Set<String> _noReaders = {};
-
-  /// Databases being closed now: a call into one waits for the close and opens it again.
-  final Set<String> _closingDbs = {};
-
-  /// Databases being opened now (files, schema, engine): listed as open accounts before the engine accepts their calls,
-  /// so the account pool leaves them alone until the open completes.
-  final Set<String> _openingDbs = {};
-
-  /// [accountStatusChanges] ([_FluentDbAccountStatus]): its listeners, the last map emitted (while listened), the
-  /// accounts to count again (all of them: [_statusAllDirty]) and whether a count runs.
-  final StreamController<Map<String, FluentAccountStatus>> _statusOut = StreamController<Map<String, FluentAccountStatus>>.broadcast();
-  int _statusListeners = 0;
-  Map<String, FluentAccountStatus>? _statusMap;
-  final Set<String> _statusDirty = {};
-  bool _statusAllDirty = false;
-  bool _statusRunning = false;
-
-  /// The engine's idle callback ([_FluentDbAccountPool._onDatabaseIdle]; one object, so it is set once).
-  static void _idleHook(String dbName, bool wrote) => _instance._onDatabaseIdle(dbName, wrote);
-
-  /// The hook that puts other accounts' databases in the background when they open (one object, so it is added once).
-  static Future<void> _priorityHook(String dbName) => _instance._onDatabaseOpened(dbName);
-
-  /// Tracks the initialization status of the registry.
-  bool _isInitialized = false;
-
-  /// Periodic trash purge while the app runs (`FluentConfig.trashPurgeInterval`).
-  FluentClockTimer? _trashPurgeTimer;
-
-  /// Periodic `PRAGMA optimize` while the app runs (`FluentConfig.optimizeInterval`).
-  FluentClockTimer? _optimizeTimer;
-
-  /// The [init] in progress: concurrent calls wait for it instead of registering every provider again.
-  Future<void>? _pendingInit;
-
-  /// The number of lifecycle calls made so far, and the number at the moment [_pendingInit] was queued: a later
-  /// [init] shares the pending one only while no other lifecycle call was queued after it.
-  int _lifecycleCalls = 0;
-  int _pendingInitCall = 0;
-
-  /// Counts the calls of [FluentDb.configure]: an [FluentDb.init] that was called before one does not overwrite it.
-  static int _configEpoch = 0;
-
-  /// The end of the last lifecycle call ([init], [close], [restart], [deleteDatabases]): they run one after another.
-  Future<void> _lifecycleTail = Future<void>.value();
-
-  /// Runs [action] after every lifecycle call made before it (its error goes to its caller only).
-  Future<R> _serialized<R>(Future<R> Function() action, {bool counts = true}) {
-    if (counts) _lifecycleCalls++;
-    _lifecycleRunning++;
-    final Future<R> result = _lifecycleTail.then((_) => action());
-    _lifecycleTail = result.then<void>((_) {}, onError: (Object _) {}).whenComplete(() => _lifecycleRunning--);
-    return result;
-  }
-
   /// Every member is static: `FluentDb.init(...)`, `FluentDb.find<User>()`.
-  FluentDb._internal();
+  FluentDb._();
 
   /// The provider of model [T] (in database [dbKey] when [T] is stored in several databases).
   ///
@@ -211,18 +69,8 @@ class FluentDb {
   ///
   /// A model of an account group ([FluentGroup.account]) resolves to the provider of [account]'s database, else of the
   /// active account's; that database must be open (the async calls open it themselves).
-  static FluentProvider<T> providerOf<T extends FluentStorable>({FluentDbKey? dbKey, String? account, String? table}) {
-    final FluentProvider found = _resolveProvider(modelType: table == null ? T : null, tableName: table, dbName: dbKey?.dbName, account: account);
-    if (found is FluentProvider<T>) return found;
-    throw FluentLog.raise(
-      FluentConfigException(
-        'Table "$table" stores ${found.modelType}, not $T.',
-        code: FluentErrorCode.providerNotFound,
-        hint: 'Ask for providerOf<${found.modelType}>(table: \'$table\'), or name a table of $T.',
-      ),
-      tag: 'FluentDb:resolve',
-    );
-  }
+  static FluentProvider<T> providerOf<T extends FluentStorable>({FluentDbKey? dbKey, String? account, String? table, FluentSpace? space}) =>
+      _FluentSpaceResolve._for(space, dbKey, model: table == null ? T : null, table: table)._typed<T>(dbKey, account, table);
 
   /// The registered provider of class [P], to call methods you added to it.
   ///
@@ -232,118 +80,8 @@ class FluentDb {
   /// final UserProvider users = FluentDb.provider<UserProvider>();
   /// await users.findAdmins();
   /// ```
-  static P provider<P extends FluentProvider>({FluentDbKey? dbKey, String? account}) => _resolveProvider(providerType: P, dbName: dbKey?.dbName, account: account) as P;
-
-  /// The error of a call that names database [dbName], which is not open ([action] is the log tag).
-  static FluentConfigException _databaseNotOpen(String dbName, String tag, {String? what}) => FluentLog.raise(
-    FluentConfigException(
-      what ?? 'Database "$dbName" is not open.',
-      code: FluentErrorCode.databaseNotOpen,
-      hint: 'Check the dbKey (open: ${_instance._groupedRegistry.keys.isEmpty ? 'none' : _instance._groupedRegistry.keys.join(', ')}); call FluentDb.init([FluentGroup(dbKey: ..., ...)]) first, or FluentDb.restart() if the database was closed.',
-    ),
-    tag: tag,
-  );
-
-  /// The provider of [modelType], [providerType] or [tableName]: only in database [dbName] when given, else in every
-  /// open database.
-  ///
-  /// Every caller passes at least one criterion. Throws [FluentConfigException] ([FluentErrorCode.providerNotFound] /
-  /// [FluentErrorCode.databaseNotOpen] / [FluentErrorCode.ambiguousProvider] / [FluentErrorCode.notInitialized])
-  /// when there is not exactly one match.
-  static FluentProvider _resolveProvider({Type? modelType, Type? providerType, String? tableName, String? dbName, String? account}) {
-    final String target = modelType?.toString() ?? providerType?.toString() ?? tableName!;
-
-    // A table of an account group lives in one database per account: the call runs in [account]'s, else the active
-    // account's (the shared zone never holds these types, init refuses that).
-    if (dbName == null && _instance._accountGroups.isNotEmpty) {
-      final FluentAccountGroup? group = FluentDbInternals.accountGroupOf(modelType: modelType, providerType: providerType, tableName: tableName);
-      if (group != null) {
-        final String name = _instance._accountDbName(group, account, target);
-        if (!_instance._groupedRegistry.containsKey(name)) {
-          throw _databaseNotOpen(
-            name,
-            'FluentDb:resolve',
-            what: 'The database of ${FluentAccountIds.label(account ?? _instance._activeAccount!)} in account group "${group.name}" is not open.',
-          );
-        }
-        dbName = name;
-      }
-    }
-
-    // Index lookup by the requested criterion. One model stored in several tables of a database cannot be found by
-    // its model type: the call has to name the provider.
-    FluentProvider? lookup(_FluentProviderIndex index) {
-      if (tableName != null && modelType == null && providerType == null) return index.byTable(tableName);
-      final List<FluentProvider> all = modelType != null ? index.allByModel(modelType) : index.allByProvider(providerType!);
-      if (all.length > 1) {
-        final bool sameClass = all.map((p) => p.runtimeType).toSet().length == 1;
-        throw FluentLog.raise(
-          FluentConfigException(
-            '$target is used for several tables: ${all.map((p) => '${p.tableName} (${p.runtimeType})').join(', ')}; a call by type cannot choose.',
-            code: FluentErrorCode.ambiguousProvider,
-            hint: sameClass
-                ? 'Keep a reference to each provider instance and call it directly, or FluentDb.providerOf<$target>(table: \'${all.first.tableName}\').'
-                : 'Call the provider itself: FluentDb.provider<${all.first.runtimeType}>().find(...), or keep a reference to it.',
-          ),
-          tag: 'FluentDb:resolve',
-        );
-      }
-      return all.firstOrNull;
-    }
-
-    // Strict Search: Search only within the specified database group.
-    if (dbName != null) {
-      final _FluentProviderIndex? group = _instance._groupedRegistry[dbName];
-      if (group == null) throw _databaseNotOpen(dbName, 'FluentDb:resolve');
-      final FluentProvider? found = lookup(group);
-      if (found != null) return found;
-      throw FluentLog.raise(
-        FluentConfigException(
-          'No provider for "$target" is registered in database "$dbName".',
-          code: FluentErrorCode.providerNotFound,
-          hint: 'Add its provider to the FluentGroup of "$dbName" in FluentDb.init([...]).',
-        ),
-        tag: 'FluentDb:resolve',
-      );
-    }
-
-    // Smart Search: Scan all registered database groups.
-    final Map<String, FluentProvider> matches = {};
-    for (final MapEntry<String, _FluentProviderIndex> entry in _instance._groupedRegistry.entries) {
-      final FluentProvider? found = lookup(entry.value);
-      if (found != null) matches[entry.key] = found;
-    }
-
-    if (matches.isEmpty) {
-      throw FluentLog.raise(
-        FluentConfigException(
-          _instance._groupedRegistry.isEmpty ? 'No database is open, so "$target" has no provider.' : 'No provider for "$target" is registered in any open database.',
-          code: _instance._groupedRegistry.isEmpty ? FluentErrorCode.notInitialized : FluentErrorCode.providerNotFound,
-          hint: _instance._groupedRegistry.isEmpty
-              ? 'Call `await FluentDb.init([...])` before using the database.'
-              : 'Add its provider to a group: FluentDb.init([FluentGroup(dbKey: ..., providerList: [..., ${target}Provider()])]).',
-        ),
-        tag: 'FluentDb:resolve',
-      );
-    }
-
-    // Handle Success: Single match found (the ideal scenario).
-    if (matches.length == 1) {
-      final String resolvedDbName = matches.keys.first;
-      if (FluentLog.isOn(FluentLogLevel.debug)) FluentLog.debug('Successfully resolved "$target" to database "$resolvedDbName"', tag: 'fluentdb:resolve', context: {'target': target, 'dbName': resolvedDbName});
-      return matches.values.first;
-    }
-
-    // Handle Collision: Same model found in multiple databases (Ambiguity).
-    throw FluentLog.raise(
-      FluentConfigException(
-        '"$target" is registered in several databases: ${matches.keys.join(', ')}.',
-        code: FluentErrorCode.ambiguousProvider,
-        hint: 'Say which one to use: pass dbKey: ... to the FluentDb call (or call the provider directly).',
-      ),
-      tag: 'FluentDb:resolve',
-    );
-  }
+  static P provider<P extends FluentProvider>({FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _FluentSpaceResolve._for(space, dbKey, provider: P)._resolve(providerType: P, dbName: dbKey?.dbName, account: account) as P;
 
   /// Change events of model [T] (of every model with `onEvent<FluentStorable>()`), optionally only those made by
   /// calls with [tag] and only of the given [kinds]. Writes inside a [transaction] publish after the commit.
@@ -353,8 +91,11 @@ class FluentDb {
   ///   debugPrint('${event.kind.name}: ${event.items.length} profiles');
   /// });
   /// ```
-  static Stream<FluentChangeEvent<T>> onEvent<T extends FluentStorable>({Object? tag, Set<FluentChangeKind>? kinds}) {
-    Stream<FluentChangeEvent<dynamic>> stream = FluentEngine().changeStream;
+  static Stream<FluentChangeEvent<T>> onEvent<T extends FluentStorable>({Object? tag, Set<FluentChangeKind>? kinds, FluentSpace? space}) {
+    Stream<FluentChangeEvent<dynamic>> stream = FluentEngine().changeStream.where((event) {
+      final FluentSpace own = FluentSpace._ofDb(event.dbName);
+      return space != null ? identical(own, space) : identical(own, FluentSpace.app) || (T != FluentStorable && !own.isPrivate);
+    });
 
     if (T != FluentStorable) {
       stream = stream.where((event) => event.modelType == T);
@@ -399,56 +140,6 @@ class FluentDb {
   // (FluentDb.onEvent(tag: ...)). Collections may mix model types: each type goes to its own provider.
   // ---------------------------------------------------------------------------
 
-  static FluentProvider<T> _typed<T extends FluentStorable>(FluentDbKey? dbKey, [String? account]) => providerOf<T>(dbKey: dbKey, account: account);
-
-  /// Runs [run] with the provider of [T] for a call with [dbKey] / [account]. A table of an account group whose
-  /// database is closed opens it first (an open one runs at once, so calls keep their order). Errors arrive through
-  /// the future.
-  static Future<R> _call<T extends FluentStorable, R>(FluentDbKey? dbKey, String? account, Future<R> Function(FluentProvider<T> provider) run) =>
-      Future.sync(() {
-        final Future<void>? opening = _openForCall(modelType: T, dbKey: dbKey, account: account);
-        return opening == null ? run(_typed<T>(dbKey, account)) : opening.then((_) => run(_typed<T>(dbKey, account)));
-      });
-
-  /// Like [_call] for a stream: a closed account database is opened before the stream starts. A table of an account
-  /// group follows the active account, or stays on [account] (see [_FluentDbAccountWatch._accountStream]).
-  /// [empty] is what a following stream emits when its account signs out (see there).
-  static Stream<R> _callStream<T extends FluentStorable, R>(FluentDbKey? dbKey, String? account, Stream<R> Function(FluentProvider<T> provider) open, {R Function()? empty}) {
-    final FluentAccountGroup? group = dbKey == null && _instance._accountGroups.isNotEmpty ? FluentDbInternals.accountGroupOf(modelType: T) : null;
-    if (group == null) return _callStreamIn<T, R>(dbKey, account, open);
-    if (account != null) {
-      try {
-        FluentAccountIds.check(account, tag: 'FluentDb:resolve');
-      } catch (e, s) {
-        return Stream<R>.error(e, s);
-      }
-    }
-    return _instance._accountStream<R>(group, account, (String accountId) => _callStreamIn<T, R>(null, accountId, open), empty: empty);
-  }
-
-  /// [_callStream] in one database: [dbKey]'s, [account]'s or the active account's.
-  static Stream<R> _callStreamIn<T extends FluentStorable, R>(FluentDbKey? dbKey, String? account, Stream<R> Function(FluentProvider<T> provider) open) =>
-      _safeStream(() {
-        final Future<void>? opening = _openForCall(modelType: T, dbKey: dbKey, account: account);
-        return opening == null ? open(_typed<T>(dbKey, account)) : Stream<void>.fromFuture(opening).asyncExpand((_) => open(_typed<T>(dbKey, account)));
-      });
-
-  /// The provider of a call by type ([item]'s when given), after its closed account database was opened.
-  static FutureOr<FluentProvider<T>> _providerOpening<T extends FluentStorable>(FluentDbKey? dbKey, String? account, [T? item]) {
-    final Type type = item != null && item.runtimeType != T ? item.runtimeType : T;
-    final Future<void>? opening = _openForCall(modelType: type, dbKey: dbKey, account: account);
-    FluentProvider<T> get() => item == null ? _typed<T>(dbKey, account) : _forItem<T>(item, dbKey, account);
-    return opening == null ? get() : opening.then((_) => get());
-  }
-
-  /// Opens the closed account database a call by type needs ([_FluentDbAccounts._accountToOpen]); `null` when there
-  /// is nothing to open. The database of an account that is not active starts in the background.
-  static Future<void>? _openForCall({Type? modelType, Type? providerType, String? tableName, FluentDbKey? dbKey, String? account}) {
-    final ({String accountId, FluentAccountGroup group})? target = _instance._accountToOpen(modelType: modelType, providerType: providerType, tableName: tableName, dbKey: dbKey, account: account);
-    if (target == null) return null;
-    return FluentDbInternals.openAccount(target.accountId, group: target.group.name).then((_) => _instance._applyAccountPriority());
-  }
-
   // The statics never throw synchronously: a lookup error (no / ambiguous provider) becomes a failed future or an
   // error event, so `.catchError` / `onError` see it like every other database error.
   static Stream<R> _safeStream<R>(Stream<R> Function() open) {
@@ -459,52 +150,44 @@ class FluentDb {
     }
   }
 
-  /// The provider of [item]: the one of its runtime type when that is registered (a `SpecialPost` held in a `Post`
-  /// variable belongs to its own table), else by [T].
-  static FluentProvider<T> _forItem<T extends FluentStorable>(T item, FluentDbKey? dbKey, [String? account]) {
-    final Type runtime = item.runtimeType;
-    if (T == FluentStorable || runtime != T) {
-      final List<FluentProvider> own = [
-        for (final MapEntry<String, _FluentProviderIndex> e in _instance._groupedRegistry.entries)
-          if (dbKey == null || e.key == dbKey.dbName) ...e.value.allByModel(runtime),
-      ];
-      if (own.isNotEmpty || T == FluentStorable || FluentDbInternals.accountGroupOf(modelType: runtime) != null) {
-        return _resolveProvider(modelType: runtime, dbName: dbKey?.dbName, account: account) as FluentProvider<T>;
-      }
-    }
-    return providerOf<T>(dbKey: dbKey, account: account);
-  }
+  // A call by class: its space first ([_FluentSpaceResolve._for]), then the call there.
+  static Future<R> _call<T extends FluentStorable, R>(FluentSpace? space, FluentDbKey? dbKey, String? account, Future<R> Function(FluentProvider<T> provider) run) =>
+      Future.sync(() => _FluentSpaceResolve._for(space, dbKey, model: T)._call<T, R>(dbKey, account, run));
 
-  /// Runs [run] with the provider of [item] ([_forItem]); a closed account database of its type is opened first.
-  static Future<R> _callItem<T extends FluentStorable, R>(T item, FluentDbKey? dbKey, String? account, Future<R> Function(FluentProvider<T> provider) run) =>
-      Future.sync(() {
-        final Type type = T == FluentStorable || item.runtimeType != T ? item.runtimeType : T;
-        final Future<void>? opening = _openForCall(modelType: type, dbKey: dbKey, account: account) ?? (type == T ? null : _openForCall(modelType: T, dbKey: dbKey, account: account));
-        return opening == null ? run(_forItem<T>(item, dbKey, account)) : opening.then((_) => run(_forItem<T>(item, dbKey, account)));
-      });
+  static Future<R> _callItem<T extends FluentStorable, R>(T item, FluentSpace? space, FluentDbKey? dbKey, String? account, Future<R> Function(FluentProvider<T> provider) run) =>
+      Future.sync(() => _spaceOfItem<T>(item, space, dbKey)._callItem<T, R>(item, dbKey, account, run));
+
+  static Stream<R> _callStream<T extends FluentStorable, R>(FluentSpace? space, FluentDbKey? dbKey, String? account, Stream<R> Function(FluentProvider<T> provider) open, {R Function()? empty}) =>
+      _safeStream(() => _FluentSpaceResolve._for(space, dbKey, model: T)._callStream<T, R>(dbKey, account, open, empty: empty));
+
+  /// The space of [item]: by its own class, else by [T], the type the call was written with.
+  static FluentSpace _spaceOfItem<T extends FluentStorable>(T item, FluentSpace? space, FluentDbKey? dbKey) => _FluentSpaceResolve._for(space, dbKey, model: item.runtimeType, base: T);
 
   /// Runs [action] once per provider of [items] (indexes into [items] given along) and returns the results.
   ///
   /// Several model types of one database run in one transaction: the whole collection is written or nothing.
   /// Types spread over several database files cannot share a transaction; each file is written on its own.
-  static Future<List<R>> _perProvider<T extends FluentStorable, R>(Iterable<T> items, FluentDbKey? dbKey, String? account, Future<R> Function(FluentProvider provider, List<FluentStorable> group, List<int> indexes) action) async {
+  static Future<List<R>> _perProvider<T extends FluentStorable, R>(Iterable<T> items, FluentSpace? space, FluentDbKey? dbKey, String? account, Future<R> Function(FluentProvider provider, List<FluentStorable> group, List<int> indexes) action) async {
     final List<T> list = items.toList(growable: false);
     // Closed account databases of the item types are opened first (none is opened when all are open: order kept).
+    final Map<Type, FluentSpace> spaces = {
+      for (final Type type in {for (final T item in list) item.runtimeType, if (list.isEmpty) T}) type: _FluentSpaceResolve._for(space, dbKey, model: type, base: T),
+    };
     final List<Future<void>> opening = [
-      for (final Type type in {for (final T item in list) item.runtimeType, if (list.isEmpty) T})
-        ?_openForCall(modelType: type, dbKey: dbKey, account: account) ?? (type == T ? null : _openForCall(modelType: T, dbKey: dbKey, account: account)),
+      for (final MapEntry<Type, FluentSpace>(key: Type type, value: FluentSpace s) in spaces.entries)
+        ?s._openForCall(modelType: type, dbKey: dbKey, account: account) ?? (type == T ? null : s._openForCall(modelType: T, dbKey: dbKey, account: account)),
     ];
     if (opening.isNotEmpty) await Future.wait(opening);
     final Map<FluentProvider, List<int>> groups = {};
     for (int i = 0; i < list.length; i++) {
-      groups.putIfAbsent(_forItem<T>(list[i], dbKey, account), () => []).add(i);
+      groups.putIfAbsent(spaces[list[i].runtimeType]!._forItem<T>(list[i], dbKey, account), () => []).add(i);
     }
     Future<List<R>> runAll() async => [
       for (final MapEntry<FluentProvider, List<int>> g in groups.entries) await action(g.key, [for (final int i in g.value) list[i]], g.value),
     ];
     if (groups.length < 2) return runAll();
     final Set<String> databases = {for (final FluentProvider p in groups.keys) p.dbName};
-    if (databases.length == 1) return _transactionOn(databases.single, runAll);
+    if (databases.length == 1) return FluentSpace._ofDb(databases.single)._transactionOn(databases.single, runAll);
     FluentLog.issue(
       FluentIssueKind.crossDatabase,
       'The collection spans several databases (${databases.join(', ')}); each database is written in its own transaction.',
@@ -515,8 +198,8 @@ class FluentDb {
   }
 
   /// See [FluentRead.findById].
-  static Future<T?> findById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.findById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+  static Future<T?> findById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.findById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.findByIds]: the models with the keys [ids], in their order.
   static Future<List<T>> findByIds<T extends FluentStorable>(
@@ -527,7 +210,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findByIds(ids, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    FluentSpace? space,
+  }) => _call(space, dbKey, account, (FluentProvider<T> p) => p.findByIds(ids, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.find].
   ///
@@ -545,7 +229,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _call(dbKey, account, (FluentProvider<T> p) => p.find(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    FluentSpace? space,
+  }) => _call(space, dbKey, account, (FluentProvider<T> p) => p.find(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.findPage]: one page of models after the cursor of the previous page (keyset pagination).
   static Future<FluentPage<T>> findPage<T extends FluentStorable>({
@@ -560,7 +245,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _call(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.findPage(
@@ -597,7 +284,8 @@ class FluentDb {
     Duration coalesce = const Duration(milliseconds: 16),
     FluentDbKey? dbKey,
     String? account,
-  }) => _callStream(dbKey, account, (FluentProvider<T> p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => <T>[]);
+    FluentSpace? space,
+  }) => _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => <T>[]);
 
   /// See [FluentWatch.watchById]: one model now and whenever it changes.
   static Stream<T?> watchById<T extends FluentStorable>(
@@ -609,7 +297,8 @@ class FluentDb {
     Duration coalesce = const Duration(milliseconds: 16),
     FluentDbKey? dbKey,
     String? account,
-  }) => _callStream(dbKey, account, (FluentProvider<T> p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => null);
+    FluentSpace? space,
+  }) => _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => null);
 
   /// See [FluentRead.findFirst].
   static Future<T?> findFirst<T extends FluentStorable>({
@@ -621,7 +310,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findFirst(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    FluentSpace? space,
+  }) => _call(space, dbKey, account, (FluentProvider<T> p) => p.findFirst(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.findLast].
   static Future<T?> findLast<T extends FluentStorable>({
@@ -633,7 +323,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findLast(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    FluentSpace? space,
+  }) => _call(space, dbKey, account, (FluentProvider<T> p) => p.findLast(where: where, orderBy: orderBy, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.findOne]: the only model matching [where].
   static Future<T?> findOne<T extends FluentStorable>(
@@ -644,7 +335,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findOne(where, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    FluentSpace? space,
+  }) => _call(space, dbKey, account, (FluentProvider<T> p) => p.findOne(where, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.findAll].
   static Future<List<T>> findAll<T extends FluentStorable>({
@@ -656,19 +348,20 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _call(dbKey, account, (FluentProvider<T> p) => p.findAll(orderBy: orderBy, limit: limit, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
+    FluentSpace? space,
+  }) => _call(space, dbKey, account, (FluentProvider<T> p) => p.findAll(orderBy: orderBy, limit: limit, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy));
 
   /// See [FluentRead.count].
-  static Future<int> count<T extends FluentStorable>({FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.count(where: where, includeExpired: includeExpired, policy: policy));
+  static Future<int> count<T extends FluentStorable>({FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.count(where: where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentRead.exists].
-  static Future<bool> exists<T extends FluentStorable>(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.exists(id, includeExpired: includeExpired, policy: policy));
+  static Future<bool> exists<T extends FluentStorable>(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.exists(id, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentRead.existsWhere].
-  static Future<bool> existsWhere<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.existsWhere(where, includeExpired: includeExpired, policy: policy));
+  static Future<bool> existsWhere<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.existsWhere(where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentRead.findMaps]: rows as maps of Dart values, optionally only some [columns].
   static Future<List<Map<String, dynamic>>> findMaps<T extends FluentStorable>({
@@ -682,7 +375,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _call(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.findMaps(where: where, columns: columns, distinct: distinct, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, policy: policy),
@@ -700,7 +395,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _call(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.pluck<V>(column, where: where, distinct: distinct, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, policy: policy),
@@ -720,7 +417,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _call(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.search(
@@ -738,24 +437,24 @@ class FluentDb {
   );
 
   /// See [FluentAggregates.sum].
-  static Future<num> sum<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.sum(column, where: where, includeExpired: includeExpired, policy: policy));
+  static Future<num> sum<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.sum(column, where: where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentAggregates.avg].
-  static Future<double?> avg<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.avg(column, where: where, includeExpired: includeExpired, policy: policy));
+  static Future<double?> avg<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.avg(column, where: where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentAggregates.min].
-  static Future<V?> min<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.min<V>(column, where: where, includeExpired: includeExpired, policy: policy));
+  static Future<V?> min<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.min<V>(column, where: where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentAggregates.max].
-  static Future<V?> max<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.max<V>(column, where: where, includeExpired: includeExpired, policy: policy));
+  static Future<V?> max<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.max<V>(column, where: where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentAggregates.countDistinct].
-  static Future<int> countDistinct<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.countDistinct(column, where: where, includeExpired: includeExpired, policy: policy));
+  static Future<int> countDistinct<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.countDistinct(column, where: where, includeExpired: includeExpired, policy: policy));
 
   /// See [FluentAggregates.aggregate]: a grouped report.
   static Future<List<Map<String, dynamic>>> aggregate<T extends FluentStorable>({
@@ -769,7 +468,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _call(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.aggregate(values: values, groupBy: groupBy, where: where, having: having, orderBy: orderBy, limit: limit, includeExpired: includeExpired, policy: policy),
@@ -781,16 +482,16 @@ class FluentDb {
   /// ```dart
   /// FluentDb.watchValue<Order, num>(() => FluentDb.sum<Order>('total')).listen((total) => debugPrint('$total'));
   /// ```
-  static Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account}) =>
-      _callStream(dbKey, account, (FluentProvider<T> p) => p.watchValue<R>(query, alsoOn: [for (final Type type in alsoOn) _resolveProvider(modelType: type, dbName: dbKey?.dbName)], coalesce: coalesce));
+  static Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watchValue<R>(query, alsoOn: [for (final Type type in alsoOn) FluentSpace._ofDb(p.dbName)._resolve(modelType: type, dbName: dbKey?.dbName)], coalesce: coalesce));
 
   /// See [FluentRead.rawQuery]. [T] selects the database the query runs on.
-  static Future<List<Map<String, dynamic>>> rawQuery<T extends FluentStorable>(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.rawQuery(sql, arguments: arguments, policy: policy));
+  static Future<List<Map<String, dynamic>>> rawQuery<T extends FluentStorable>(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.rawQuery(sql, arguments: arguments, policy: policy));
 
   /// See [FluentRead.execute]. [T] selects the database the statement runs on.
-  static Future<int> execute<T extends FluentStorable>(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.execute(sql, arguments: arguments, tag: tag, policy: policy));
+  static Future<int> execute<T extends FluentStorable>(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.execute(sql, arguments: arguments, tag: tag, policy: policy));
 
   /// See [FluentWrite.save].
   static Future<FluentSaveResult> save<T extends FluentStorable>(
@@ -802,7 +503,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _callItem(item, dbKey, account, (FluentProvider<T> p) => p.save(item, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy));
+    FluentSpace? space,
+  }) => _callItem(item, space, dbKey, account, (FluentProvider<T> p) => p.save(item, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy));
 
   /// See [FluentWrite.saveAll]. Items of several model types are saved by their own providers.
   static Future<FluentSaveResult> saveAll<T extends FluentStorable>(
@@ -814,10 +516,11 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) async {
     final List<T> list = items.toList(growable: false);
     final List<FluentRowOutcome> outcomes = List<FluentRowOutcome>.filled(list.length, FluentRowOutcome.skipped);
-    await _perProvider<T, void>(list, dbKey, account, (provider, group, indexes) async {
+    await _perProvider<T, void>(list, space, dbKey, account, (provider, group, indexes) async {
       final FluentSaveResult result = await provider.saveAll(group, strategy: strategy, conflictOn: conflictOn, relationSync: relationSync, tag: tag, policy: policy);
       for (int k = 0; k < indexes.length; k++) {
         outcomes[indexes[k]] = result.outcomes[k];
@@ -835,7 +538,8 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) => _callItem(item, dbKey, account, (FluentProvider<T> p) => p.update(item, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy));
+    FluentSpace? space,
+  }) => _callItem(item, space, dbKey, account, (FluentProvider<T> p) => p.update(item, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy));
 
   /// See [FluentWrite.updateAll].
   static Future<int> updateAll<T extends FluentStorable>(
@@ -846,49 +550,50 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
-  }) async => _sum(await _perProvider<T, int>(items, dbKey, account, (p, group, _) => p.updateAll(group, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy)));
+    FluentSpace? space,
+  }) async => _sum(await _perProvider<T, int>(items, space, dbKey, account, (p, group, _) => p.updateAll(group, withRelations: withRelations, syncMode: syncMode, tag: tag, policy: policy)));
 
   /// See [FluentWrite.updateById].
-  static Future<int> updateById<T extends FluentStorable>(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.updateById(id, fields, includeExpired: includeExpired, tag: tag, policy: policy));
+  static Future<int> updateById<T extends FluentStorable>(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.updateById(id, fields, includeExpired: includeExpired, tag: tag, policy: policy));
 
   /// See [FluentWrite.updateWhere].
-  static Future<int> updateWhere<T extends FluentStorable>(FluentFilter where, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.updateWhere(where, fields, includeExpired: includeExpired, tag: tag, policy: policy));
+  static Future<int> updateWhere<T extends FluentStorable>(FluentFilter where, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.updateWhere(where, fields, includeExpired: includeExpired, tag: tag, policy: policy));
 
   /// See [FluentRemove.delete].
-  static Future<int> delete<T extends FluentStorable>(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _callItem(item, dbKey, account, (FluentProvider<T> p) => p.delete(item, tag: tag, policy: policy));
+  static Future<int> delete<T extends FluentStorable>(T item, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _callItem(item, space, dbKey, account, (FluentProvider<T> p) => p.delete(item, tag: tag, policy: policy));
 
   /// See [FluentRemove.deleteAll].
-  static Future<int> deleteAll<T extends FluentStorable>(Iterable<T> items, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) async =>
-      _sum(await _perProvider<T, int>(items, dbKey, account, (p, group, _) => p.deleteAll(group, tag: tag, policy: policy)));
+  static Future<int> deleteAll<T extends FluentStorable>(Iterable<T> items, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
+      _sum(await _perProvider<T, int>(items, space, dbKey, account, (p, group, _) => p.deleteAll(group, tag: tag, policy: policy)));
 
   /// See [FluentRemove.deleteById].
-  static Future<int> deleteById<T extends FluentStorable>(Object? id, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.deleteById(id, tag: tag, policy: policy));
+  static Future<int> deleteById<T extends FluentStorable>(Object? id, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.deleteById(id, tag: tag, policy: policy));
 
   /// See [FluentRemove.deleteWhere].
-  static Future<int> deleteWhere<T extends FluentStorable>(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.deleteWhere(where, tag: tag, policy: policy));
+  static Future<int> deleteWhere<T extends FluentStorable>(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.deleteWhere(where, tag: tag, policy: policy));
 
   /// The trash of [T] (see [FluentTrashAccess.trash]): `await FluentDb.trash<Note>().restore(note)`, `.find()`,
   /// `.empty()`.
-  static FluentTrash<T> trash<T extends FluentSoftDeletable>({FluentDbKey? dbKey, String? account}) => FluentDbInternals.lazyTrash<T>(dbKey: dbKey, account: account);
+  static FluentTrash<T> trash<T extends FluentSoftDeletable>({FluentDbKey? dbKey, String? account, FluentSpace? space}) => FluentDbInternals.lazyTrash<T>(dbKey: dbKey, account: account, space: space);
 
   /// Reads of [T] that also see the trashed rows (see [FluentTrashAccess.withTrash]): `FluentDb.withTrash<Note>().findById(id)`.
-  static FluentWithTrash<T> withTrash<T extends FluentSoftDeletable>({FluentDbKey? dbKey, String? account}) => fluentLazyWithTrash<T>(
-    (String? _) => FluentDb._providerOpening<T>(dbKey, account),
-    <R>(Stream<R> Function(FluentProvider<T> p) open, R Function()? empty) => FluentDb._callStream<T, R>(dbKey, account, open, empty: empty),
+  static FluentWithTrash<T> withTrash<T extends FluentSoftDeletable>({FluentDbKey? dbKey, String? account, FluentSpace? space}) => fluentLazyWithTrash<T>(
+    (String? _) => _FluentSpaceResolve._for(space, dbKey, model: T)._providerOpening<T>(dbKey, account),
+    <R>(Stream<R> Function(FluentProvider<T> p) open, R Function()? empty) => _callStream<T, R>(space, dbKey, account, open, empty: empty),
   );
 
   /// See [FluentRemove.clearExpired].
-  static Future<int> clearExpired<T extends FluentStorable>({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.clearExpired(tag: tag, policy: policy));
+  static Future<int> clearExpired<T extends FluentStorable>({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.clearExpired(tag: tag, policy: policy));
 
   /// See [FluentRemove.clearTable].
-  static Future<int> clearTable<T extends FluentStorable>({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.clearTable(tag: tag, policy: policy));
+  static Future<int> clearTable<T extends FluentStorable>({Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.clearTable(tag: tag, policy: policy));
 
   static int _sum(List<int> values) => values.fold(0, (a, b) => a + b);
 
@@ -898,12 +603,12 @@ class FluentDb {
   /// ```dart
   /// final Article full = await FluentDb.loadRelations(article, names: ['comments']);
   /// ```
-  static Future<T> loadRelations<T extends FluentRelations>(T item, {List<String> names = const [], int maxDepth = 1, FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.loadRelations(item, names: names, maxDepth: maxDepth));
+  static Future<T> loadRelations<T extends FluentRelations>(T item, {List<String> names = const [], int maxDepth = 1, FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.loadRelations(item, names: names, maxDepth: maxDepth));
 
   /// See [FluentRelationOps.countRelated]: the number of models related to [item] through relation [name], without
   /// loading them.
-  static Future<int> countRelated<T extends FluentRelations>(T item, String name, {FluentDbKey? dbKey, String? account}) => _call(dbKey, account, (FluentProvider<T> p) => p.countRelated(item, name));
+  static Future<int> countRelated<T extends FluentRelations>(T item, String name, {FluentDbKey? dbKey, String? account, FluentSpace? space}) => _call(space, dbKey, account, (FluentProvider<T> p) => p.countRelated(item, name));
 
   /// See [FluentRelationOps.findRelated]: the models of relation [name] of [item], queried with filters and paging.
   static Future<List<R>> findRelated<T extends FluentRelations, R extends FluentStorable>(
@@ -919,7 +624,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _call(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.findRelated<R>(
@@ -950,8 +657,10 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _callItem(
     item,
+    space,
     dbKey,
     account,
     (FluentProvider<FluentStorable> p) => p.findParents<P>(
@@ -974,13 +683,13 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.attach(user, 'groups', [admins], link: (group) => Membership(role: 'admin'));
   /// ```
-  static Future<void> attach<T extends FluentRelations>(T item, String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable related)? link, FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.attach(item, name, related, link: link));
+  static Future<void> attach<T extends FluentRelations>(T item, String name, List<FluentStorable> related, {FluentStorable Function(FluentStorable related)? link, FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.attach(item, name, related, link: link));
 
   /// See [FluentRelationOps.detach]: removes [related] from relation [name] of [item]
   /// (many-to-many: only the links; owned lists: deletes the children).
-  static Future<void> detach<T extends FluentRelations>(T item, String name, List<FluentStorable> related, {FluentDbKey? dbKey, String? account}) =>
-      _call(dbKey, account, (FluentProvider<T> p) => p.detach(item, name, related));
+  static Future<void> detach<T extends FluentRelations>(T item, String name, List<FluentStorable> related, {FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _call(space, dbKey, account, (FluentProvider<T> p) => p.detach(item, name, related));
 
   /// Schema state and migration history of every open database (or only [dbKey]).
   ///
@@ -993,40 +702,7 @@ class FluentDb {
   ///   debugPrint(report.toString()); // tables, revisions, archived columns, pending NOT NULL, history
   /// }
   /// ```
-  static Future<List<FluentSchemaReport>> schemaReport({FluentDbKey? dbKey}) async {
-    if (dbKey != null && !_instance._groupedRegistry.containsKey(dbKey.dbName)) throw _databaseNotOpen(dbKey.dbName, 'FluentDb:schemaReport');
-    final List<FluentSchemaReport> reports = [];
-    for (final MapEntry<String, _FluentProviderIndex> entry in List.of(_instance._groupedRegistry.entries)) {
-      if (dbKey != null && entry.key != dbKey.dbName) continue;
-      final Database? db = entry.value.all.map((p) => p.dbOrNull).whereType<Database>().firstOrNull;
-      if (db == null || !db.isOpen) continue;
-      // Read only: a database without the bookkeeping tables (read-only file, never synced) reports nothing yet.
-      Future<FluentSchemaReport> read(DatabaseExecutor ex) async {
-        final Set<String> present = {
-          for (final Map<String, Object?> r in await ex.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)", [fluentSchemaTable, fluentSchemaHistoryTable])) r['name']! as String,
-        };
-        return FluentSchemaReport(
-          database: entry.key,
-          tables: present.contains(fluentSchemaTable) ? await readFluentSchemaSnapshots(ex) : const [],
-          history: present.contains(fluentSchemaHistoryTable) ? await readFluentSchemaHistory(ex) : const [],
-        );
-      }
-
-      final FluentTransactionScope? open = FluentTransactionScope.of(entry.key);
-      if (open != null) {
-        reports.add(await read(open.txn));
-        continue;
-      }
-      // Queued as a barrier: it starts after every earlier call and nothing later overtakes it.
-      reports.add(
-        await FluentEngine().dispatch(
-              FluentTask(action: FluentDbAction.transaction, dbName: entry.key, data: () => read(db)),
-            )
-            as FluentSchemaReport,
-      );
-    }
-    return reports;
-  }
+  static Future<List<FluentSchemaReport>> schemaReport({FluentDbKey? dbKey}) => FluentSpace.app.schemaReport(dbKey: dbKey);
 
   /// Deletes archived columns (data of fields removed from models) older than [olderThan] right away,
   /// in every open database or only in [dbKey] (read-only databases are skipped). Pass `Duration.zero` to delete all
@@ -1044,56 +720,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.purgeArchivedColumns(olderThan: const Duration(days: 7));
   /// ```
-  static Future<void> purgeArchivedColumns({required Duration olderThan, FluentDbKey? dbKey}) async {
-    if (dbKey != null && !_instance._groupedRegistry.containsKey(dbKey.dbName)) throw _databaseNotOpen(dbKey.dbName, 'FluentDb:purgeArchivedColumns');
-    for (final FluentGroup group in [...?_lastConfig]) {
-      if (dbKey != null && group.dbKey.dbName != dbKey.dbName) continue;
-      if (group.readOnly) continue;
-      final Database? db = _instance._groupedRegistry[group.dbKey.dbName]?.all.map((p) => p.dbOrNull).whereType<Database>().firstOrNull;
-      if (db == null || !db.isOpen) continue;
-      // Never inside a transaction of this database: a rebuild needs foreign keys off, which SQLite ignores inside a
-      // transaction (rebuilding a parent would delete its children), and queued it would wait for the transaction. It
-      // runs once the transaction committed instead (dropped when it rolls back).
-      if (FluentTransactionScope.of(group.dbKey.dbName) != null) {
-        FluentTransactionScope.whenCommitted(group.dbKey.dbName, () {
-          _purgeQueued(group, olderThan).catchError((Object e, StackTrace s) => FluentLog.report(e, stackTrace: s, tag: 'FluentDb:purgeArchivedColumns'));
-        });
-        continue;
-      }
-      if (_heldByTask(group.dbKey.dbName, 'purgeArchivedColumns')) continue;
-      await _purgeQueued(group, olderThan);
-    }
-  }
-
-  /// The purge of one database, queued as a write: it holds the database alone, so switching foreign keys off for a
-  /// rebuild affects no other call. `close` / `restart` await it when it started (the engine drains running tasks) and
-  /// fail it with the engine's typed error when it did not. The connection is looked up when the task runs, not when it
-  /// was queued: a purge queued after a commit may start after a restart opened a new connection, and one whose
-  /// database closed meanwhile fails with a typed [FluentCancelledException] instead of a raw "database closed".
-  static Future<void> _purgeQueued(FluentGroup group, Duration olderThan) => FluentEngine().dispatch(
-    FluentTask(
-      action: FluentDbAction.transaction,
-      dbName: group.dbKey.dbName,
-      data: () async {
-        final Database? db = _instance._groupedRegistry[group.dbKey.dbName]?.all.map((p) => p.dbOrNull).whereType<Database>().firstOrNull;
-        if (db == null || !db.isOpen) {
-          throw FluentLog.raise(
-            FluentCancelledException(
-              'purgeArchivedColumns of "${group.dbKey.dbName}" did not run: the database was closed before it started.',
-              hint: 'Call FluentDb.purgeArchivedColumns again once the database is open.',
-            ),
-            tag: 'FluentDb:purgeArchivedColumns',
-          );
-        }
-        try {
-          await _instance._purgeArchivedColumns(db, group, olderThan);
-        } on DatabaseException catch (e, s) {
-          throw FluentLog.raise(FluentTransactionScope.sqlError(group.dbKey.dbName, e, s), tag: 'FluentDb:purgeArchivedColumns'); // typed, the original is the cause
-        }
-        return null;
-      },
-    ),
-  );
+  static Future<void> purgeArchivedColumns({required Duration olderThan, FluentDbKey? dbKey}) => FluentSpace.app.purgeArchivedColumns(olderThan: olderThan, dbKey: dbKey);
 
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -1126,23 +753,31 @@ class FluentDb {
   ///
   /// Without [config] the settings in use stay (the last [configure] or `init(config:)`, else the defaults). A
   /// [configure] called after this call (before it starts) wins over [config].
-  static Future<void> init(Iterable<FluentGroup> groups, {FluentConfig? config, FluentAccountsConfig accounts = const FluentAccountsConfig()}) {
-    final Future<void>? running = _instance._pendingInit;
-    // Shared only while nothing was queued after the pending init: else a close() / restart() in between would
-    // drop this call (and its groups) for good.
-    if (running != null && _instance._pendingInitCall == _instance._lifecycleCalls) return running;
-    final int configEpoch = _configEpoch;
-    // The start account opens after init, outside the lifecycle queue (opening an account queues there itself).
-    final Future<void> started = _instance._serialized(() {
-      final FluentConfig? given = configEpoch == _configEpoch ? config : null;
-      return _instance._init(groups, given ?? _lastFluentConfig, isRetry: false);
-    }).then((_) => _instance._startAccounts(accounts));
-    _instance._pendingInit = started;
-    _instance._pendingInitCall = _instance._lifecycleCalls;
-    return started.whenComplete(() {
-      if (identical(_instance._pendingInit, started)) _instance._pendingInit = null;
-    });
-  }
+  static Future<void> init(Iterable<FluentGroup> groups, {FluentConfig? config, FluentAccountsConfig accounts = const FluentAccountsConfig()}) => FluentSpace.app.init(groups, config: config, accounts: accounts);
+
+  /// Opens the databases of [groups] while the app runs, next to the ones already open: the same steps as [init] (schema
+  /// sync, migrations, start-up clean-up). A new account group ([FluentGroup.account]) opens the active account's
+  /// database. A database that is open already stays as it is; [restart] opens them all again.
+  ///
+  /// Fails like [init] for the first group that cannot be opened (the ones before it stay open), and before [init] has
+  /// completed. Give the same groups to the `setup` of a background worker when it syncs them.
+  ///
+  /// ```dart
+  /// await FluentDb.addGroups([FluentGroup(dbKey: FluentDbKey('chat'), providerList: [MessageProvider()])]);
+  /// ```
+  static Future<void> addGroups(Iterable<FluentGroup> groups) => FluentSpace.app.addGroups(groups);
+
+  /// Adds [providers] to the open database [dbKey] (the only one without it): their tables are created or migrated and
+  /// the relations of the database are built again. Calls made before finish first; later calls into this database wait
+  /// until it is done (usually milliseconds). Watches go on.
+  ///
+  /// A provider whose table is there already is left out. When one cannot be added, nothing changes and the call fails
+  /// like [init]. Give the same providers to the `setup` of a background worker when it opens this database.
+  ///
+  /// ```dart
+  /// await FluentDb.addProviders([CouponProvider()], dbKey: FluentDbKey('shop'));
+  /// ```
+  static Future<void> addProviders(Iterable<FluentProvider> providers, {FluentDbKey? dbKey}) => FluentSpace.app.addProviders(providers, dbKey: dbKey);
 
   /// What [init] would change in the databases of [groups], without changing them: one [FluentMigrationPlan] per
   /// database with every schema change (typed, [FluentSchemaChange]), the issues it would report and whether data
@@ -1161,16 +796,15 @@ class FluentDb {
   ///   assert(!plan.losesData, 'This release would drop data of ${plan.database}');
   /// }
   /// ```
-  static Future<List<FluentMigrationPlan>> planMigrations(Iterable<FluentGroup> groups, {FluentConfig? config, bool runCode = false}) =>
-      _instance._serialized(() => _instance._planMigrations(groups, config ?? _lastFluentConfig, runCode: runCode));
+  static Future<List<FluentMigrationPlan>> planMigrations(Iterable<FluentGroup> groups, {FluentConfig? config, bool runCode = false}) => FluentSpace.app.planMigrations(groups, config: config, runCode: runCode);
 
   /// The id of the active account: the one calls without `account:` use for the tables of account groups
   /// ([FluentGroup.account]); `null` while nobody is signed in.
-  static String? get account => _instance._activeAccount;
+  static String? get account => FluentSpace.app.account;
 
   /// The active account's id ([account]) each time it changes: after [signIn], [switchTo], [signOut] of the active
   /// account, the start account of [init], and `null` after [close].
-  static Stream<String?> get accountChanges => _instance._accountChanges.stream;
+  static Stream<String?> get accountChanges => FluentSpace.app.accountChanges;
 
   /// Signs [accountId] in and makes it the active account: its databases (one per account group) are opened, created
   /// the first time; the account active before stays open in the background. [meta] (JSON values, e.g. a role)
@@ -1192,7 +826,7 @@ class FluentDb {
   /// await FluentDb.signIn(user.id, meta: {'role': 'admin'});
   /// await Order(total: 10).save(); // into this user's database
   /// ```
-  static Future<void> signIn(String accountId, {Map<String, Object?>? meta, bool fresh = false}) => Future<void>.sync(() => _instance._signIn(accountId, meta, fresh: fresh));
+  static Future<void> signIn(String accountId, {Map<String, Object?>? meta, bool fresh = false}) => FluentSpace.app.signIn(accountId, meta: meta, fresh: fresh);
 
   /// Makes the known account [accountId] active (opening its databases when closed). Nothing is closed or deleted: the
   /// account active before stays open in the background until it is idle. Fails with [FluentErrorCode.unknownAccount]
@@ -1201,7 +835,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.switchTo('u42');
   /// ```
-  static Future<void> switchTo(String accountId) => Future<void>.sync(() => _instance._switchTo(accountId));
+  static Future<void> switchTo(String accountId) => FluentSpace.app.switchTo(accountId);
 
   /// Signs [account] out (the active account when left out); calls made before finish first. Signing out the active
   /// account leaves nobody active; nobody signed in and no [account]: nothing happens (an `ignoredCall` issue).
@@ -1211,7 +845,9 @@ class FluentDb {
   ///   `afterSignOut: FluentAfterSignOut.drop` drop theirs), then it is deleted and `FluentSyncSetup.onDrained` is
   ///   called; after [FluentAccountsConfig.drainFor] it is deleted with what still waits (a warning). Signing the same
   ///   id in again meanwhile takes the database back.
-  /// * [FluentAccountData.keep]: its databases close, its data stays for the next sign-in.
+  /// * [FluentAccountData.sendAndKeep]: unsent changes are sent the same way, then its databases close and its data stays
+  ///   for the next sign-in, also when [FluentAccountsConfig.drainFor] ran out (what still waits is sent after it).
+  /// * [FluentAccountData.keep]: its databases close, its data stays for the next sign-in; nothing is sent before it.
   /// * [FluentAccountData.deleteNow]: its files are deleted at once, unsent changes dropped.
   ///
   /// Files are deleted only after every connection closed; a crash in the middle, or a background worker syncing the
@@ -1220,11 +856,11 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.signOut(data: FluentAccountData.keep);
   /// ```
-  static Future<void> signOut({String? account, FluentAccountData data = FluentAccountData.delete}) => Future<void>.sync(() => _instance._signOut(account, data));
+  static Future<void> signOut({String? account, FluentAccountData data = FluentAccountData.delete}) => FluentSpace.app.signOut(account: account, data: data);
 
   /// The known accounts, the most recently used first: id, meta, state (active / open / closed / retired / deleting)
   /// and times. Reads the library's registry file (`fluent_system.db`).
-  static Future<List<FluentAccount>> accounts() => Future<List<FluentAccount>>.sync(_instance._accounts);
+  static Future<List<FluentAccount>> accounts() => FluentSpace.app.accounts();
 
   /// The work of the known account [accountId] now ([FluentAccountStatus]): calls queued or running in its databases,
   /// changes not on the server yet (pending / sending / failed), listed sent and refused entries, its last sync, and
@@ -1236,7 +872,7 @@ class FluentDb {
   /// final s = await FluentDb.accountStatus('u7');
   /// if (s.isBusy) showBadge('u7: ${s.unsent} to send, ${s.queued} queued');
   /// ```
-  static Future<FluentAccountStatus> accountStatus(String accountId) => Future<FluentAccountStatus>.sync(() => _instance._accountStatus(accountId));
+  static Future<FluentAccountStatus> accountStatus(String accountId) => FluentSpace.app.accountStatus(accountId);
 
   /// The status of every known account ([accountStatus]), by id: the current map first, then a new one whenever a
   /// status changed. It counts again when a write ended on an account's database (once the database is idle, not after
@@ -1248,7 +884,7 @@ class FluentDb {
   ///   for (final MapEntry(key: id, value: s) in all.entries) progressOf(id, s.sent, s.pending, s.failed);
   /// });
   /// ```
-  static Stream<Map<String, FluentAccountStatus>> get accountStatusChanges => _instance._accountStatusStream();
+  static Stream<Map<String, FluentAccountStatus>> get accountStatusChanges => FluentSpace.app.accountStatusChanges;
 
   /// Deletes the account [accountId] now, signed in or not, retired or not: unsent changes are dropped (like
   /// `signOut(account: accountId, data: FluentAccountData.deleteNow)`).
@@ -1256,7 +892,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.removeAccount('old-user');
   /// ```
-  static Future<void> removeAccount(String accountId) => signOut(account: accountId, data: FluentAccountData.deleteNow);
+  static Future<void> removeAccount(String accountId) => FluentSpace.app.removeAccount(accountId);
 
   /// Moves the data of the account [from] into the account [to] (both known, e.g. a guest's cart into the user who just
   /// signed in), then deletes [from] like [removeAccount]. Rows both accounts hold are settled by [onConflict]: the
@@ -1286,8 +922,7 @@ class FluentDb {
   ///   onConflict: FluentMoveConflicts()..on<CartItem>((moved, kept) => kept.copyWith(qty: kept.qty + moved.qty)),
   /// );
   /// ```
-  static Future<FluentMoveReport> moveAccount({required String from, required String to, FluentMoveConflicts? onConflict}) =>
-      Future<FluentMoveReport>.sync(() => _instance._moveAccount(from, to, onConflict));
+  static Future<FluentMoveReport> moveAccount({required String from, required String to, FluentMoveConflicts? onConflict}) => FluentSpace.app.moveAccount(from: from, to: to, onConflict: onConflict);
 
   /// A handle bound to the account [accountId]: the same calls as these statics, each run in that account without
   /// switching (like passing `account: accountId`).
@@ -1297,31 +932,16 @@ class FluentDb {
   /// await u7.save(Order(total: 5));
   /// final int n = await u7.count<Order>();
   /// ```
-  static FluentAccountDb of(String accountId) => FluentAccountDb._(accountId);
+  static FluentAccountDb of(String accountId) => FluentSpace.app.of(accountId);
 
   /// Whether the database [dbKey] is open (without [dbKey]: whether [init] has completed).
-  static bool isOpen({FluentDbKey? dbKey}) {
-    if (dbKey == null) return _instance._isInitialized;
-    return _instance._groupedRegistry[dbKey.dbName]?.all.any((p) => p.dbOrNull?.isOpen ?? false) ?? false;
-  }
+  static bool isOpen({FluentDbKey? dbKey}) => FluentSpace.app.isOpen(dbKey: dbKey);
 
   /// Closes every database (after `PRAGMA optimize`). Calls made before finish first. Later calls through `FluentDb`
   /// (which look the provider up) fail with [FluentConfigException] ([FluentErrorCode.notInitialized]); calls on a
   /// provider you still hold fail with [FluentCancelledException] ([FluentErrorCode.engineClosed]); both until [init]
   /// runs again.
-  static Future<void> close() {
-    if (_insideTask('close')) return Future<void>.value();
-    // Calls waiting for a file another connection holds stop now (FluentCancelledException), before the close waits
-    // for them: no wait outlives its database.
-    FluentBusyWait.cancel();
-    return _instance._serialized(_instance._closeAll).whenComplete(FluentBusyWait.closed).then((_) async {
-      // Nobody is active until the next init (its start account) or signIn; the registry file closes too.
-      _instance._knownLoaded = false;
-      _instance._setActive(null);
-      _instance._forgetPool();
-      await FluentAccountRegistry.instance.closeFile();
-    });
-  }
+  static Future<void> close() => FluentSpace.app.close();
 
   /// Closes the databases and opens them again with the groups and settings of the last [init] (or [configure]);
   /// [update] may change the groups (add a provider, another setting). Without an earlier [init] nothing happens
@@ -1330,11 +950,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.restart(update: (groups) => [for (final g in groups) g.copyWith(historyLimit: 20)]);
   /// ```
-  static Future<void> restart({List<FluentGroup> Function(List<FluentGroup> groups)? update}) {
-    if (_insideTask('restart')) return Future<void>.value();
-    FluentBusyWait.cancel(); // waits for a busy file stop before the databases close (see close)
-    return _instance._serialized(() => _instance._restart(update)).whenComplete(FluentBusyWait.closed).then((_) => _instance._accountOp(_instance._reopenAccounts));
-  }
+  static Future<void> restart({List<FluentGroup> Function(List<FluentGroup> groups)? update}) => FluentSpace.app.restart(update: update);
 
   /// Deletes every row of every table of [dbKey] (of all databases without it); the files, tables and schema stay.
   /// Watchers receive an empty result right away.
@@ -1347,51 +963,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.clear(dbKey: AppDatabases.cache); // free the cache
   /// ```
-  static Future<void> clear({FluentDbKey? dbKey}) async {
-    if (dbKey != null && !_instance._groupedRegistry.containsKey(dbKey.dbName)) {
-      throw _databaseNotOpen(dbKey.dbName, 'FluentDb:clear', what: 'Database "${dbKey.dbName}" is not open, so it cannot be cleared.');
-    }
-    if (dbKey == null && _instance._groupedRegistry.isEmpty) {
-      throw FluentLog.raise(
-        FluentConfigException(
-          'No database is open, so nothing can be cleared.',
-          code: FluentErrorCode.notInitialized,
-          hint: 'Call FluentDb.init([...]) first (FluentDb.close() closes every database).',
-        ),
-        tag: 'FluentDb:clear',
-      );
-    }
-    for (final String dbName in [if (dbKey != null) dbKey.dbName else ..._instance._groupedRegistry.keys]) {
-      // Inside a transaction of this database: run in it (queued, the clear would wait for the transaction, and the
-      // transaction for the clear). Its events follow the commit; a rollback keeps the rows.
-      final FluentTransactionScope? open = FluentTransactionScope.of(dbName);
-      if (open != null) {
-        try {
-          await open.serialized(() => FluentEngine().clearInTransaction(open, _instance._groupedRegistry[dbName]?.all ?? const <FluentProvider>[]));
-        } on FluentException catch (e) {
-          throw FluentLog.raise(e, tag: 'FluentDb:clear');
-        }
-        FluentLog.info('All rows of database "$dbName" deleted (committed with the transaction).', tag: 'FluentDb:clear');
-        continue;
-      }
-      if (_heldByTask(dbName, 'clear')) continue;
-      final Object? cleared = await FluentEngine().dispatch(FluentTask(action: FluentDbAction.clearDatabase, dbName: dbName));
-      if (cleared != true) {
-        throw FluentLog.raise(
-          FluentConfigException(
-            'Database "$dbName" is closed, so it was not cleared.',
-            code: FluentErrorCode.databaseNotOpen,
-            hint: 'Open the database again (FluentDb.init or FluentDb.restart) before clearing it.',
-          ),
-          tag: 'FluentDb:clear',
-        );
-      }
-      for (final FluentProvider<FluentStorable> provider in _instance._groupedRegistry[dbName]?.all ?? const <FluentProvider>[]) {
-        FluentEngine().broadcastSystemAction(FluentDbAction.clearTable, provider);
-      }
-      FluentLog.info('All rows of database "$dbName" deleted.', tag: 'FluentDb:clear');
-    }
-  }
+  static Future<void> clear({FluentDbKey? dbKey}) => FluentSpace.app.clear(dbKey: dbKey);
 
   /// Deletes the database file of [dbKey]; without it everything: every database file, every account (open, closed,
   /// signed out and still sending) with its secrets (except the app-wide `FluentSecrets.main`) and the account
@@ -1405,47 +977,7 @@ class FluentDb {
   /// ```dart
   /// Future<void> eraseEverything() => FluentDb.deleteDatabases(); // "delete my data": nothing of anyone is left
   /// ```
-  static Future<void> deleteDatabases({FluentDbKey? dbKey, bool reopen = true}) {
-    if (_insideTask('deleteDatabases')) return Future<void>.value();
-    FluentBusyWait.cancel(); // every database closes: waits for a busy file stop first (see close)
-    Future<void> delete() => _instance._serialized(() => _instance._deleteDatabases(dbKey?.dbName, reopen: reopen));
-    // Everything: the accounts go first, outside the lifecycle queue (closing one queues there itself).
-    if (dbKey != null || !_instance._isInitialized || _instance._accountGroups.isEmpty) return delete().whenComplete(FluentBusyWait.closed);
-    return _instance._deleteAllAccounts().then((_) => delete()).whenComplete(FluentBusyWait.closed);
-  }
-
-  /// Whether the caller runs inside a task or transaction of [dbName]: a queued [call] (a write of the whole database)
-  /// would wait for it, and it for the call. The call is skipped for that database and reported (`ignoredCall`).
-  static bool _heldByTask(String dbName, String call) {
-    if (FluentTransactionScope.of(dbName) == null && !FluentEngine().holdsDatabase(dbName)) return false;
-    FluentLog.issue(
-      FluentIssueKind.ignoredCall,
-      'FluentDb.$call was called from inside a running task or transaction of "$dbName"; nothing was done there.',
-      database: dbName,
-      subject: call,
-      tag: 'FluentDb:$call',
-      hint: call == 'clear'
-          ? 'Queued, it would wait for the running task, which waits for it. Call FluentDb.$call inside FluentDb.transaction '
-              '(it then runs in the transaction) or after the task completed.'
-          : 'It may rebuild tables, which needs foreign keys off: impossible inside a transaction. Call FluentDb.$call '
-              'after the transaction or callback completed.',
-    );
-    return true;
-  }
-
-  /// Whether the caller runs inside a database task or transaction: closing waits for it, so the call would wait for itself.
-  /// It is ignored and reported (`ignoredCall`); the databases stay as they were.
-  static bool _insideTask(String call) {
-    if (!FluentEngine().isInsideTask) return false;
-    FluentLog.issue(
-      FluentIssueKind.ignoredCall,
-      'FluentDb.$call was called from inside a running database task or transaction; the call is ignored.',
-      tag: 'FluentDb:$call',
-      hint: 'Closing waits for the running tasks, including the one that asked for it, so it could never finish. '
-          'Call FluentDb.$call after the transaction or callback completed.',
-    );
-    return true;
-  }
+  static Future<void> deleteDatabases({FluentDbKey? dbKey, bool reopen = true}) => FluentSpace.app.deleteDatabases(dbKey: dbKey, reopen: reopen);
 
   /// Starts automatic sync in the app: opens the databases of [setup] (unless already open), then sends and fetches on
   /// its own — after local writes (each route's window), when the server can be reached again, when the app comes back
@@ -1459,7 +991,7 @@ class FluentDb {
   /// ```dart
   /// final FluentAutoSync sync = await FluentDb.autoSync(syncSetup); // syncSetup: a top-level function
   /// ```
-  static Future<FluentAutoSync> autoSync(FluentSyncSetup Function() setup) => FluentSyncEngine.startApp(setup);
+  static Future<FluentAutoSync> autoSync(FluentSyncSetup Function() setup) => FluentSpace.app.autoSync(setup);
 
   /// One sync in a background worker (e.g. the callback of a `workmanager` task): opens the databases of [setup] with
   /// nothing that deletes on its own (start-up clean-up, trash and archive purges, timers), syncs every route once
@@ -1471,6 +1003,13 @@ class FluentDb {
   /// another within [budget]: the last active one, then signed-out ones still sending (push only), then the others.
   /// Each opens, syncs and closes again; an account whose files are missing or were never synced is skipped. The
   /// worker deletes nothing: a drained account is deleted by the app. The report adds up all of them.
+  ///
+  /// The budget and the app's wish to sync hold between any two calls to the server: event entries, push batches and
+  /// pages of a pull. A call that started ends and its answer is stored. The app gets a database back when its auto sync
+  /// starts, for a [syncWithServer] call and at a sign-out; the worker goes on with the others.
+  ///
+  /// [cancel]: the system stops the task (Android's WorkManager). No new call starts, the running ones get 2 seconds,
+  /// what has no answer by then goes back to the queue, and the databases are closed when the returned future completes.
   ///
   /// A file another connection holds while the worker opens it (the app, a second worker) also ends the run with
   /// `skipped: appActive`, logged at debug level only. There is no retry within the run: the next one is the worker's
@@ -1484,7 +1023,7 @@ class FluentDb {
   ///   return r.errors.isEmpty;
   /// });
   /// ```
-  static Future<FluentSyncRunReport> runSync(FluentSyncSetup Function() setup, {Duration? budget}) => FluentSyncEngine.runWorker(setup, budget: budget);
+  static Future<FluentSyncRunReport> runSync(FluentSyncSetup Function() setup, {Duration? budget, FluentCancelToken? cancel}) => FluentSpace.app.runSync(setup, budget: budget, cancel: cancel);
 
   /// See [FluentSyncable.syncWithServer]; the provider of [T] must use `with FluentSyncable<T>` (otherwise nothing is
   /// done: an `ignoredCall` issue and a result with `isSuccess: false`).
@@ -1502,8 +1041,9 @@ class FluentDb {
     FluentCancelToken? cancel,
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) async =>
-      (await _syncable<T>(dbKey, account, 'syncWithServer'))?.syncWithServer(
+      (await _syncable<T>(space, dbKey, account, 'syncWithServer'))?.syncWithServer(
         strategy: strategy,
         onPush: onPush,
         onPull: onPull,
@@ -1519,7 +1059,7 @@ class FluentDb {
       FluentSyncResult<T>(strategy: strategy, isSuccess: false, errorMessage: 'The provider of $T does not use FluentSyncable');
 
   /// See [FluentSyncable.watchSyncStatus]: the sync state of [T]'s table (an error event when [T] does not sync).
-  static Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>({Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account}) => _callStream(dbKey, account, (FluentProvider<T> provider) {
+  static Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>({Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space}) => _callStream(space, dbKey, account, (FluentProvider<T> provider) {
     if (provider is FluentSyncable) return (provider as FluentSyncable).watchSyncStatus(coalesce: coalesce);
     throw FluentLog.raise(
       FluentConfigException('watchSyncStatus<$T>: ${provider.runtimeType} does not sync.', code: FluentErrorCode.syncNotSupported, hint: 'Add `with FluentSyncable<$T>` to ${provider.runtimeType}.'),
@@ -1528,11 +1068,11 @@ class FluentDb {
   });
 
   /// See [FluentSyncable.pendingChanges]: local changes of [T] waiting to be sent (0 when [T] does not sync).
-  static Future<int> pendingChanges<T extends FluentStorable>({FluentFilter? where, FluentDbKey? dbKey, String? account}) async =>
-      await (await _syncable<T>(dbKey, account, 'pendingChanges'))?.pendingChanges(where: where) ?? 0;
+  static Future<int> pendingChanges<T extends FluentStorable>({FluentFilter? where, FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
+      await (await _syncable<T>(space, dbKey, account, 'pendingChanges'))?.pendingChanges(where: where) ?? 0;
 
-  static Future<FluentSyncable<T>?> _syncable<T extends FluentStorable>(FluentDbKey? dbKey, String? account, String operation) async {
-    final FluentProvider<T> provider = await _call(dbKey, account, (FluentProvider<T> p) async => p);
+  static Future<FluentSyncable<T>?> _syncable<T extends FluentStorable>(FluentSpace? space, FluentDbKey? dbKey, String? account, String operation) async {
+    final FluentProvider<T> provider = await _call(space, dbKey, account, (FluentProvider<T> p) async => p);
     if (provider is FluentSyncable<T>) return provider;
     FluentLog.issue(
       FluentIssueKind.ignoredCall,
@@ -1564,7 +1104,9 @@ class FluentDb {
     ExecutionPolicy policy = const ExecutionPolicy(),
     FluentDbKey? dbKey,
     String? account,
+    FluentSpace? space,
   }) => _callStream(
+    space,
     dbKey,
     account,
     (FluentProvider<T> p) => p.watchRemote(
@@ -1614,98 +1156,23 @@ class FluentDb {
   ///   await FluentDb.updateById<Stock>(order.stockId, {'reserved': order.quantity});
   /// });
   /// ```
-  static Future<R> transaction<R>(Future<R> Function() action, {FluentDbKey? dbKey, String? account}) => Future.sync(() async {
-    // With account groups and no dbKey, the transaction runs in the account's database ([account], else the active
-    // account's; the only account group); it is opened first when closed.
-    if (dbKey == null && (account != null || _instance._activeAccount != null) && _instance._accountGroups.length == 1) {
-      final FluentAccountGroup group = _instance._accountGroups.values.single;
-      final String name = _instance._accountDbName(group, account, 'transaction');
-      if (!_instance._groupedRegistry.containsKey(name)) {
-        await FluentDbInternals.openAccount(account ?? _instance._activeAccount!, group: group.name);
-        _instance._applyAccountPriority();
-      }
-      return _transactionOn(_transactionDbName(FluentDbKey(name)), action);
-    }
-    return _transactionOn(_transactionDbName(dbKey), action);
-  });
-
-  /// [transaction] on the database group [dbName].
-  static Future<R> _transactionOn<R>(String dbName, Future<R> Function() action) async {
-    final FluentTransactionScope? open = FluentTransactionScope.of(dbName);
-    if (open != null) return open.serialized(() => open.savepoint(action)); // in call order with the other calls of the transaction
-
-    final Database database = _instance._groupedRegistry[dbName]!.all.first.db;
-    FluentTransactionScope? scope;
-    final Object? result;
-    try {
-      result = await FluentEngine().dispatch(
-        FluentTask(
-          action: FluentDbAction.transaction,
-          table: '',
-          dbName: dbName,
-          // The connection waits for a busy file before the body starts ([FluentBusyWait]), never after.
-          data: () => database.transaction((txn) {
-            final FluentTransactionScope open = scope = FluentTransactionScope(dbName, txn);
-            final Timer? watchdog = FluentEngine().watchTransaction(open);
-            return open.run(action).whenComplete(() => watchdog?.cancel());
-          }),
-        ),
-      );
-    } on DatabaseException catch (e, s) {
-      scope?.rolledBack();
-      throw FluentLog.raise(FluentTransactionScope.sqlError(dbName, e, s), tag: 'FluentDb.transaction'); // a failed COMMIT / BEGIN
-    } catch (_) {
-      scope?.rolledBack(); // keys its inserts gave the models are taken back: SQLite reuses the rowids
-      rethrow;
-    }
-    scope?.committed();
-    for (final (FluentTask task, FluentProvider provider, Object? written) in scope?.pendingEvents ?? const <(FluentTask, FluentProvider, Object?)>[]) {
-      FluentEngine().publishChange(task, provider, written);
-    }
-    for (final (FluentTask task, FluentProvider provider, List<FluentTouchedTable> touched) in scope?.pendingTouched ?? const <(FluentTask, FluentProvider, List<FluentTouchedTable>)>[]) {
-      FluentEngine().publishTouched(task, provider, touched);
-    }
-    return result as R;
-  }
-
-  /// The database group of a transaction: [dbKey], or the only open group.
-  static String _transactionDbName(FluentDbKey? dbKey) {
-    final Iterable<String> open = _instance._groupedRegistry.entries.where((e) => e.value.all.isNotEmpty).map((e) => e.key);
-    final String? name = dbKey?.dbName ?? (open.length == 1 ? open.single : null);
-    if (name != null && open.contains(name)) return name;
-
-    if (dbKey != null) throw _databaseNotOpen(dbKey.dbName, 'FluentDb.transaction', what: 'Database "${dbKey.dbName}" is not open, so a transaction cannot run on it.');
-    throw FluentLog.raise(
-      FluentArgumentException(
-        'dbKey',
-        'several database groups are open (${open.join(', ')}), the transaction does not know which one to use',
-        hint: 'Pass dbKey of the group whose models the transaction changes. A transaction covers one database file.',
-      ),
-      tag: 'FluentDb.transaction',
-    );
-  }
+  static Future<R> transaction<R>(Future<R> Function() action, {FluentDbKey? dbKey, String? account}) => FluentSpace.app.transaction(action, dbKey: dbKey, account: account);
 
   /// The measured query costs (slowest first), of one database ([dbKey]) and / or one [table], or of everything.
   ///
   /// The library learns how long each query shape takes (and how many rows it returns) from real runs and keeps it
   /// in each database, so it is known right after a restart. Print it while optimizing: `debugPrint('${FluentDb.queryStats()}')`.
-  static FluentQueryStats queryStats({FluentDbKey? dbKey, String? table}) => FluentQueryStats(FluentTableStatsTracker().costs(db: dbKey?.dbName, table: table));
+  static FluentQueryStats queryStats({FluentDbKey? dbKey, String? table}) => FluentSpace.app.queryStats(dbKey: dbKey, table: table);
 
   /// Forgets the measured query costs of [dbKey] / [table] (everything without them), e.g. after adding an index, so
   /// the hints and the scheduler start from fresh measurements.
-  static void forgetQueryStats({FluentDbKey? dbKey, String? table}) => FluentTableStatsTracker().forget(db: dbKey?.dbName, table: table);
+  static void forgetQueryStats({FluentDbKey? dbKey, String? table}) => FluentSpace.app.forgetQueryStats(dbKey: dbKey, table: table);
 
   /// Deletes rows that reference a missing row (dangling references) in [dbKey] (in every database without it).
   ///
   /// Rarely needed: with foreign keys on (the default) SQLite never leaves any; the start-up maintenance cleans them
   /// when foreign keys are off or a check found some.
-  static Future<void> cleanOrphans({FluentDbKey? dbKey}) async {
-    if (dbKey != null && !_instance._groupedRegistry.containsKey(dbKey.dbName)) throw _databaseNotOpen(dbKey.dbName, 'FluentDb:cleanOrphans');
-    for (final MapEntry<String, _FluentProviderIndex> entry in List.of(_instance._groupedRegistry.entries)) {
-      if (dbKey != null && entry.key != dbKey.dbName) continue;
-      await _instance._cleanOrphans(entry.key, entry.value.all);
-    }
-  }
+  static Future<void> cleanOrphans({FluentDbKey? dbKey}) => FluentSpace.app.cleanOrphans(dbKey: dbKey);
 
   /// What the library found and did in this run: hints grouped by impact (important / medium / small, plus those
   /// derived from the queries measured in earlier runs), automatic changes, warnings and errors nobody received —
@@ -1758,7 +1225,7 @@ class FluentDb {
   );
 
   /// The global settings in use (`init(config:)`, or the last [configure]).
-  static FluentConfig get config => FluentEngine().config;
+  static FluentConfig get config => FluentSpace.app.config;
 
   /// Replaces the global settings while the app runs, e.g. less maintenance in battery saver:
   /// `FluentDb.configure(const FluentConfig(optimizeInterval: null, trashPurgeInterval: null))`.
@@ -1769,46 +1236,7 @@ class FluentDb {
   ///
   /// An interval that cannot work (zero or negative: `trashPurgeInterval`, `optimizeInterval`, the watchdogs) is
   /// replaced by its default, with a `configFallback` warning.
-  static void configure(FluentConfig config) {
-    _configEpoch++;
-    final FluentConfig safe = _checkedConfig(config);
-    _lastFluentConfig = safe;
-    FluentEngine().applyConfig(safe);
-    _instance._restartTimers(safe);
-    // A running init (or restart) ends with the timers of the config it started with: afterwards the timers follow the
-    // latest stored config again, so the stored settings and the timers always agree.
-    unawaited(_instance._serialized(() async => _instance._restartTimers(_lastFluentConfig), counts: false).catchError((Object _) {}));
-  }
-
-  /// [config] with every interval that cannot work replaced by its default (a `configFallback` warning each).
-  static FluentConfig _checkedConfig(FluentConfig config) => config.withSafeIntervals(
-    onReaders: (int bad, int used) => FluentLog.issue(
-      FluentIssueKind.configFallback,
-      'FluentConfig.readConnections is $bad; a pool cannot be smaller than 0, so $used is used.',
-      subject: 'readConnections',
-      tag: 'FluentDb:config',
-      hint: 'Set FluentConfig(readConnections: n) with n from 0, or null to let the library choose.',
-    ),
-    (String name, Duration bad, Duration fallback) {
-    if (bad > Duration.zero) {
-      FluentLog.issue(
-        FluentIssueKind.configFallback,
-        'FluentConfig.$name is ${bad.inMicroseconds / 1000} ms; the job would run again as soon as it ends and the library would never be idle, so ${fallback.inSeconds} s is used.',
-        subject: name,
-        tag: 'FluentDb:config',
-        hint: 'Use an interval of at least ${FluentConfig.minMaintenanceInterval.inSeconds} s (the default suits apps), or null to switch it off. '
-            'Tests move the library clock instead of waiting: db.clock.advance(...) runs a due timer at once.',
-      );
-      return;
-    }
-    FluentLog.issue(
-      FluentIssueKind.configFallback,
-      'FluentConfig.$name is ${bad.inMilliseconds} ms; a zero or negative interval would run its job without waiting, so the default (${fallback.inSeconds} s) is used.',
-      subject: name,
-      tag: 'FluentDb:config',
-      hint: 'Use a positive Duration, or null to switch it off: FluentConfig($name: null).',
-    );
-  });
+  static void configure(FluentConfig config) => FluentSpace.app.configure(config);
 
   /// Merges the write-ahead log of [dbKey] (the only open database without it) into the database file and empties
   /// it (`PRAGMA wal_checkpoint(TRUNCATE)` on the main connection). Queued like a write: it runs after every earlier
@@ -1824,7 +1252,7 @@ class FluentDb {
   /// ```dart
   /// final bool complete = await FluentDb.checkpoint(dbKey: AppDb.main);
   /// ```
-  static Future<bool> checkpoint({FluentDbKey? dbKey}) => _FluentDbBackup._checkpoint(dbKey);
+  static Future<bool> checkpoint({FluentDbKey? dbKey}) => FluentSpace.app.checkpoint(dbKey: dbKey);
 
   /// Writes a copy of the database of [dbKey] (the only open database without it) to the file [to]: pauses the queue
   /// ([pauseQueue]), checkpoints the log ([checkpoint]), lets SQLite write the copy (`VACUUM INTO`: compact, with every
@@ -1845,7 +1273,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main);
   /// ```
-  static Future<void> backup(String to, {FluentDbKey? dbKey}) => _FluentDbBackup._backup(to, dbKey);
+  static Future<void> backup(String to, {FluentDbKey? dbKey}) => FluentSpace.app.backup(to, dbKey: dbKey);
 
   /// Pauses the task queue of [dbKey] (of every database without it): completes when the running tasks have
   /// finished; later calls wait until [resumeQueue]. Use it before copying the database file (backups).
@@ -1859,7 +1287,7 @@ class FluentDb {
   /// ```dart
   /// await FluentDb.backup(backupPath, dbKey: myDbKey); // pause, checkpoint, copy, resume
   /// ```
-  static Future<void> pauseQueue({FluentDbKey? dbKey}) async => await FluentEngine().pauseQueue(dbName: dbKey?.dbName);
+  static Future<void> pauseQueue({FluentDbKey? dbKey}) => FluentSpace.app.pauseQueue(dbKey: dbKey);
 
   /// Resumes the task queue paused by [pauseQueue]; the waiting calls run. Call it in a `finally` block.
   ///
@@ -1873,5 +1301,5 @@ class FluentDb {
   ///   FluentDb.resumeQueue();
   /// }
   /// ```
-  static void resumeQueue({FluentDbKey? dbKey}) => FluentEngine().resumeQueue(dbName: dbKey?.dbName);
+  static void resumeQueue({FluentDbKey? dbKey}) => FluentSpace.app.resumeQueue(dbKey: dbKey);
 }
