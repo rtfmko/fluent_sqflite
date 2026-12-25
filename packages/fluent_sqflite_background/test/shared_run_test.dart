@@ -113,6 +113,8 @@ class FakeWaker implements FluentBackgroundWaker {
   }
 }
 
+/// Short times for tests of hanging syncs. A sync that failed the last time has only `probe` to show a step: too short for opening a
+/// database on a busy machine, so a test whose failed sync has to work in its next run takes the real times for it.
 const BackgroundTimes quick = BackgroundTimes(
   usual: Duration(seconds: 2),
   stall: Duration(milliseconds: 400),
@@ -311,11 +313,13 @@ void main() {
       expect(took.elapsed, lessThan(const Duration(seconds: 5)));
       expect((await status('pack_a'))!.lastOutcome, FluentBackgroundOutcome.stopped);
       server.clear();
+      BackgroundTimes.current = const BackgroundTimes(); // see [quick]
       await run();
       expect(sent, ['pack_a:x']);
     });
 
     test('a sync that took the process down goes alone at the end; the second time it rests, then comes back', () async {
+      BackgroundTimes.current = const BackgroundTimes(); // see [quick]
       const BackgroundList list = BackgroundList();
       await writes('pack_a');
       await writes('pack_b');
@@ -354,6 +358,7 @@ void main() {
     expect(called, ['pack_a:1']);
     expect((await status('pack_a'))!.lastOutcome, FluentBackgroundOutcome.stopped);
     server.clear();
+    BackgroundTimes.current = const BackgroundTimes(); // see [quick]
     await run();
     expect(sent, ['pack_a:1', 'pack_a:2']);
   });
@@ -383,6 +388,7 @@ void main() {
     });
 
     test('it stops trying after the pauses; with untilDone it goes on', () async {
+      BackgroundTimes.current = BackgroundTimes(usual: quick.usual, pauses: quick.pauses, grace: quick.grace); // see [quick]
       for (final bool untilDone in [false, true]) {
         called.clear();
         await writes('pack_a', ['$untilDone']);
