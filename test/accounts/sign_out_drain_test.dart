@@ -332,13 +332,14 @@ void main() {
       api.down = false;
       await sync!.syncNow();
       expect(api.calls, containsAll(['status:a:1', 'status:a:5']), reason: 'both carry the user id: the app picks credentials by it');
-      await eventually(() async => !File(await fileOf(copy)).existsSync(), reason: 'the copy is deleted once drained');
+      // The record goes last, after the files: a crash between them is finished at the next start.
+      await eventually(() async => (await FluentAccountRegistry.instance.drainKeysOf('a')).isEmpty, reason: 'the copy is deleted once drained');
+      expect(File(await fileOf(copy)).existsSync(), isFalse);
       expect(drained.single.$1.id, 'a');
       expect(drained.single.$1.state, FluentAccountState.retired);
       expect(drained.single.$2.sent, 1);
       expect(await stateOf('a'), FluentAccountState.active, reason: 'the new account stays');
       expect(await FluentDb.count<Order>(), 1);
-      expect(await FluentAccountRegistry.instance.drainKeysOf('a'), isEmpty);
       expect(routeIds.where((id) => id.contains('\u0000') || id.contains('\u0001')), isEmpty, reason: 'accountRoutes never sees an internal key');
     });
 

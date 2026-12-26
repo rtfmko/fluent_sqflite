@@ -300,6 +300,23 @@ void main() {
       expect(issues.map((FluentIssue i) => i.kind), isNot(contains(FluentIssueKind.secretsKeyLost)));
     });
 
+    for (final (String name, Future<void> Function() clear) in [('deleteStore', FluentSecrets.deleteStore), ('reset', FluentSecrets.reset)]) {
+      test('a write made right after $name() was called (not awaited) is kept', () async {
+        final VaultProvider p = VaultProvider();
+        await FluentSecrets.open(keyProvider: p, directory: dir);
+        await FluentSecrets.writeAll({'token': 't', 'old': 'o'});
+        final Future<void> clearing = clear();
+        final Future<void> writing = FluentSecrets.write('token', 'new');
+        await Future.wait([clearing, writing]);
+        expect(await FluentSecrets.read('token'), 'new');
+        expect(await FluentSecrets.read('old'), isNull);
+        await FluentSecrets.close();
+        expect(await FluentSecrets.open(keyProvider: p, directory: dir), FluentSecretsState.ready);
+        expect(await FluentSecrets.read('token'), 'new');
+        expect(issues.map((FluentIssue i) => i.kind), isNot(contains(FluentIssueKind.secretsKeyLost)));
+      });
+    }
+
     test('open with new settings: a call made while it closes the old store goes to the new one', () async {
       final CountingProvider p = newProvider();
       await FluentSecrets.open(keyProvider: p, directory: dir);

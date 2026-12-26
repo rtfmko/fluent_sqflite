@@ -309,19 +309,46 @@ abstract final class FluentSecrets {
   /// makes a new key. In a background task it does nothing (a warning).
   static Future<void> reset({FluentSpace? space}) async {
     if (_ignoredInBackground('reset') || _ignoredInCall('reset')) return;
-    if (await _sharedWithSpaces(space)) return _resetSpace(space);
+    await _clear(
+      space,
+      () => _use((SecretStoreCore c) async {
+        // The calls running end first (a reset under them would drop the key they use).
+        await c.idle(own: 1);
+        await c.resetAll();
+      }),
+    );
+  }
+
+  /// [reset] / [deleteStore] of [space]: its accounts when others have secrets in the store, else the whole store ([whole]).
+  /// Alone from the first step on ([_exclusive]): a call made after it waits, so what that call writes is never cleared with
+  /// the old secrets, and nobody becomes a user of the store between the question who uses it and the answer to it.
+  static Future<void> _clear(FluentSpace? space, Future<void> Function() whole) async {
+    bool all = false;
     try {
-      // Alone: the calls running end first (a reset under them would drop the key they use), new ones wait.
-      await _exclusive(
-        () => _use((SecretStoreCore c) async {
-          await c.idle(own: 1);
-          await c.resetAll();
-        }),
-      );
+      await _exclusive(() async {
+        bool shared = await _sharedWithSpaces(space);
+        if (!shared && _opening != null) {
+          // A call that runs already may be writing the first secret of a space: ask again when it ended.
+          try {
+            await _use((SecretStoreCore c) => c.idle(own: 1));
+          } on FluentException {
+            // The store does not open: no call runs on it.
+          }
+          shared = await _sharedWithSpaces(space);
+        }
+        if (shared) return _resetSpace(space);
+        all = true;
+        await whole();
+      });
     } finally {
-      _generation++;
-      _changes.add('*');
+      if (all) _allChanged();
     }
+  }
+
+  /// Every value may be another one now: sessions end, watches read again.
+  static void _allChanged() {
+    _generation++;
+    _changes.add('*');
   }
 
   /// Whether a reset of [space] (`null`: the app) must leave secrets of others in the store: always for a space, for
@@ -340,7 +367,7 @@ abstract final class FluentSecrets {
     );
   }
 
-  /// Ends every account of [space] (`null`: the app). Not alone like a reset of the whole store: the calls of others go on.
+  /// Ends every account of [space] (`null`: the app). The calls running go on (those of others too): it does not wait for them.
   static Future<void> _resetSpace(FluentSpace? space) async {
     for (final String id in await _use((SecretStoreCore c) => c.resetSpace(_storedId(space?.name ?? '', '')))) {
       _signOuts[id] = (_signOuts[id] ?? 0) + 1;
@@ -353,7 +380,7 @@ abstract final class FluentSecrets {
   /// [reset]. In a background task it does nothing (a warning).
   static Future<void> deleteStore({FluentSpace? space}) async {
     if (_ignoredInBackground('deleteStore') || _ignoredInCall('deleteStore')) return;
-    return await _sharedWithSpaces(space) ? _resetSpace(space) : deleteWholeStore();
+    await _clear(space, _deleteWhole);
   }
 
   /// Deletes the whole store, for the app and every space: every account, the file (with its WAL and journal, and
@@ -365,50 +392,52 @@ abstract final class FluentSecrets {
     try {
       // Alone: a call made meanwhile waits and opens the new store after the key was forgotten (else the forget
       // would drop the key that call made).
-      await _exclusive(() async {
-        // The open store's provider and path (a rotation may have moved it); else where it would open: never opened
-        // just to be deleted, also when it cannot open.
-        ({FluentKeyProvider provider, String path})? store;
-        if (_opening != null) {
-          try {
-            store = await _use((SecretStoreCore c) async => (provider: c.provider, path: c.db.path));
-          } on FluentException {
-            store = null;
-          }
-        }
-        store ??= (provider: _provider ?? FluentKeyProvider.platform(), path: await _path());
-        await close();
-        try {
-          for (final String suffix in ['', '-wal', '-shm', '-journal']) {
-            final File f = File('${store.path}$suffix');
-            if (f.existsSync()) await f.delete();
-          }
-          // Damaged stores moved aside earlier ([_moveAside]), with their WAL and journal.
-          final File file = File(store.path);
-          final String aside = '${file.uri.pathSegments.last}.corrupt-';
-          if (file.parent.existsSync()) {
-            for (final FileSystemEntity f in file.parent.listSync()) {
-              if (f is File && f.uri.pathSegments.last.startsWith(aside)) await f.delete();
-            }
-          }
-        } on FileSystemException catch (e, st) {
-          throw FluentLog.raise(
-            FluentQueryException('The secrets store file could not be deleted.', cause: e, stackTrace: st, hint: 'Another process may hold it open; try again. Nothing else was changed.'),
-            tag: 'FluentSecrets',
-          );
-        }
-        try {
-          await store.provider.forget();
-        } catch (e, st) {
-          throw FluentLog.raise(
-            FluentKeyException('The secrets store was deleted, but its key provider failed to forget its key.', cause: e, stackTrace: st, hint: 'The file is gone; the key it leaves cannot open anything. The next open makes a new key.'),
-            tag: 'FluentSecrets',
-          );
-        }
-      });
+      await _exclusive(_deleteWhole);
     } finally {
-      _generation++;
-      _changes.add('*');
+      _allChanged();
+    }
+  }
+
+  /// [deleteWholeStore], inside [_exclusive].
+  static Future<void> _deleteWhole() async {
+    // The open store's provider and path (a rotation may have moved it); else where it would open: never opened
+    // just to be deleted, also when it cannot open.
+    ({FluentKeyProvider provider, String path})? store;
+    if (_opening != null) {
+      try {
+        store = await _use((SecretStoreCore c) async => (provider: c.provider, path: c.db.path));
+      } on FluentException {
+        store = null;
+      }
+    }
+    store ??= (provider: _provider ?? FluentKeyProvider.platform(), path: await _path());
+    await close();
+    try {
+      for (final String suffix in ['', '-wal', '-shm', '-journal']) {
+        final File f = File('${store.path}$suffix');
+        if (f.existsSync()) await f.delete();
+      }
+      // Damaged stores moved aside earlier ([_moveAside]), with their WAL and journal.
+      final File file = File(store.path);
+      final String aside = '${file.uri.pathSegments.last}.corrupt-';
+      if (file.parent.existsSync()) {
+        for (final FileSystemEntity f in file.parent.listSync()) {
+          if (f is File && f.uri.pathSegments.last.startsWith(aside)) await f.delete();
+        }
+      }
+    } on FileSystemException catch (e, st) {
+      throw FluentLog.raise(
+        FluentQueryException('The secrets store file could not be deleted.', cause: e, stackTrace: st, hint: 'Another process may hold it open; try again. Nothing else was changed.'),
+        tag: 'FluentSecrets',
+      );
+    }
+    try {
+      await store.provider.forget();
+    } catch (e, st) {
+      throw FluentLog.raise(
+        FluentKeyException('The secrets store was deleted, but its key provider failed to forget its key.', cause: e, stackTrace: st, hint: 'The file is gone; the key it leaves cannot open anything. The next open makes a new key.'),
+        tag: 'FluentSecrets',
+      );
     }
   }
 

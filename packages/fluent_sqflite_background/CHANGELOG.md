@@ -5,6 +5,8 @@
 * Added: routes with `sendUnmeteredOnly` keep to their rule in a background run. With `FluentWake.whenPending`, when only
   they are left, Android gets a task that waits for an unmetered network (`fluent_sqflite.sync.unmetered`); a custom
   `FluentBackgroundWaker` sees it as `waitForPending` with `unmeteredOnly`.
+* Fixed: a secret written right after `FluentSecrets.deleteStore()` or `reset()` was called, without waiting for it, could be
+  deleted with the old ones. Such a call now waits, as documented. The same for the first secret of a `FluentSpace` written at the moment the app clears its store.
 
 ## 2.0.0-dev.8.4
 

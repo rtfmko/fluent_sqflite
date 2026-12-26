@@ -257,6 +257,35 @@ void main() {
       expect(await FluentSecrets.account('u').read('k'), 'fresh');
     });
 
+    for (final (String name, Future<void> Function({FluentSpace? space}) clear) in [('reset', FluentSecrets.reset), ('deleteStore', FluentSecrets.deleteStore)]) {
+      test('$name: a write of the space or the app made right after the call is kept', () async {
+        await fill();
+        for (final FluentSpace? space in [pack, null]) {
+          final FluentSecretStore store = FluentSecrets.account('u', space: space ?? FluentSpace.app);
+          await Future.wait([clear(space: space), store.write('k', 'new')]);
+          expect(await store.read('k'), 'new', reason: '${space?.name}');
+          expect(await FluentSecrets.account('main', space: space ?? FluentSpace.app).read('k'), isNull);
+        }
+      });
+
+      test('$name of the app keeps the first secret of a space whose write runs at that moment', () async {
+        await FluentSecrets.write('k', 'v');
+        final Completer<void> go = Completer<void>();
+        final FluentSecretStore mine = FluentSecrets.account('u', space: pack);
+        final Future<void> first = mine.importOnce('x', () async {
+          await go.future;
+          return {'k': 'first'};
+        });
+        await pumpEventQueue();
+        final Future<void> clearing = clear();
+        await Future<void>.delayed(const Duration(milliseconds: 50)); // the app asked who uses the store: nobody yet
+        go.complete();
+        await Future.wait([first, clearing]);
+        expect(await mine.read('k'), 'first');
+        expect(await FluentSecrets.read('k'), isNull);
+      });
+    }
+
     test('without secrets of a space the calls of the app clear the whole store, as before', () async {
       await FluentSecrets.write('k', 'v');
       await FluentSecrets.reset();

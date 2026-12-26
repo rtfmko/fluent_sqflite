@@ -10,6 +10,8 @@ move it here.
   `FluentPushResult.accepted(conflicts:, deletedConflicts:)` (`parts/sync/fluent_row_versions.dart`), both optional for the server. Tests:
   `test/provider/sync/start_over_test.dart`, `row_version_test.dart`, `sync_contract_fuzz_test.dart` (random changes on both sides, lost
   answers, killed at random moments, against servers with and without versions).
+* `FluentSecrets.deleteStore` / `reset` asked who uses the store before they locked it (since dev.8.4): a write made in between went into the store
+  that was then deleted. `_clear` locks first. Tests: "right after" in `secret_final_audit_test.dart` and `space_secrets_test.dart`. Found by CI.
 * A push that is too large (413) goes in halves: `pushBatch` in `fluent_syncable.dart`; test: `too_large_test.dart`.
 * `deleteDatabases`: a watch read between the "empty" event and the deletion kept the old rows; the event is sent again after the files are gone.
   Test: `test/db/lifecycle_mutation_test.dart`. Found as a test that failed only on a busy machine.
