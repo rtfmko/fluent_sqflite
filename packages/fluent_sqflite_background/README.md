@@ -53,6 +53,11 @@ Give the routes `window: FluentWindow.immediate` (every change is sent while the
 background task does nothing; after the app is gone (its claim runs out after 5 min) the task syncs. Android runs
 it at the earliest every 15 min; iOS decides when.
 
+Heavy data only on Wi-Fi: give the route `sendUnmeteredOnly: true` and the setup
+`unmetered: FluentBackgroundSync.isUnmetered`; the app and the background run keep to it. With
+`wake: FluentWake.whenPending` Android gets a task that waits for an unmetered network once nothing else is left to send
+(`fluent_sqflite.sync.unmetered`); iOS looks at the network after each wake-up.
+
 ## Packages: one task for all
 
 The system starts **one** task per app. Packages with a `FluentSpace` of their own add their sync to it:
@@ -198,6 +203,8 @@ lost keys (a reinstall), a locked phone, damaged files: see the guide.
 * `FluentBackgroundSync.status(space:, function:)`, `wakeUps()`, `runNow()`, `flush(...)`, `waker`.
 * `FluentBackgroundSync.schedule(every:, requiresNetwork:, unmeteredOnly:, requiresBatteryNotLow:)` — the periodic task
   (calling it again updates it); `unmeteredOnly: true` waits for Wi-Fi / an unmetered network (Android; iOS cannot tell).
+* `FluentBackgroundSync.isUnmetered()` — whether the network costs nothing, for `FluentSyncSetup(unmetered:)`. The
+  plugin adds `ACCESS_NETWORK_STATE` on Android. `true` on the desktop.
 * `FluentBackgroundSync.syncWhenOnline(delay:, unmeteredOnly:)` — one run as soon as there is a network. Android tries it
   again (30 s, doubling) when it failed or was skipped because the app was syncing or the server could not be reached.
 * `FluentBackgroundSync.cancel()` — stops the app's own sync, functions and one-off run; packages go on. `cancel(all: true)` stops
@@ -220,7 +227,7 @@ lost keys (a reinstall), a locked phone, damaged files: see the guide.
 Follow the [workmanager quickstart](https://docs.page/fluttercommunity/flutter_workmanager/quickstart) for Android and
 iOS (iOS: background modes, the permitted BGTaskScheduler identifiers in `Info.plist`, the registration in
 `AppDelegate`). The task name this package schedules is `fluent_sqflite.sync` (`FluentBackgroundSync.taskName`); the
-unique names are `fluent_sqflite.sync.periodic`, `.pending`, `.once` and `.now`. iOS decides when a background task
+unique names are `fluent_sqflite.sync.periodic`, `.pending`, `.unmetered`, `.once` and `.now`. iOS decides when a background task
 runs (not at a fixed period); test it on a device.
 
 iOS with workmanager 0.10 (workmanager_apple 0.9), steps that are easy to miss (the example app has all of them):

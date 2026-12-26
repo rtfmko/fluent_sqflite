@@ -11,7 +11,7 @@ part of 'fluent_sync_engine.dart';
 /// the call is over. Calls on several tables of one database share it.
 @internal
 class FluentManualClaim {
-  FluentManualClaim._(this._book) : _owner = '$_manualOwner${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 30)}';
+  FluentManualClaim._(this._book) : _owner = FluentSyncProcess.sign('$_manualOwner${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 30)}');
 
   /// How long a call waits for the worker to hand over. A worker that hangs in a call does not hold the app up longer:
   /// the app sends itself, with the same idempotency keys.
@@ -30,11 +30,15 @@ class FluentManualClaim {
   /// wrote it ([clockWrongAfter]).
   static bool isLive(int until, int now) => until > now && until <= now + clockWrongAfter.inMilliseconds;
 
+  /// [isLive] for the claim [row] of the database behind [ex], and its process is not surely gone.
+  static bool _holds(DatabaseExecutor ex, Map<String, Object?> row, int now) =>
+      isLive((row['alive_until'] as int?) ?? 0, now) && !FluentSyncProcess.isGone(row['owner'] as String?, ex.database.path);
+
   /// Whether a background worker holds a live claim to sync the database behind [ex].
   static Future<bool> workerHolds(DatabaseExecutor ex) async {
     if ((await ex.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '$_ownerTable'")).isEmpty) return false;
-    final Map<String, Object?>? r = (await ex.rawQuery('SELECT kind, alive_until FROM $_ownerTable WHERE id = 1')).firstOrNull;
-    return r != null && r['kind'] == FluentSyncRunner.worker.name && isLive((r['alive_until'] as int?) ?? 0, FluentClock.millis);
+    final Map<String, Object?>? r = (await ex.rawQuery('SELECT owner, kind, alive_until FROM $_ownerTable WHERE id = 1')).firstOrNull;
+    return r != null && r['kind'] == FluentSyncRunner.worker.name && _holds(ex, r, FluentClock.millis);
   }
 
   /// The claims held (or being taken) now, by database name.
@@ -135,15 +139,14 @@ class FluentManualClaim {
     }
   }
 
-  /// Takes a claim that is free, ran out, or (with [force]) is a worker's; else asks the worker to hand over. Returns
+  /// Takes a claim that is free, ran out, is of a process that is gone, or (with [force]) is a worker's; else asks the worker to hand over. Returns
   /// whether a worker still holds it. A claim of the app itself (auto sync in another state) stays as it is.
   Future<bool> _ask(DatabaseExecutor ex, {required bool force}) async {
     if (_over.isCompleted) return false; // every call was cancelled meanwhile
     final int now = FluentClock.millis;
     await ex.rawInsert("INSERT OR IGNORE INTO $_ownerTable (id, owner, kind, alive_until, wanted) VALUES (1, '', '', 0, 0)");
-    final Map<String, Object?> row = (await ex.rawQuery('SELECT kind, alive_until FROM $_ownerTable WHERE id = 1')).first;
-    final int until = row['alive_until']! as int;
-    final bool live = isLive(until, now);
+    final Map<String, Object?> row = (await ex.rawQuery('SELECT owner, kind, alive_until FROM $_ownerTable WHERE id = 1')).first;
+    final bool live = _holds(ex, row, now);
     if (live && row['kind'] != FluentSyncRunner.worker.name) {
       _borrowed = true;
       _began = FluentSyncEngine._takenBack[_book.dbName] ?? 0;
@@ -185,8 +188,10 @@ class FluentManualClaim {
   static Future<bool> keepWorkersOff(DatabaseExecutor ex) async {
     if ((await ex.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '$_ownerTable'")).isEmpty) return false;
     final int now = FluentClock.millis;
-    final int asked = await ex.rawUpdate("UPDATE $_ownerTable SET wanted = 1 WHERE id = 1 AND kind = 'worker' AND alive_until > ? AND alive_until <= ?", [now, now + clockWrongAfter.inMilliseconds]);
-    if (asked > 0) return true;
+    if (await workerHolds(ex)) {
+      await ex.rawUpdate('UPDATE $_ownerTable SET wanted = 1 WHERE id = 1');
+      return true;
+    }
     await ex.rawInsert("INSERT OR REPLACE INTO $_ownerTable (id, owner, kind, alive_until, wanted) VALUES (1, '${_manualOwner}sign-out', 'app', ?, 0)", [now + _signedOutFor.inMilliseconds]);
     return false;
   }

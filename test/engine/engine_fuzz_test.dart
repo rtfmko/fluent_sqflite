@@ -420,8 +420,12 @@ void main() {
     test('G7 / G12 / G30: random bursts of unawaited calls on two databases equal a serial run (files with a read pool, seed $seed)', () => run(pool: true, seed: seed));
   }
 
-  test("the generator really exercises the engine's shortcuts (merged saves, collapsed reads, batched lookups)", () {
+  test("the generator really exercises the engine's shortcuts (merged saves, collapsed reads, batched lookups)", () async {
     if (fuzzSeed() != null) return; // one replayed seed need not hit every shortcut
+    // Run alone or in a shard, without the tests above: a few seeds of its own.
+    for (int i = 0; i < 20 && (merged == 0 || collapsed == 0 || batched == 0); i++) {
+      await run(pool: false, seed: _seedBase + i);
+    }
     expect(merged, greaterThan(0), reason: 'saves were merged');
     expect(collapsed, greaterThan(0), reason: 'identical reads were collapsed');
     expect(batched, greaterThan(0), reason: 'lookups were batched');

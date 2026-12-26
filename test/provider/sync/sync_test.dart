@@ -324,8 +324,12 @@ void main() {
 
   test('the trash keeps deletions that were not pushed yet; clearTable leaves no tombstones', () async {
     await items.save(Item(id: 1, name: 'a'));
+    await push(items);
     await items.delete(Item(id: 1, name: 'a'));
     expect(await items.trash.empty(olderThan: Duration.zero), 0);
+    await items.save(Item(id: 9, name: 'never pushed'));
+    await items.delete(Item(id: 9, name: 'never pushed'));
+    expect(await items.trash.empty(olderThan: Duration.zero), 1, reason: 'the server never heard of 9: nothing to push');
 
     await notes.save(Note(id: 1, text: 'x'));
     await notes.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => const FluentPushResult.accepted());
@@ -514,7 +518,7 @@ void main() {
     expect(since, first, reason: 'an interrupted pull does not move the since');
   });
 
-  test('push results: refused rows stay waiting, the server version of a row is stored as synced', () async {
+  test('push results: refused rows wait for the app, the server version of a row is stored as synced', () async {
     await items.saveAll([for (int i = 1; i <= 4; i++) Item(id: i, name: 'i$i')]);
     int calls = 0;
     final FluentSyncResult<Item> result = await items.syncWithServer(
@@ -529,8 +533,10 @@ void main() {
     expect(result.pushed, 3);
     expect(result.rejected, 1);
     expect(calls, 2, reason: 'the refused row is not sent again in the same sync');
-    expect(await items.pendingChanges(), 1);
+    expect(await items.pendingChanges(), 0);
+    expect((await items.rejectedChanges()).map((r) => r.model.id), [1]);
     expect((await items.findById(2))?.name, 'i2 (server)');
+    expect(await items.retryRejected(), 1);
     expect((await push(items)).changed, ['i1'], reason: 'only the refused row is sent next time');
   });
 

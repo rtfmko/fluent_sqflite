@@ -45,7 +45,7 @@ extension _FluentDbAccountStatus on FluentSpace {
         final bool event = r['ev'] == 1;
         // Waiting state rows are counted from their tables (pendingWindow), like the sync engine's stats do.
         switch (r['status']) {
-          case 'pending' when event:
+          case 'pending' || 'early' when event:
             pending += n;
           case 'sending' when event:
             sending += n;
@@ -53,7 +53,7 @@ extension _FluentDbAccountStatus on FluentSpace {
             failed += n;
           case 'sent':
             sent += n;
-          case 'dead':
+          case 'dead' when event: // refused rows of a state route are counted from their tables
             dead += n;
         }
         final int? last = r['last'] as int?;
@@ -72,8 +72,9 @@ extension _FluentDbAccountStatus on FluentSpace {
           // As an account operation: a deletion must not run into this open file.
           await _accountOp(() async {
             final String path = await FluentLifecycleHooks.databasePath(g.directory, db);
-            final ({int pending, List<Map<String, Object?>> outbox}) closed = await _countFile(path, db, g);
+            final ({int pending, int rejected, List<Map<String, Object?>> outbox}) closed = await _countFile(path, db, g);
             pending += closed.pending;
+            dead += closed.rejected;
             addOutbox(closed.outbox);
           });
           continue;
@@ -81,7 +82,11 @@ extension _FluentDbAccountStatus on FluentSpace {
         // Before the reads below, which would count themselves; the library's own bookkeeping is not the app's work.
         queued += math.max(0, FluentEngine().tasksOf(db) - FluentEngine().libraryTasksOf(db));
         for (final FluentProvider p in providers) {
-          if (p is FluentSyncable) pending += (await p.pendingWindow()).count;
+          if (p is FluentSyncable) {
+            final FluentPendingWindow w = await p.pendingWindow();
+            pending += w.count + w.blocked;
+            dead += w.rejected;
+          }
         }
         addOutbox(await providers.first.bookkeeping((ex) async {
           if ((await ex.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__fluent_outbox'")).isEmpty) return const [];
@@ -113,35 +118,34 @@ extension _FluentDbAccountStatus on FluentSpace {
   /// taken before the read and compared after it: a write of another connection (a background worker) during the read
   /// leaves nothing cached, so a stale count is never kept under the new signature. Neither is the count of a file that
   /// was just written ([_settled]).
-  Future<({int pending, List<Map<String, Object?>> outbox})> _countFile(String path, String dbName, FluentGroup group) async {
-    if (!File(path).existsSync()) return (pending: 0, outbox: const <Map<String, Object?>>[]);
+  Future<({int pending, int rejected, List<Map<String, Object?>> outbox})> _countFile(String path, String dbName, FluentGroup group) async {
+    if (!File(path).existsSync()) return (pending: 0, rejected: 0, outbox: const <Map<String, Object?>>[]);
     final String key = _closedCountsKey(path, group);
     final String before = _fileSignature(path);
-    final ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})? cached = _closedCounts[key];
+    final ({String signature, ({int pending, int rejected, List<Map<String, Object?>> outbox}) counts})? cached = _closedCounts[key];
     if (cached != null && cached.signature == before) return cached.counts;
     await FluentLifecycleHooks.refuseDamagedFile(path, dbName);
-    Future<({int pending, List<Map<String, Object?>> outbox})> read(bool readOnly) async {
+    Future<({int pending, int rejected, List<Map<String, Object?>> outbox})> read(bool readOnly) async {
       final Database db = await _openOwnConnection(path, readOnly: readOnly);
       try {
-        final Set<Object?> tables = {for (final r in await db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'")) r['name']};
-        int pending = 0;
+        final Map<Object?, String> tables = {for (final r in await db.rawQuery("SELECT name, sql FROM sqlite_master WHERE type = 'table'")) r['name']: r['sql'] as String? ?? ''};
+        int pending = 0, rejected = 0;
         for (final FluentProvider p in group.providerList) {
-          if (p is! FluentSyncable || !tables.contains(p.tableName)) continue;
-          final FluentSyncable sync = p;
-          pending += Sqflite.firstIntValue(await db.rawQuery(
-            'SELECT COUNT(*) FROM ${p.tableName.quotedIdentifier} WHERE ${sync.syncVersionColumn.quotedIdentifier} > ${sync.syncedVersionColumn.quotedIdentifier}',
-          ))!;
-          if (tables.contains('__fluent_tombstones')) {
+          if (p is! FluentSyncable || !tables.containsKey(p.tableName)) continue;
+          final Map<String, Object?> n = (await db.rawQuery(p.unsentCountSql(tables[p.tableName]!))).first;
+          pending += n['pending'] as int? ?? 0;
+          rejected += n['rejected'] as int? ?? 0;
+          if (tables.containsKey('__fluent_tombstones')) {
             pending += Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM __fluent_tombstones WHERE tbl = ?', [p.tableName]))!;
           }
         }
-        return (pending: pending, outbox: tables.contains('__fluent_outbox') ? await db.rawQuery(_outboxCounts) : const <Map<String, Object?>>[]);
+        return (pending: pending, rejected: rejected, outbox: tables.containsKey('__fluent_outbox') ? await db.rawQuery(_outboxCounts) : const <Map<String, Object?>>[]);
       } finally {
         await db.close();
       }
     }
 
-    ({int pending, List<Map<String, Object?>> outbox}) counts;
+    ({int pending, int rejected, List<Map<String, Object?>> outbox}) counts;
     try {
       counts = await read(true);
     } on DatabaseException {
@@ -161,7 +165,7 @@ extension _FluentDbAccountStatus on FluentSpace {
   Future<bool> _hasUnsentFiles(List<FluentGroup> groups) async {
     Future<bool> unsent(FluentGroup group, String dbName) async {
       final String path = await FluentLifecycleHooks.databasePath(group.directory, dbName);
-      final ({int pending, List<Map<String, Object?>> outbox}) counts = await _countFile(path, dbName, group);
+      final ({int pending, int rejected, List<Map<String, Object?>> outbox}) counts = await _countFile(path, dbName, group);
       return counts.pending > 0 || counts.outbox.any((r) => r['ev'] == 1 && const {'pending', 'sending', 'failed'}.contains(r['status']));
     }
 
@@ -219,7 +223,7 @@ extension _FluentDbAccountStatus on FluentSpace {
 
   /// Counts of closed account files by [_closedCountsKey], valid while [_fileSignature] is the same. Forgotten on
   /// `close` / reset ([_forgetClosedCounts]) and for files that are deleted or renamed.
-  static final Map<String, ({String signature, ({int pending, List<Map<String, Object?>> outbox}) counts})> _closedCounts = {};
+  static final Map<String, ({String signature, ({int pending, int rejected, List<Map<String, Object?>> outbox}) counts})> _closedCounts = {};
 
   /// Forgets the kept counts of the files in [paths] (all when `null`).
   static void _forgetClosedCounts([Iterable<String>? paths]) {

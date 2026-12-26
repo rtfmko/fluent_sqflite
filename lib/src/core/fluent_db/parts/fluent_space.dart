@@ -432,6 +432,7 @@ final class FluentSpace extends _FluentCalls {
         } on FluentException catch (e) {
           throw FluentLog.raise(e, tag: 'FluentDb:clear');
         }
+        FluentTransactionScope.whenCommitted(dbName, () => unawaited(_dropFiles(dbName)));
         FluentLog.info('All rows of database "$dbName" deleted (committed with the transaction).', tag: 'FluentDb:clear');
         continue;
       }
@@ -450,7 +451,17 @@ final class FluentSpace extends _FluentCalls {
       for (final FluentProvider<FluentStorable> provider in _groupedRegistry[dbName]?.all ?? const <FluentProvider>[]) {
         FluentEngine().broadcastSystemAction(FluentDbAction.clearTable, provider);
       }
+      await _dropFiles(dbName);
       FluentLog.info('All rows of database "$dbName" deleted.', tag: 'FluentDb:clear');
+    }
+  }
+
+  /// The kept files of the rows [clear] deleted.
+  Future<void> _dropFiles(String dbName) async {
+    try {
+      await _groupedRegistry[dbName]?.all.firstOrNull?.purgeFiles(all: true);
+    } catch (e, st) {
+      FluentLog.report(e, stackTrace: st, tag: 'FluentDb:clear'); // the maintenance deletes them later
     }
   }
 

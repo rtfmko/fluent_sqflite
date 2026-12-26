@@ -475,6 +475,7 @@ extension _FluentDbLifecycle on FluentSpace {
         final String dbPath = db.path;
         if (!FluentLifecycleHooks.workerMode) await _optimize(db);
         await db.close();
+        FluentFileFolder.closed(db);
         // The path only appears when the log may show it (showSqlArguments).
         FluentLog.debug('Database closed successfully', tag: 'FluentDb:close', context: FluentLog.showSqlArguments ? {'path': dbPath} : null);
       } catch (e, st) {
@@ -527,11 +528,16 @@ extension _FluentDbLifecycle on FluentSpace {
     if (deleted.isEmpty) return;
     FluentLog.info('Deleting database files: ${deleted.map((g) => g.dbKey.dbName).join(', ')}', tag: 'FluentDb:delete');
 
-    for (final FluentGroup group in deleted) {
-      for (final FluentProvider<FluentStorable> provider in _groupedRegistry[group.dbKey.dbName]?.all ?? const <FluentProvider>[]) {
+    final Map<String, List<FluentProvider<FluentStorable>>> watched = {
+      for (final FluentGroup group in deleted) group.dbKey.dbName: [...?_groupedRegistry[group.dbKey.dbName]?.all],
+    };
+    void tellEmpty(FluentGroup group) {
+      for (final FluentProvider<FluentStorable> provider in watched[group.dbKey.dbName]!) {
         FluentEngine().broadcastSystemAction(FluentDbAction.wipeAll, provider);
       }
     }
+
+    deleted.forEach(tellEmpty);
 
     await _closeAll();
     // Stats of deleted databases must not be written back to the new files.
@@ -562,8 +568,9 @@ extension _FluentDbLifecycle on FluentSpace {
     // that were not deleted, plus the ones whose delete failed (they still hold their data, nothing is lost).
     final List<FluentGroup> reopened = reopen ? [for (final FluentGroup g in groups) if (!failed.contains(g)) g] : [for (final FluentGroup g in groups) if (!deleted.contains(g) || failed.contains(g)) g];
     if (reopened.isNotEmpty) await _init(reopened, _lastFluentConfig, isRetry: false);
-    // Watchers need no second event: the wipeAll above makes them read again, and a read the closed database refuses
-    // shows them the empty table (`watch`, `cleared`).
+    // The first event lets a read the closed database refuses show the empty table (`watch`, `cleared`). A close that takes
+    // longer than a frame lets that read still find the old rows, so the watchers look again now that they are gone.
+    deleted.where((g) => !failed.contains(g)).forEach(tellEmpty);
     // A later restart() opens what stayed open: a deleted database is not created again behind the app's back.
     _lastConfig = reopen ? groups : reopened;
     if (reopen && failed.isNotEmpty) {

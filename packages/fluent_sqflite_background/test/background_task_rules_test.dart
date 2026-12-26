@@ -14,7 +14,8 @@ import 'package:fluent_sqflite/sync.dart';
 import 'package:fluent_sqflite_background/fluent_sqflite_background.dart';
 import 'package:fluent_sqflite_background/src/secrets/fluent_secrets.dart' show secretsResetForTests;
 import 'package:fluent_sqflite_test/fluent_sqflite_test.dart';
-import 'package:flutter/services.dart' show StandardMessageCodec;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -243,6 +244,64 @@ void main() {
       await Directory(dir).delete(recursive: true); // Windows refuses while a file in it is open
     });
   });
+
+  group('isUnmetered', () {
+    const MethodChannel channel = MethodChannel('fluent_sqflite_background/network');
+    TestDefaultBinaryMessenger messenger() => TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+
+    Future<bool> ask(TargetPlatform platform, [Future<Object?> Function()? answer]) async {
+      debugDefaultTargetPlatformOverride = platform;
+      messenger().setMockMethodCallHandler(channel, answer == null ? null : (call) => call.method == 'unmetered' ? answer() : null);
+      try {
+        return await FluentBackgroundSync.isUnmetered();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+        messenger().setMockMethodCallHandler(channel, null);
+      }
+    }
+
+    test('on Android and iOS the system answers', () async {
+      for (final TargetPlatform p in [TargetPlatform.android, TargetPlatform.iOS]) {
+        expect(await ask(p, () async => true), isTrue);
+        expect(await ask(p, () async => false), isFalse);
+      }
+    });
+
+    test('a system that cannot be asked counts as metered', () async {
+      expect(await ask(TargetPlatform.android), isFalse); // no plugin
+      expect(await ask(TargetPlatform.android, () async => throw PlatformException(code: 'unavailable')), isFalse);
+      expect(await ask(TargetPlatform.iOS, () async => null), isFalse);
+    });
+
+    test('the desktop is not asked', () async {
+      expect(await ask(TargetPlatform.macOS, () async => false), isTrue);
+      expect(await ask(TargetPlatform.windows), isTrue);
+    });
+  });
+
+  test('a task that waits for an unmetered network has its own name, and cancel removes it too', () async {
+    final TestDefaultBinaryMessenger messenger = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    final List<String> sent = [];
+    for (final String call in ['registerOneOffTask', 'cancelByUniqueName']) {
+      final String channel = 'dev.flutter.pigeon.workmanager_platform_interface.WorkmanagerHostApi.$call';
+      messenger.setMockMessageHandler(channel, (message) async {
+        sent.add('$call ${String.fromCharCodes(message!.buffer.asUint8List(message.offsetInBytes, message.lengthInBytes))}');
+        return const StandardMessageCodec().encodeMessage(<Object?>[null]);
+      });
+      addTearDown(() => messenger.setMockMessageHandler(channel, null));
+    }
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const FluentWorkmanagerWaker waker = FluentWorkmanagerWaker();
+    await waker.waitForPending(const Duration(minutes: 15), const FluentWakeRules(unmeteredOnly: true));
+    await waker.waitForPending(const Duration(minutes: 15), const FluentWakeRules());
+    await waker.cancel();
+    expect(sent[0], allOf(contains(FluentBackgroundSync.unmeteredName), contains('unmetered')));
+    expect(sent[1], allOf(contains(FluentBackgroundSync.pendingName), isNot(contains(FluentBackgroundSync.unmeteredName))));
+    expect(sent.join(), contains('cancelByUniqueName'));
+    expect(sent.skip(2).join(), allOf(contains(FluentBackgroundSync.unmeteredName), contains(FluentBackgroundSync.pendingName), contains(FluentBackgroundSync.periodicName)));
+    debugDefaultTargetPlatformOverride = null;
+  }, skip: Platform.isLinux || Platform.isWindows);
 
   test('syncWhenOnline marks its task, a periodic one has no mark', () async {
     final TestDefaultBinaryMessenger messenger = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;

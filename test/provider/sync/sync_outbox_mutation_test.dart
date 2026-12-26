@@ -156,7 +156,7 @@ void main() {
   });
 
   group('what a write makes an entry of', () {
-    FluentRoute docRoute(String name, bool Function(Doc? old, Doc? now) when) => FluentRoute.event<Doc>(name, when: when, window: hold, send: FluentSend.one((e) async => const FluentSendResult.sent()));
+    FluentRoute docRoute(String name, bool Function(Doc? old, Doc? now) when) => FluentRoute.event<Doc>(name, when: when, collapse: false, window: hold, send: FluentSend.one((e) async => const FluentSendResult.sent()));
 
     Future<List<(Object, String?)>> pendingOps({String route = 'all'}) async => [
       for (final FluentOutboxEntry<Object?> e in (await sync!.entries(route: route)).reversed) (e.rowKey, e.change),

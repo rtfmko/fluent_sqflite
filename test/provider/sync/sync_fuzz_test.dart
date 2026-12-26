@@ -76,11 +76,24 @@ class RefRow {
   /// The server has this key alive (as far as the device knows): deleting it must tell the server.
   bool known;
 
+  /// The server refused the change; it waits for a new change of the row (or for the app).
+  bool refused = false;
+
+  /// Pushes without an answer that the row was stored: the server may have it. One that was refused at the first try is
+  /// certainly not there.
+  int tries = 0;
+
+  /// Deleting the row must tell the server.
+  bool get told => known || tries > 0;
+
+  /// Goes with the next push: a change that was not refused, of a row that is not both new and deleted.
+  bool get sendable => pending && !refused && (told || !trashed);
+
   /// Sequence number of the last local change (a push marks a row only when its batch was read after it).
   int edit;
 
   @override
-  String toString() => '$name${trashed ? ' (trash)' : ''}${pending ? ' *' : ''}${known ? ' k' : ''}';
+  String toString() => '$name${trashed ? ' (trash)' : ''}${pending ? ' *' : ''}${known ? ' k' : ''}${refused ? ' refused' : ''}${tries > 0 ? ' t$tries' : ''}';
 }
 
 /// The reference model of the device: rows, pending deletions, since, rows evicted from the cache by clearLocally.
@@ -92,6 +105,7 @@ class Ref {
   int seq = 0;
 
   Set<int> get pending => {for (final MapEntry<int, RefRow> e in rows.entries) if (e.value.pending) e.key};
+  Set<int> get sendable => {for (final MapEntry<int, RefRow> e in rows.entries) if (e.value.sendable) e.key};
   Map<int, String> get live => {for (final MapEntry<int, RefRow> e in rows.entries) if (!e.value.trashed) e.key: e.value.name};
   Set<int> get trash => {for (final MapEntry<int, RefRow> e in rows.entries) if (e.value.trashed) e.key};
 
@@ -102,6 +116,7 @@ class Ref {
         ..name = name
         ..trashed = false
         ..pending = true
+        ..refused = false
         ..edit = ++seq;
     } else {
       // A key whose deletion was not sent yet: the server still has it.
@@ -114,7 +129,7 @@ class Ref {
   void hardDelete(int k) {
     final RefRow r = rows.remove(k)!;
     // Told to the server unless the server deleted it already (a trash that was pushed or came from the server).
-    if (r.known && !(r.trashed && !r.pending)) tombstones.add(k);
+    if (r.told && !(r.trashed && !r.pending)) tombstones.add(k);
   }
 
   /// A row stored from the server, synced.
@@ -201,6 +216,7 @@ class SyncFuzz<T extends FluentStorable> {
             ref.rows[k]!
               ..trashed = true
               ..pending = true
+              ..refused = false
               ..edit = ++ref.seq;
           } else {
             ref.hardDelete(k);
@@ -221,17 +237,15 @@ class SyncFuzz<T extends FluentStorable> {
           ref.rows[k]!
             ..trashed = false
             ..pending = true
+            ..refused = false
             ..edit = ++ref.seq;
         });
       case 'clearLocally':
         return FuzzOp('clearLocally(all)', () async {
           await p.clearLocally(FluentFilter.empty);
-          for (final int k in ref.rows.keys.toList()) {
-            if (!ref.rows[k]!.pending) {
-              ref.rows.remove(k);
-              ref.evicted.add(k);
-            }
-          }
+          ref.rows.removeWhere((_, r) => !r.pending);
+          ref.evicted.clear();
+          ref.since = null; // the next pull asks for everything: the removed rows come back
         });
       case 'replaceLocally':
         return FuzzOp('replaceLocally(all, server rows)', () async {
@@ -342,7 +356,7 @@ class SyncFuzz<T extends FluentStorable> {
     required int cancelAt,
   }) async {
     final FluentCancelToken cancel = FluentCancelToken();
-    final Set<int> pendingAtStart = ref.pending;
+    final Set<int> pendingAtStart = ref.sendable;
     final Set<int> tombsAtStart = {...ref.tombstones};
     final int firstCall = server.received.length;
     final Map<int, int> batchSeq = {}; // push call -> seq when its batch had been read
@@ -362,7 +376,8 @@ class SyncFuzz<T extends FluentStorable> {
       batchSeq[call] = ++ref.seq;
       // Once sent, the server may have the rows (whatever its answer): deleting one later must tell it.
       for (final int k in [for (final T m in [...batch.changed, ...batch.deleted]) _idOf(m)]) {
-        ref.rows[k]?.known = true;
+        final RefRow? r = ref.rows[k];
+        if (r != null && !r.known && r.tries < 2) r.tries++;
       }
       final int local = call - firstCall;
       if (pushEditAt == local && !(ref.rows[pushEditKey]?.trashed ?? false)) {
@@ -413,9 +428,16 @@ class SyncFuzz<T extends FluentStorable> {
         accepted += b.rowKeys.length + b.deletedKeys.length - b.rejected.length;
         rejected += b.rejected.length;
         for (final int k in b.rowKeys) {
-          if (b.rejected.contains(k)) continue;
           final RefRow? r = ref.rows[k];
-          if (r != null && r.edit < batchSeq[b.call]!) r.pending = false;
+          if (r == null) continue;
+          final bool unchanged = r.edit < batchSeq[b.call]!;
+          if (b.rejected.contains(k)) {
+            if (!r.known && r.tries == 1) r.tries = 0;
+            if (unchanged) r.refused = true;
+            continue;
+          }
+          r.known = true;
+          if (unchanged) r.pending = false;
         }
         ref.tombstones.removeAll(b.deletedKeys);
       }
@@ -497,6 +519,7 @@ class SyncFuzz<T extends FluentStorable> {
         r
           ..name = '${r.name}+$n'
           ..known = true
+          ..refused = false
           ..edit = ++ref.seq;
       } else {
         r?.known = true; // the server has the row; the local change wins
@@ -528,15 +551,19 @@ class SyncFuzz<T extends FluentStorable> {
     final SyncState s = await SyncState.read(db, p);
     expect(s.pending, ref.pending, reason: 'G23: rows with changes to push (ref: $ref)');
     expect(s.tombstones, ref.tombstones, reason: 'G23: deletions to push (ref: $ref)');
-    expect(await p.pendingChanges(), ref.pending.length + ref.tombstones.length, reason: 'G23: pendingChanges() agrees');
+    expect(await p.pendingChanges(), ref.sendable.length + ref.tombstones.length, reason: 'G23: pendingChanges() agrees (ref: $ref)');
+    expect({for (final FluentRejectedChange<T> r in await p.rejectedChanges()) _idOf(r.model)}, {for (final int k in ref.pending) if (ref.rows[k]!.refused && (ref.rows[k]!.told || !ref.rows[k]!.trashed)) k}, reason: 'rejectedChanges() agrees (ref: $ref)');
     expect(s.lastPull, ref.since, reason: 'G24: since moves only after a complete pull');
   }
 
   /// G10 / G31: a quiet round converges; another one changes nothing; a full refresh equals the server.
   Future<void> converge() async {
     server.quiet();
+    await p.retryRejected();
     final FluentSyncResult<T> first = await server.sync(p, batchSize: null);
     expect(first.isSuccess, isTrue, reason: first.errorMessage);
+    // A row created and deleted here whose key the server turns out to have: its deletion goes with the next round.
+    if (ref.rows.values.any((r) => r.pending && r.trashed && !r.told)) expect((await server.sync(p, batchSize: null)).isSuccess, isTrue);
     expect(await p.pendingChanges(), 0, reason: 'G10: a quiet round pushes every change');
     expect((await server.sync(p)).isSuccess, isTrue); // the echo of the pushed rows
     final Map<int, String> live = {for (final Map<String, dynamic> r in await p.findMaps()) r['id'] as int: r['name'] as String};

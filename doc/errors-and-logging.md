@@ -19,7 +19,7 @@ Every error is a `FluentException` with:
 | `FluentConstraintException` | `uniqueViolation`, `foreignKeyViolation`, `notNullViolation`, `checkViolation` |
 | `FluentQueryException` | `sqlError`, `noSuchTable`, `readOnly`, `databaseCorrupt` (a damaged file found after the start), `transactionRolledBack` (SQLite ended the transaction itself, see Transactions in the writing guide), `rowTooBig` (a row over Android's 2 MB `CursorWindow`) |
 | `FluentRelationException` | `invalidRelation` |
-| `FluentSyncException` | `syncFailed`, `apiError` (`statusCode`), `syncNotSupported` |
+| `FluentSyncException` | `syncFailed`, `offline` (an online-only table without its server), `apiError` (`statusCode`), `syncNotSupported` |
 | `FluentCancelledException` | `engineClosed`, `syncCancelled` |
 | `FluentEngineException` | `deadlock` (a call that would close a wait cycle between databases is refused), `databaseBusy` (a sync read waited longer than `committedReadTimeout` for a transaction; transient), `engineError` |
 

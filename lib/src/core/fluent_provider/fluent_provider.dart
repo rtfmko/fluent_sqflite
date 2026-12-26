@@ -4,11 +4,12 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, File, FileMode, FileSystemException, Platform, RandomAccessFile;
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' show basename, join;
 import 'package:sqflite/sqflite.dart';
 
 import '../../accounts/fluent_account_ids.dart';
@@ -53,8 +54,16 @@ part 'parts/relations/fluent_relation_reader.dart';
 part 'parts/relations/fluent_relation_ops.dart';
 part 'parts/relations/fluent_relation_writer.dart';
 part 'parts/fluent_watch_remote.dart';
+part 'parts/sync/fluent_fetch_log.dart';
+part 'parts/sync/fluent_files.dart';
+part 'parts/sync/fluent_full_load.dart';
+part 'parts/sync/fluent_load_watch.dart';
 part 'parts/sync/fluent_sync_core.dart';
 part 'parts/sync/fluent_outbox.dart';
+part 'parts/sync/fluent_early_changes.dart';
+part 'parts/sync/fluent_parent_waits.dart';
+part 'parts/sync/fluent_row_versions.dart';
+part 'parts/sync/fluent_server_rows.dart';
 part 'parts/schema/fluent_schema_model.dart';
 part 'parts/schema/fluent_schema_apply.dart';
 part 'parts/schema/fluent_schema_rebuild.dart';
@@ -134,6 +143,33 @@ abstract class FluentProvider<T extends FluentStorable> {
     return keyColumnNames.toList();
   }
 
+  /// The column with the server's version of a row (`FluentTableConfig.serverVersion`), or `null`.
+  late final String? _serverVersion = _checkedServerVersion();
+
+  String? _checkedServerVersion() {
+    final String? wanted = _tableConfig.serverVersion;
+    if (wanted == null || _syncColumns == null) return null;
+    final FluentDbColumn? column = getFullSchema.where((c) => c.name == wanted).firstOrNull;
+    final String? wrong = column == null
+        ? 'is no column of the table'
+        : !_isDataColumn(wanted)
+        ? 'is a key or a column the library writes itself'
+        : column.isNotNull
+        ? 'cannot be empty (NOT NULL)'
+        : column.type == FluentDbDataType.blob
+        ? 'holds bytes'
+        : null;
+    if (wrong == null) return wanted;
+    FluentLog.issue(
+      FluentIssueKind.serverVersionIgnored,
+      'serverVersion of "$tableName" is ignored: "$wanted" $wrong. The server is not told which version a change was made from.',
+      table: tableName,
+      tag: '$tableName:sync',
+      hint: 'Name a nullable text or number column of $modelType that only the server sets, e.g. "rev" for a field int? rev.',
+    );
+    return null;
+  }
+
   /// The global settings of the space this provider's database belongs to (`FluentConfig`).
   FluentConfig get _globalConfig => FluentEngine().configFor(_dbName ?? '');
 
@@ -175,6 +211,9 @@ abstract class FluentProvider<T extends FluentStorable> {
 
   /// The account whose database this provider belongs to; kept after it closed, so a stream follows a reopened one.
   String? _ownerAccount;
+
+  /// Set while the table is online only (`FluentTableMode.onlineOnly`): its reads and writes go through it.
+  FluentOnlineGate? _onlineGate;
 
   /// The underlying SQLite [Database] connection.
   Database? _db;
@@ -486,6 +525,9 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
   /// Set when the database of [account] claims its file.
   set ownerAccount(String account) => _ownerAccount = account;
 
+  /// Makes the table online only ([gate]) or offline first (`null`); by the sync engine.
+  set onlineGate(FluentOnlineGate? gate) => _onlineGate = gate;
+
   /// Whether a `VACUUM` of the database leaves this table's full-text index pointing at the wrong rows: it has one and
   /// its rowid is not the key, so it may change.
   bool get fullTextNeedsRebuildAfterVacuum => _ftsModule != null && !_rowidIsKey;
@@ -499,6 +541,12 @@ extension FluentProviderInternals<T extends FluentStorable> on FluentProvider<T>
     final _TrashScope scope = _TrashScope.current; // the inner stream is made later, outside the zone of this call
     return FluentDbInternals.accountStream(this, target, (FluentProvider<T>? other) => scope.run(() => open(other ?? this)));
   }
+
+  /// Whether the account this provider's database belongs to is the active one (`true` for a shared table).
+  bool get ownerIsActive => _ownerAccount == null || FluentDbInternals.spaceOfDb(dbName).account == _ownerAccount;
+
+  /// Runs [reset], which empties tables of [dbName] on purpose: no local change for the answers `watchRemote` waits for.
+  static Future<R> resettingRows<R>(DatabaseExecutor ex, String dbName, Future<R> Function() reset) => _FetchLog.forgetting(ex, dbName, reset);
 
   /// Whether reads that may return many rows are fetched through a cursor in pages (`_FluentPagedReads`); `null`
   /// (default): on Android and iOS, where sqflite sends a query result as one platform-channel message. Tests set it.

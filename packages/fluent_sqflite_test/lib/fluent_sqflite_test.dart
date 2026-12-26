@@ -32,4 +32,5 @@ library;
 export 'package:fluent_sqflite/diagnostics.dart' show FluentStatementCounter;
 export 'src/fluent_test_clock.dart';
 export 'src/fluent_test_db.dart';
+export 'src/fluent_test_network.dart';
 export 'src/setup.dart';

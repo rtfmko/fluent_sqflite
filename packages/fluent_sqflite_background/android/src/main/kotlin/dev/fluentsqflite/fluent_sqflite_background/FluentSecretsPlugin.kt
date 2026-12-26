@@ -5,6 +5,7 @@
 package dev.fluentsqflite.fluent_sqflite_background
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
@@ -36,6 +37,7 @@ import javax.crypto.SecretKey
 class FluentSecretsPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var network: MethodChannel? = null
     private var worker: ExecutorService? = null
     private val main = Handler(Looper.getMainLooper())
     private val keys = SecretKeyWrapper(AndroidKeySource())
@@ -45,12 +47,26 @@ class FluentSecretsPlugin : FlutterPlugin, MethodCallHandler {
         worker = Executors.newSingleThreadExecutor()
         channel = MethodChannel(binding.binaryMessenger, "fluent_sqflite_background/secrets")
         channel.setMethodCallHandler(this)
+        network = MethodChannel(binding.binaryMessenger, "fluent_sqflite_background/network").also { it.setMethodCallHandler(::onNetworkCall) }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        network?.setMethodCallHandler(null)
+        network = null
         worker?.shutdown() // every WorkManager engine has its own plugin: no thread is left behind
         worker = null
+    }
+
+    /** `unmetered`: whether the active network costs nothing; no network counts as metered. */
+    private fun onNetworkCall(call: MethodCall, result: Result) {
+        if (call.method != "unmetered") return result.notImplemented()
+        try {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            result.success(!manager.isActiveNetworkMetered)
+        } catch (e: Exception) {
+            result.error("unavailable", e.javaClass.simpleName, null)
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {

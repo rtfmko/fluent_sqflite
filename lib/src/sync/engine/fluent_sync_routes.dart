@@ -46,6 +46,7 @@ class FluentSyncSetup {
     this.logEntries = false,
     this.keepAttempts = 0,
     this.maxConcurrency = 4,
+    this.unmetered,
   });
 
   /// The databases to open (`FluentDb.init`); every route's model must have a provider in them.
@@ -98,7 +99,8 @@ class FluentSyncSetup {
   /// How often the app renews its claim to sync (only while auto sync runs in the foreground).
   final Duration leaseRenewEvery;
 
-  /// How long a claim holds without renewal (a killed app's claim simply runs out); at least 2 × [leaseRenewEvery].
+  /// How long a claim holds without renewal; at least 2 × [leaseRenewEvery]. The claim of a process that is surely gone (a
+  /// killed app or worker) is taken over at once; when that cannot be told, it runs out.
   /// A `syncWithServer` call of the app and a sign-out hold theirs for the library's own times (5 and 10 min).
   final Duration leaseFor;
 
@@ -143,6 +145,16 @@ class FluentSyncSetup {
   /// Calls in flight at once over all event routes next to each other in [routes] (each route also has its own
   /// `concurrency`, default 1).
   final int maxConcurrency;
+
+  /// Whether the network costs nothing now (Wi-Fi without a data limit, a cable): asked before a route with
+  /// `sendUnmeteredOnly` sends, in the app and in a background worker. Required when a route has that rule. Dart cannot
+  /// tell by itself: `fluent_sqflite_background` has `FluentBackgroundSync.isUnmetered`, or ask your own connectivity
+  /// plugin. A check that throws counts as `false`. A top-level or static function, so a worker can call it too.
+  ///
+  /// ```dart
+  /// unmetered: FluentBackgroundSync.isUnmetered,
+  /// ```
+  final FutureOr<bool> Function()? unmetered;
 }
 
 /// How long the reports of sync runs ([FluentSyncRunReport]) stay.
@@ -162,13 +174,28 @@ class FluentRunRetention {
 /// One thing to sync: a table mirrored with the server ([FluentRoute.state]) or changes sent as events
 /// ([FluentRoute.event]).
 sealed class FluentRoute {
-  FluentRoute._(this.name, this.window, this.dbKey, {this.afterSignOut = FluentAfterSignOut.send});
+  FluentRoute._(this.name, this.window, this.dbKey, {this.afterSignOut = FluentAfterSignOut.send, this.waitForParents = true, this.priority = 0, this.sendUnmeteredOnly = false, this.onUpload});
 
   /// Mirrors the table of [T] with the server: what changed locally is pushed ([onPush], the latest state of each row),
   /// what changed on the server is pulled ([onPull]) — `syncWithServer` on the triggers of the engine.
+  ///
+  /// A row whose parent row (a relation) is new and not on the server yet waits until the server took the parent; with
+  /// [waitForParents] `false` the rows of other tables do not wait for this one.
+  ///
+  /// [refreshAfter]: how old the rows from the server may get. Older ones are loaded again when a `watch` of the table
+  /// starts, while one is open, when the app comes back and when the network does; younger ones are not asked for, also
+  /// after a restart of the app. It takes the place of [FluentSyncSetup.pullEvery] and [FluentSyncSetup.pullMinInterval]
+  /// for this table; `null` (default): those two count. [Duration.zero]: load each time a watch starts, but not while it
+  /// is open. A screen may ask for less with `watch(refreshAfter:)`; `FluentDb.refresh` and `syncNow()` always load.
+  /// [FluentAutoSync.setRefreshAfter] changes it while the app runs.
+  ///
+  /// [mode]: offline first (default) or online only, see [FluentTableMode]; [FluentAutoSync.setMode] changes it.
+  ///
+  /// [onUpload], [priority] and [sendUnmeteredOnly]: see the fields of the same names.
   static FluentRoute state<T extends FluentStorable>({
     Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush,
     Future<FluentPullResult<T>> Function(FluentPullRequest request)? onPull,
+    Future<String> Function(FluentUpload upload)? onUpload,
     String? name,
     FluentFilter? where,
     int? batchSize = 500,
@@ -178,6 +205,11 @@ sealed class FluentRoute {
     FluentWindow window = const FluentWindow(maxItems: 500, quiet: Duration(seconds: 2)),
     FluentDbKey? dbKey,
     FluentAfterSignOut afterSignOut = FluentAfterSignOut.send,
+    bool waitForParents = true,
+    Duration? refreshAfter,
+    FluentTableMode mode = FluentTableMode.offlineFirst,
+    int priority = 0,
+    bool sendUnmeteredOnly = false,
   }) => FluentStateRoute<T>._(
     name ?? 'state:${T.toString()}',
     window,
@@ -185,11 +217,17 @@ sealed class FluentRoute {
     afterSignOut: afterSignOut,
     onPush: onPush,
     onPull: onPull,
+    onUpload: onUpload,
     where: where,
     batchSize: batchSize,
     conflicts: conflicts,
     remoteDeletes: remoteDeletes,
     relationSync: relationSync,
+    waitForParents: waitForParents,
+    refreshAfter: refreshAfter,
+    mode: mode,
+    priority: priority,
+    sendUnmeteredOnly: sendUnmeteredOnly,
   );
 
   /// Sends changes of rows of [T] as events: every committed local change for which [when] (old → now; `null` for an
@@ -198,10 +236,20 @@ sealed class FluentRoute {
   /// something waiting for the same row. [coalesce]: a new entry replaces the waiting ones of its row (only the latest
   /// matters, e.g. a position). After [maxAttempts] failed tries an entry is `dead`. [concurrency]: calls of this route
   /// in flight at once (default 1: one after the other); entries of one row always go one after the other.
+  ///
+  /// [collapse] (default): a row deleted for good before the server heard of it leaves nothing to send: its waiting
+  /// entries of this route, and of the routes joined to it by [after], go away with the deletion. Use `false` for a
+  /// journal (analytics, an audit log), where every step counts.
+  ///
+  /// [waitForParents] (default): an entry waits while the creation of its row's parent (a relation) is not on the server
+  /// yet or was refused; the other entries go on. `false`: entries of this route wait for no parent, and none wait for it.
+  ///
+  /// [onUpload], [priority] and [sendUnmeteredOnly]: see the fields of the same names.
   static FluentRoute event<T extends FluentStorable>(
     String name, {
     required bool Function(T? old, T? now) when,
     required FluentSend<T> send,
+    Future<String> Function(FluentUpload upload)? onUpload,
     List<String> after = const [],
     FluentWindow window = const FluentWindow(),
     int maxAttempts = 10,
@@ -209,7 +257,27 @@ sealed class FluentRoute {
     int concurrency = 1,
     FluentDbKey? dbKey,
     FluentAfterSignOut afterSignOut = FluentAfterSignOut.send,
-  }) => FluentEventRoute<T>._(name, window, dbKey, afterSignOut: afterSignOut, when: when, send: send, after: after, maxAttempts: maxAttempts, coalesce: coalesce, concurrency: concurrency);
+    bool collapse = true,
+    bool waitForParents = true,
+    int priority = 0,
+    bool sendUnmeteredOnly = false,
+  }) => FluentEventRoute<T>._(
+    name,
+    window,
+    dbKey,
+    afterSignOut: afterSignOut,
+    waitForParents: waitForParents,
+    when: when,
+    send: send,
+    onUpload: onUpload,
+    after: after,
+    maxAttempts: maxAttempts,
+    coalesce: coalesce,
+    concurrency: concurrency,
+    collapse: collapse,
+    priority: priority,
+    sendUnmeteredOnly: sendUnmeteredOnly,
+  );
 
   /// The route's name (entries, stats and reports use it); unique in a setup.
   final String name;
@@ -224,6 +292,30 @@ sealed class FluentRoute {
   /// route, [FluentSyncSetup.accountRoutes]): sent first ([FluentAfterSignOut.send], the default) or dropped.
   final FluentAfterSignOut afterSignOut;
 
+  /// Whether changes wait for a parent row the server does not have, see [FluentRoute.state] and [FluentRoute.event].
+  final bool waitForParents;
+
+  /// How urgent the route is: in a run, routes with a higher number send first (default 0; negative: after the rest).
+  /// The order between a parent and its children, between routes joined by `after` and between the changes of one row
+  /// stays: a route an urgent one waits for goes before it. It does not change when a route sends, see [window].
+  final int priority;
+
+  /// The changes wait for a network that costs nothing ([FluentSyncSetup.unmetered]), in the app and in the background;
+  /// meanwhile they stay in the queue and count as `waitingForUnmetered`. `syncNow()` does not send them on a metered
+  /// network. It is about the queue: loading rows, the server-first writes of [FluentTableMode.onlineOnly], your own
+  /// `syncWithServer` calls and the last sends of an account that signed out (its data is deleted afterwards) use any
+  /// network.
+  final bool sendUnmeteredOnly;
+
+  /// Sends one file of a row (`keepFile`) and returns the server's name of it: a URL or an id, which takes the place of
+  /// the file in the row. Files go before their row, under the rules of the route: [sendUnmeteredOnly], [priority], the
+  /// budget of a background run (asked before each file). A thrown `FluentSyncException` with a `statusCode` is read as
+  /// for the row: 4xx refuses the row (413: too big), 401 / 403 pause the route, anything else is tried again.
+  ///
+  /// In a [FluentRoute.state] without it, rows with files wait. A [FluentRoute.event] without it gives `send` the row with
+  /// the text of the file as it is, or with the server's name when another route sent the file.
+  final Future<String> Function(FluentUpload upload)? onUpload;
+
   /// The space whose sync runs the route (set by the library before it resolves the provider).
   FluentSpace? space;
 
@@ -235,6 +327,21 @@ sealed class FluentRoute {
 
   /// The same route on the database [dbKey]: one account's copy of an account route (by the library).
   FluentRoute bindTo(FluentDbKey dbKey);
+}
+
+/// How a table works with the server ([FluentRoute.state]).
+enum FluentTableMode {
+  /// Reads answer from the device at once and writes are saved there; the server hears of them when it can be reached.
+  offlineFirst,
+
+  /// Reads wait until the rows are loaded from the server (rows younger than `refreshAfter` are fresh enough), and a write
+  /// (`save`, `update`, `delete`, `restore`) is sent first and saved once the server took it. Without the server both fail
+  /// (`FluentErrorCode.offline`), and nothing is saved.
+  ///
+  /// A write cannot be part of a `FluentDb.transaction` and needs `onPush`; a read inside one, and what a sync callback
+  /// reads or writes, stays on the device. Rows saved as part of a model of another table, `attach` / `detach` and raw SQL
+  /// use the device and the queue as usual.
+  onlineOnly,
 }
 
 /// What a route does with the unsent changes of an account that signs out ([FluentRoute.afterSignOut]).
@@ -273,7 +380,7 @@ class FluentDrainReport {
 
 /// A [FluentRoute.state] (by the library).
 final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
-  FluentStateRoute._(super.name, super.window, super.dbKey, {super.afterSignOut, this.onPush, this.onPull, this.where, this.batchSize, required this.conflicts, required this.remoteDeletes, this.relationSync}) : super._();
+  FluentStateRoute._(super.name, super.window, super.dbKey, {super.afterSignOut, super.waitForParents, super.priority, super.sendUnmeteredOnly, this.onPush, this.onPull, super.onUpload, this.where, this.batchSize, required this.conflicts, required this.remoteDeletes, this.relationSync, this.refreshAfter, this.mode = FluentTableMode.offlineFirst}) : super._();
 
   /// See [FluentRoute.state].
   final Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush;
@@ -296,6 +403,12 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
   /// See [FluentRoute.state].
   final FluentRelationSyncMode? relationSync;
 
+  /// See [FluentRoute.state].
+  final Duration? refreshAfter;
+
+  /// See [FluentRoute.state].
+  final FluentTableMode mode;
+
   @override
   FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey, space: space);
 
@@ -310,11 +423,17 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
     afterSignOut: afterSignOut,
     onPush: onPush,
     onPull: onPull,
+    onUpload: onUpload,
     where: where,
     batchSize: batchSize,
     conflicts: conflicts,
     remoteDeletes: remoteDeletes,
     relationSync: relationSync,
+    waitForParents: waitForParents,
+    refreshAfter: refreshAfter,
+    mode: mode,
+    priority: priority,
+    sendUnmeteredOnly: sendUnmeteredOnly,
   );
 
   /// Whether the route pushes ([onPush] given; by the library).
@@ -336,6 +455,7 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
     strategy: strategy,
     onPush: onPush,
     onPull: onPull,
+    onUpload: onUpload,
     where: where,
     batchSize: batchSize,
     conflicts: conflicts,
@@ -347,6 +467,18 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
     cancel: cancel,
   );
 
+  /// One load of the table outside a run (by the library): pulls with this route's settings, or shares the sync of the table
+  /// that pulls already.
+  Future<FluentSyncResult<T>> load({FluentCancelToken? cancel}) =>
+      syncable!.loadForEngine(onPull: onPull, where: where, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, cancel: cancel);
+
+  /// The result of a load that did not start (by the library).
+  FluentSyncResult<T> notLoaded(FluentException why) => FluentSyncResult<T>(strategy: FluentSyncStrategy.pull, isSuccess: false, errorMessage: why.message, error: why);
+
+  /// Sends what [body] changes and runs it for good once the server took it (by the library), see
+  /// [FluentSyncableInternals.writeOnline].
+  Future<R> writeOnline<R>(Future<R> Function() body) => syncable!.writeOnline(body, onPush: onPush!, where: where, batchSize: batchSize, conflicts: conflicts, relationSync: relationSync, onUpload: onUpload);
+
   /// Applies the deletions a worker kept ([keys]: server keys) that still stand, as [remoteDeletes] says, and takes them
   /// off the list in the same transaction (by the library).
   Future<void> applyDeletes(List<Object> keys) =>
@@ -355,7 +487,7 @@ final class FluentStateRoute<T extends FluentStorable> extends FluentRoute {
 
 /// A [FluentRoute.event] (by the library).
 final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
-  FluentEventRoute._(super.name, super.window, super.dbKey, {super.afterSignOut, required this.when, required this.send, required this.after, required this.maxAttempts, required this.coalesce, this.concurrency = 1})
+  FluentEventRoute._(super.name, super.window, super.dbKey, {super.afterSignOut, super.waitForParents, super.priority, super.sendUnmeteredOnly, required this.when, required this.send, super.onUpload, required this.after, required this.maxAttempts, required this.coalesce, this.concurrency = 1, this.collapse = true})
     : super._();
 
   /// See [FluentRoute.event].
@@ -376,6 +508,9 @@ final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
   /// See [FluentRoute.event].
   final bool coalesce;
 
+  /// See [FluentRoute.event].
+  final bool collapse;
+
   @override
   FluentProvider<FluentStorable> resolveProvider() => FluentDb.providerOf<T>(dbKey: dbKey, space: space);
 
@@ -384,7 +519,7 @@ final class FluentEventRoute<T extends FluentStorable> extends FluentRoute {
 
   @override
   FluentEventRoute<T> bindTo(FluentDbKey dbKey) =>
-      FluentEventRoute<T>._(name, window, dbKey, afterSignOut: afterSignOut, when: when, send: send, after: after, maxAttempts: maxAttempts, coalesce: coalesce, concurrency: concurrency);
+      FluentEventRoute<T>._(name, window, dbKey, afterSignOut: afterSignOut, waitForParents: waitForParents, when: when, send: send, onUpload: onUpload, after: after, maxAttempts: maxAttempts, coalesce: coalesce, concurrency: concurrency, collapse: collapse, priority: priority, sendUnmeteredOnly: sendUnmeteredOnly);
 
   /// Calls [when] with untyped models (by the library).
   bool test(Object? old, Object? now) => when(old as T?, now as T?);

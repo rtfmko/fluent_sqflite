@@ -89,6 +89,9 @@ folder of a declared group. A background worker that
 holds the claim to sync a file keeps it until a later start; so does a file that is busy for longer than `busyTimeout`,
 because nobody can tell then whether a worker syncs it.
 
+Photos and other files of rows (`keepFile`, see [Sync](sync.md#photos-and-other-files)) lie next to the account's database and share its
+fate: an unsent one is sent before a retired account is deleted, `moveAccount` takes them along, and no other account can open them.
+
 `FluentDb.deleteDatabases()` without `dbKey` is "erase everything", not a sign-out: it also deletes every account
 (open, closed, retired, unsent changes included), the registry and their secrets (never `FluentSecrets.main`).
 With a `dbKey` the accounts stay. To sign one user out use `signOut` / `removeAccount`. `FluentDb.restart` reopens
@@ -133,6 +136,11 @@ that provider belongs to, also after that account's database closed and opened a
 `watchById`, `watchValue`, `watchSyncStatus` and `watchRemote` behave the same (the last three have no empty value: they
 stay silent while nobody is signed in). A pinned `watchValue` runs
 your query closure: pass the same `account:` to the calls inside it.
+
+`watchRemote` stores what `fetch` returns in the account of the stream, so `fetch` must send that account's token.
+`FluentDb.watchRemote` follows the active account and starts again after a switch. A stream of a provider object made
+without `account:` stops loading after a switch (`failed`, `syncCancelled`), so no rows of the next user land in it. With
+`account:` it goes on: take the token of that account there, not of the active one.
 
 ## Move a guest's data into an account
 

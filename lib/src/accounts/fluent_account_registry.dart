@@ -412,7 +412,7 @@ final class FluentAccountRegistry {
   });
 
   /// Deletes the database files [paths], each with its `-wal`, `-shm` and `-journal` (iOS keeps them after the
-  /// database is deleted). Every file is tried; returns the paths of the files that are still there. The caller makes
+  /// database is deleted) and the files of its rows. Every file is tried; returns the paths of the files that are still there. The caller makes
   /// sure no connection has them open (on Windows an open file cannot be deleted).
   static Future<List<String>> deleteFiles(Iterable<String> paths) async {
     final List<String> left = [];
@@ -431,6 +431,7 @@ final class FluentAccountRegistry {
         }
         if (FileSystemEntity.typeSync(file) != FileSystemEntityType.notFound) left.add(file);
       }
+      if (!FluentFileFolder.deleteOf(path)) left.add('$path${FluentFileFolder.suffix}');
     }
     return left;
   }

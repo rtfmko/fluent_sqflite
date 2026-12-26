@@ -198,6 +198,7 @@ extension _FluentDbRuntime on FluentSpace {
       try {
         if (!FluentLifecycleHooks.workerMode && !_isReadOnly(name)) await _optimize(main);
         await main.close();
+        FluentFileFolder.closed(main);
       } catch (e, st) {
         FluentLog.issue(FluentIssueKind.closeFailed, 'Error closing database "$name"', database: name, error: e, stackTrace: st, tag: 'FluentDb:closeDatabase', hint: 'The connection may have already been closed or became unresponsive during teardown.');
       }

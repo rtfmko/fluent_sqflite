@@ -24,6 +24,15 @@ extension _FluentDbSchema on FluentSpace {
     await FluentRelationSchema.keepOneToOneSides(db, providers);
     // One look at the schema tables serves the fast start and the foreign-key probe below (two contexts, one read).
     final FluentSchemaState state = await readFluentSchemaState(db);
+    final bool changed = await _syncSchemaFrom(db, group, providers, ctx, state);
+    // Last: what a migration step writes through a provider is not a change of the user.
+    final Set<String> names = state.sqlOf.keys.toSet();
+    await FluentEarlyChanges.open(db, providers, names: names);
+    await FluentServerRows.open(db, providers, names: names);
+    return changed;
+  }
+
+  Future<bool> _syncSchemaFrom(Database db, FluentGroup group, Iterable<FluentProvider> providers, FluentSchemaSyncContext ctx, FluentSchemaState state) async {
     if (await fluentSchemaUpToDate(db, providers, ctx, state: state)) {
       FluentLog.debug('Schema of "${group.dbKey.dbName}" is unchanged: sync skipped', tag: 'FluentDb:syncSchema');
       return false;

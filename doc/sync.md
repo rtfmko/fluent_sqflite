@@ -5,6 +5,8 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` and `package:fluent_sqflit
 Two tools: `watchRemote` for "show the cache, refresh it from the server" screens, and `FluentSyncable` for full
 two-way sync of local changes.
 
+What your server has to do for sync: [Server contract](server_contract.md).
+
 ## watchRemote: cache → server → cache
 
 ```dart
@@ -23,7 +25,7 @@ final Stream<FluentRemoteEvent<Article>> events = articles.watchRemote(
 Each `FluentRemoteEvent` has `items` (the rows to show) and a `phase`: `cached` (the cache, before the fetch),
 `fetching` (the cache while `fetch` runs), `fresh` (the stored answer), `failed` (the cache, with `error`: a `FluentSyncException`; the error `fetch` threw, e.g. a `TimeoutException`, is its `cause`). Helpers:
 `isFetching`, `isFresh`, `hasError`, `isEmpty`. While `keepWatching` (default) the stream stays open and emits the rows
-again after every change, keeping the last phase.
+again after every change, keeping the last phase; a local change made while `fetch` runs shows at once too.
 
 * `store`: `merge` (default: save the fetched rows), `mirror` (also delete cached rows of `where` the answer does not
   contain), `replace` (swap the cached rows of `where` for the answer), `none` (do not store; `fresh` carries the
@@ -31,13 +33,23 @@ again after every change, keeping the last phase.
   yet keep them (the fetched version is skipped, like in a pull); rows are matched by the server key.
 * `source`: `cacheThenRemote` (default), `remoteOnly` (no `cached` event), `cacheOnly` (no fetch).
 * `retries` / `retryDelay`: exponential backoff with jitter; HTTP 4xx other than 408 / 429 are not retried.
-* `clearCacheOn: {401}`: those statuses also remove the cached rows of `where`.
+* `clearCacheOn: {401}`: those statuses also remove the cached rows of `where`; the next `syncWithServer` pulls everything again.
 * `includeExpired` (default `true`): expired rows are shown until the fetch replaces them.
 * Rows are matched by `serverKey` (below). Local changes not sent yet (`FluentSyncable`) are never overwritten or
-  deleted, and the `since` of `syncWithServer` is not touched.
+  deleted, and the `since` of `syncWithServer` is not touched (except by `clearCacheOn`).
+* Give `fetch` a timeout: without one, a server that never answers leaves the stream in `fetching`.
+* Make the stream once, in the `State`, not in `build`: every new stream asks the server again.
 
-`maxAge` skips the fetch while the cache is fresh: when the same query (`where`, `limit`) stored an answer less than
-`maxAge` ago, the stream goes straight to `fresh` with the cached rows. Call again without `maxAge` for pull-to-refresh.
+**Changes while the server is asked.** The answer is about the time of the request, so it never undoes what happened since.
+Rows edited, deleted, created, pulled or pushed meanwhile (raw SQL too) stay as they are; the other rows of the answer are
+stored, in one request. Of two requests of the same query the later one wins, whichever answers first. Sometimes the
+library cannot tell what changed: another isolate wrote to the file, or a table changed whose related models the answer
+carries. Then it drops the answer and calls `fetch` again, at most twice; the cached rows stay on screen (`fetching`). When
+that call fails, or the tables change during every call, the event is `failed`, the cache stays and does not count as fresh.
+A row that `INSERT OR REPLACE` in your own SQL removes through a `UNIQUE` column (not the key) is not noticed.
+
+`maxAge` skips the fetch while the cache is fresh: when the same query (`where`, `limit`, with a limit also `orderBy`)
+stored an answer less than `maxAge` ago, with or without `maxAge`, the stream goes straight to `fresh` with the cached rows. Call again without `maxAge` for pull-to-refresh.
 
 ```dart
 posts.watchRemote(fetch: api.posts, maxAge: const Duration(minutes: 5));
@@ -48,9 +60,10 @@ subscription returns at once; an answer that arrives later is ignored.
 
 A big answer can come in pages: pass `fetchPage` instead of `fetch`. It receives a `FluentRemoteRequest` (`page`,
 `cursor`) and returns a `FluentRemoteResponse` with `hasMore` and `cursor` while more pages follow. Each page is
-retried on its own and stored when it arrives; a `fetching` event with the rows read so far follows each page.
+retried on its own and stored when it arrives. The first page shows at once (`fetching`), the others together at the end.
 `mirror` and `replace` delete the cached rows the server lacks only after the last page; a failing page, a cancel or
-a store error in between keeps the pages stored so far and deletes nothing. `store: none` collects all pages. A server
+a store error in between keeps the pages stored so far and deletes nothing (the last page and the deletions are one
+transaction). `replace` deletes permanently, `mirror` softly when the model has soft delete. `store: none` collects all pages. A server
 that never says `hasMore: false` fails the fetch after 10000 pages. `store: mirror` compares the local keys in pages
 of 500, and over 5000 keys of the answer wait in a temporary table for the last page, so memory stays small for big tables.
 
@@ -94,8 +107,8 @@ print('${result.pushed} sent, ${result.pulled} received, ${result.conflicts} con
   `clearTable` / `FluentDb.clear` drop them with the table's data.
 * **Push:** batches of `batchSize` (default 500, `null`: all at once), in key order. `FluentPushResult.accepted` may
   return the server's version of the rows (`updated`: its ids, times; stored as synced) and the keys it refused
-  (`rejected`: they stay waiting, counted in `result.rejected`). `FluentPushResult.failed` or an exception keeps
-  everything pending.  A push commits a "sent" marker (`synced_version` -1) before `onPush`: a change whose answer is lost (cancel, failure
+  (`rejected`, with `reasons`: they stay on the device and are not sent again until they change, see [Offline](#offline-what-is-queued-sent-and-held-back); counted in `result.rejected`). `FluentPushResult.failed` or an exception keeps
+  everything pending.  A push commits a "sent" marker (`synced_version` below 0) before `onPush`: a change whose answer is lost (cancel, failure
   after the server stored it) stays pending and is deleted / sent again by the next push, never forgotten.
 * **Pull:** `hasMore` + `cursor` page through big answers; each page is stored when it arrives, and the `since` of the
   next pull moves only after the last page (the `serverTime` of the first page, else the device time when the pull
@@ -117,10 +130,15 @@ print('${result.pushed} sent, ${result.pulled} received, ${result.conflicts} con
 * **Conflicts** (a server row whose local row has a change not sent yet): `conflicts:` `FluentConflictPolicy.keepLocal()`
   (default; the change is sent with the next push), `.keepServer()` (the change is dropped), or
   `.merge((local, remote) async => merged)` (the merged model is saved and sent; a local edit made while the callback
-  runs wins and stays pending).
+  runs wins and stays pending), or `.mergeFields()` (both sides keep what they changed, see below).
 * **During a push:** a row edited meanwhile gets only the server key from the answer and stays pending; a row deleted
   meanwhile leaves a tombstone (so the server learns about it). Calls of `syncWithServer` on one provider run one
   after the other; one with the same strategy and `where` shares the running result.
+* **A push the server finds too large** (HTTP 413, returned as `FluentPushResult.failed(FluentSyncException(..., statusCode: 413))` or thrown): the batch
+  goes again in halves, with the same keys and in the same order, and the next batches of the sync start with the size that fitted. A single row that is still too
+  large is refused like any other (`rejectedChanges`), the rest goes on. A write of an online-only table is one call and just fails.
+* **Conflicts found by the server** (optional): see [Row versions](#row-versions-serverversion).
+* **A server that forgot its deletions** (optional) answers a pull with `FluentPullResult.startOver()`, see below.
 * **Remote deletes:** `remoteDeletes` = `auto` (soft delete when possible, default), `soft`, `hard`, `keep`.
 * `strategy`: `full` (push, then pull — default), `push`, `pull`; concurrent calls share one run. `pendingChanges()`
   counts what waits to be sent.
@@ -141,6 +159,102 @@ change that is rolled back is never sent or merged. A sync that waited longer th
 (30 s) fails with `FluentErrorCode.databaseBusy` (nothing is lost; it is transient, so `retries` run it again later):
 otherwise a transaction that awaits a sync started outside it would never end. Call the sync inside the transaction
 (it then sees its changes) or after it.
+
+### Merging field by field: `mergeFields`
+
+```dart
+FluentRoute.state<Job>(onPush: pushJobs, onPull: pullJobs, conflicts: const FluentConflictPolicy.mergeFields());
+```
+
+You change the title offline, a colleague changes the note: after the next sync the row has both changes. Without this option the
+row of the device stays whole and is sent as it is, so the note of the colleague is lost.
+
+* A field both sides changed keeps the local value; with `mergeFields(serverWins: true)` the server's.
+* When the merge leaves nothing to send, the row counts as sent.
+* A field is a column. A map or list stored as JSON in one column is one field, a reference (`one`, `oneOf`) too. Lists of related rows
+  inside the model are not merged; give their table a route of its own.
+* To compare, the library keeps the last server version of a row while it has an unsent change, and of no other row. That is one more
+  write when a row is changed first. A row that was changed before the option was used is kept whole.
+* The table remembers the option, so changes made after a restart, before the sync starts, are merged too. Auto sync with another policy
+  for the table turns it off.
+* `onPush` still gets whole rows. Deletions follow `keepLocal`.
+
+### Row versions: `serverVersion`
+
+Optional, for a server that can tell which version of a row a change was made from. Without it, or with a server that does not look
+at versions, everything works as above, and of two devices that change one row between two pulls the last push wins.
+
+```dart
+class Job extends FluentStorable {
+  // ... int? rev: a nullable field only the server sets
+  @override
+  FluentTableConfig get tableConfig => const FluentTableConfig(serverVersion: 'rev');
+}
+
+onPush: (batch) async {
+  final PushAnswer a = await api.push([
+    for (final Job j in batch.changed) {...j.toApi(), 'key': batch.idempotencyKey(j), 'earlier': batch.earlierKeys(j)}, // j.rev goes along
+  ]);
+  return FluentPushResult.accepted(updated: a.saved, conflicts: a.newerRows, deletedConflicts: a.deletedIds);
+},
+```
+
+* The server answers a change made from an old version with its current row in `conflicts` (or the key in `deletedConflicts`) and does
+  not apply it. `conflicts:` of the route or call decides, as for a pull, and what is left of the change is sent again in
+  the same sync, based on the new version. `FluentSyncResult.conflicts` counts them.
+* A change that meets a new conflict three more times waits for the next sync, and this one fails (`isSuccess: false`); the
+  rest was sent and pulled.
+* Saving a model never writes the column. A row that is new on the device, or that the server deleted, has no version.
+* A push whose answer was lost is no conflict with yourself: send `earlierKeys` along (`deletedEarlierKeys` for deletions,
+  next to `deletedVersions`).
+* The column is a nullable text or number. Any other is ignored with a `serverVersionIgnored` warning.
+* In an online-only table a conflict refuses the write: nothing is saved, and the rows are loaded again.
+
+What the server does: [Server contract](server_contract.md#row-versions-optional).
+
+### The server starts over: `startOver`
+
+```dart
+onPull: (request) async {
+  final res = await api.changes(since: request.since, cursor: request.cursor);
+  if (res.statusCode == 410) return const FluentPullResult.startOver(); // it no longer knows what changed since then
+  ...
+},
+```
+
+Optional. The table is loaded from the start in the same sync. The old rows stay visible, and only with the last page the rows
+the server did not send go, as `remoteDeletes` says. Changes not sent yet, refused rows, their files, and rows changed while it loads
+stay. A load that breaks off goes on with the next sync. `onPull` has to give every row the device may keep, and a server that says
+"start over" to a request without `since` and `cursor` makes the sync fail instead of running forever.
+
+### Live data from the server: `applyLive`
+
+Your app owns the websocket or the push notification; the library stores what came and the open screens show it:
+
+```dart
+socket.stream.listen((text) {
+  final Map<String, dynamic> m = jsonDecode(text as String) as Map<String, dynamic>;
+  FluentDb.applyLive<Job>(
+    items: [for (final Object? j in m['changed'] as List) Job.fromJson(j! as Map<String, dynamic>)],
+    deletedKeys: (m['deleted'] as List).cast<Object>(),
+    serverTime: DateTime.parse(m['at'] as String),
+    account: userId, // the user this connection was opened for
+  );
+});
+```
+
+* The rules are those of a pull: a row with an unsent local change is handled as `conflicts` says, a deletion as `remoteDeletes` says.
+  Without these arguments the table's route in auto sync decides. Nothing is sent back to the server.
+* Pass `serverTime`, the time of the change on the server. Data older than the last complete pull, or than live data of the same row, is
+  dropped, also after a restart. Repeated data changes nothing. Without the time the last call counts. Only a pull that returns
+  `FluentPullResult.serverTime` can be compared.
+* A push has no server time: a message sent before your own push and arriving after it may show the old value until the next pull.
+* A call waits for a running sync of the table, and calls are stored in their order. Inside a transaction or a sync callback of the table it
+  fails instead of waiting for itself.
+* The next pull asks for the same changes as without live data, so a lost message is no lost change. After a reconnect call
+  `FluentDb.refresh<Job>()`.
+* Data for a user who signed out or was removed is not stored.
+* It never throws: look at `isSuccess`.
 
 ### Server keys
 
@@ -170,14 +284,15 @@ StreamBuilder<FluentSyncStatus>(
 );
 ```
 
-`FluentSyncStatus`: `state` (`idle`, `syncing`, `failed`), `pending`, `lastSyncedAt`, `lastError`. It updates when a
-sync starts or ends and after every local write.
+`FluentSyncStatus`: `state` (`idle`, `syncing`, `failed`), `pending`, `rejected` (refused by the server), `lastSyncedAt`, `lastError`,
+`refreshing` (rows are being loaded now), `refreshedAt` (when they were last loaded completely, kept over restarts) and `offline`
+(the server cannot be reached). It updates when a sync starts or ends, when the connection changes and after every local write.
 
-The statics `FluentDb.syncWithServer<Note>(...)`, `FluentDb.watchRemote<Note>(...)`, `FluentDb.pendingChanges<Note>()`
-and `FluentDb.watchSyncStatus<Note>()` do the same.
+The statics `FluentDb.syncWithServer<Note>(...)`, `FluentDb.watchRemote<Note>(...)`, `FluentDb.pendingChanges<Note>()`,
+`FluentDb.watchSyncStatus<Note>()`, `FluentDb.rejectedChanges<Note>()`, `retryRejected` and `dropRejected` do the same.
 
 Both directions work in portions: `onPull` pages through `hasMore` / `cursor` (`since` moves only after the last
-page), `onPush` gets `batchSize` changes (default 500) per call in key order. Rejected rows stay pending, and a failed
+page), `onPush` gets `batchSize` changes (default 500) per call in key order. Refused rows stay on the device and wait for the app, and a failed
 batch keeps the earlier batches synced; the next sync sends only the rest.
 
 A running sync can be stopped (a screen that closes, a sign-out): pass a `FluentCancelToken` and cancel it. The sync
@@ -255,6 +370,174 @@ final List<FluentOutboxEntry<Object?>> queue = await sync.entries(); // every en
 * **Retention.** Sent entries stay listed `keepSent` (7 days), dead / discarded ones `keepDead` (30 days); purged by the
   app (never by a worker).
 
+### Fresh rows on a screen: `refreshAfter` and `refresh`
+
+Say once, on the route, how to load a table and how old its rows may get. Screens use a plain `watch`.
+
+```dart
+FluentRoute.state<Todo>(onPush: pushTodos, onPull: pullTodos, refreshAfter: const Duration(minutes: 5));
+
+FluentDb.watch<Todo>(orderBy: 'id');                                               // shows the rows on the device, loads old ones behind them
+FluentDb.watch<Todo>(orderBy: 'id', refreshAfter: const Duration(seconds: 30));    // this screen wants them fresher
+await FluentDb.refresh<Todo>();                                                    // now, however young (pull-to-refresh)
+sync.setRefreshAfter<Todo>(const Duration(hours: 1));                              // at run time, e.g. to save data
+```
+
+* Rows older than `refreshAfter` are loaded when a screen opens, while it stays open, when the app comes back to the foreground and
+  when the network does. Younger rows are not asked for, also not after a restart. A table nobody watches is loaded by the
+  triggers only (start, resume, back online), and only when it is old.
+* The shortest time of the route and the open watches counts. All screens share one request; `refresh`, `syncNow` and a
+  running load too. The tables of loaded relations are kept fresh by the times of their own routes.
+* `Duration.zero`: every screen loads when it opens, but an open one does not load by itself. An open screen never loads more than
+  once a second.
+* `refreshAfter` takes the place of `pullEvery` and `pullMinInterval` for its table; without it (`null`) they work as before.
+* `refresh` never throws: look at `isSuccess`. It sends nothing; `sync.syncNow()` sends and loads.
+* `setRefreshAfter` holds for every account until auto sync stops; it is not stored.
+* Use `watchRemote` for a query of its own (a search, one page), a route for a table.
+
+### Offline first or online only: `FluentTableMode`
+
+`offlineFirst` (default): reads show the device's rows, writes are saved at once and sent later. `onlineOnly`, for data that must not
+be old or saved without the server (stock, payments):
+
+```dart
+FluentRoute.state<Payment>(onPush: pushPayments, onPull: pullPayments, mode: FluentTableMode.onlineOnly);
+
+try {
+  await FluentDb.save(payment);
+} on FluentException catch (e) {
+  showError(e.code == FluentErrorCode.offline ? 'No connection. Nothing was saved.' : e.message);
+}
+sync.setMode<Payment>(FluentTableMode.offlineFirst); // at run time; changes that wait stay in the queue
+```
+
+* A read waits for the server (rows younger than `refreshAfter` are fresh enough) and fails without it. A `watch` reports the error and
+  shows its rows after the first load that works.
+* A write is tried on the device and taken back, sent with `onPush` in one call, and saved for good only when the server took all of
+  it. No answer: `FluentErrorCode.offline`; a refusal: `syncFailed` with its reason; nothing is saved. When the server took a part, or
+  the answer was lost, the next load shows what it has. Changes that waited from before go first.
+* A write inside `FluentDb.transaction` is refused: the transaction would hold the database until the server answers. A read inside one
+  shows the device's rows.
+* A generated key is the one the device gives; let the server take it, or use UUIDs.
+* Rows saved through the model of another table (relations), `attach` / `detach`, raw SQL that writes and what a sync callback writes
+  go through the queue as usual.
+* The mode needs a running auto sync: before it starts and after `stop()` the table is a plain one.
+
+### Offline: what is queued, sent and held back
+
+* **From the first write on.** Once an auto sync had an event route for a table, its changes are recorded from
+  `FluentDb.init` on, also before `FluentDb.autoSync` runs and after its `stop()`: the next auto sync (or a worker) asks each
+  `when` about them, in their order and with their time. Before the very first auto sync on a device the library does not
+  know the routes: set `FluentTableConfig(queueBeforeSync: true)` on the model when the user can work before it (e.g. before
+  signing in). The changes stay in the file until an auto sync starts; `false` never records.
+* **Created and deleted offline: nothing is sent.** When a row is deleted for good before the server heard of it, its
+  waiting entries go away with the deletion, over all event routes joined by `after`. An entry that was tried and got no clear
+  answer counts as known to the server: the deletion is sent then. When no route wants the deletion (`when` is false), nothing
+  is dropped. `collapse: false` on a route keeps every step (a journal, analytics). State routes and `syncWithServer` do the
+  same; a new row in the trash is not sent either, until it is restored.
+* **Refused by the server: kept, marked, not sent again.** Nothing is rolled back. The row keeps its local values, the reason
+  is stored, and the app decides:
+
+  ```dart
+  for (final FluentRejectedChange<Note> r in await notes.rejectedChanges()) {
+    print('${r.model.id}: ${r.reason}'); // r.rejectedAt, r.isNew
+  }
+  await notes.save(edited);                       // a correction is sent by itself
+  await notes.retryRejected(keys: [7]);           // sends it as it is (all without keys:)
+  await notes.dropRejected(7, server: serverRow); // gives the change up; a row the server never had is deleted
+  ```
+
+  `onPush` names them in `FluentPushResult.accepted(rejected: [7], reasons: {8: 'title is empty'})`.
+  `watchSyncStatus()` counts them in `rejected`, auto sync in `dead`. Refused entries of event routes are listed by
+  `sync.entries()` (`retry`, `discard`).
+* **Children wait for their parent.** A row whose parent row (a relation) is new and not on the server yet, or was refused,
+  waits; every other row goes on. It goes as soon as the server has the parent, or the parent is deleted or dropped. `waitForParents: false`
+  on a route turns that off for its rows. `waitingForParent` in `sync.status` and `sync.stats()` counts them.
+  A mirrored child (state route) does not wait for a parent sent by an event route.
+* **Tests.** `db.network.offline()`, `.serverDown()` and `.loseAnswers()` of `fluent_sqflite_test`: see [Testing](testing.md#network).
+
+### Urgent routes and Wi-Fi only
+
+```dart
+FluentSyncSetup syncSetup() => FluentSyncSetup(
+  groups: [...],
+  routes: [
+    FluentRoute.state<Photo>(onPush: Api.pushPhotos, sendUnmeteredOnly: true), // heavy: waits for Wi-Fi
+    FluentRoute.event<Order>('status', when: ..., send: ..., priority: 10),    // urgent: leaves first
+    FluentRoute.event<Click>('analytics', when: ..., send: ..., priority: -10), // after everything else
+  ],
+  unmetered: FluentBackgroundSync.isUnmetered, // or ask your own connectivity plugin
+);
+```
+
+**`priority`** (default 0) is the order inside a run: a higher number sends first, equal ones in the setup order, also
+across accounts. What the order protects stays: a parent table goes before its child, a route named in `after` before the
+one that waits for it (such a route is pulled ahead with the urgent one), and the changes of one row go as they were
+made. It does not change *when* a route sends; for that use `window` (`FluentWindow.immediate`). A change made while a
+run is going on goes with the next run.
+
+**`sendUnmeteredOnly`** holds the changes of a route while the network costs money. They stay in the queue, survive a
+restart and are counted in `waitingForUnmetered` of `sync.status`, `sync.stats()` and the run report; the other routes go
+on. `syncNow()` does not push them over mobile data.
+
+* **Who knows the network.** Dart cannot tell without native code, so the setup asks `unmetered`, in the app and in a
+  background worker alike. `fluent_sqflite_background` has `FluentBackgroundSync.isUnmetered` (Android: a network the
+  system does not call metered; iOS: not cellular, not a hotspot, not in Low Data Mode). A route with the rule and no
+  `unmetered` fails `autoSync` with a `FluentConfigException`. A check that throws counts as metered.
+* **It is about the queue.** Loads (`onPull`, `refresh`), the server-first writes of `FluentTableMode.onlineOnly`, your
+  own `syncWithServer` calls and `watchRemote` use any network. An account that signed out sends its last changes on any
+  network too: its data is deleted afterwards.
+* **When they go.** At the next run on an unmetered network: after a change, on resume, on `syncNow()`, when a
+  `FluentReachability.stream` says online, and else the app asks again every minute while it is open.
+* **In the background.** The same rule. With `fluent_sqflite_background` and `wake: FluentWake.whenPending`, Android
+  gets a task that waits for an unmetered network once nothing else is left to send; iOS has no such condition, each run
+  looks at the network after the wake-up.
+* **Tests.** `db.network.mobileData()` and `db.network.wifi()`.
+
+### Photos and other files
+
+A file waits for the network together with its row, and goes to the server before it:
+
+```dart
+// The user picked a photo, with or without a network:
+final String photo = await notes.keepFile(picked.path); // a copy next to the database
+await notes.save(Note(title: 'Receipt', photo: photo)); // an ordinary text field
+
+// On a screen: the local copy while it is there, else the server's.
+final File? local = await notes.fileOf(note.photo);
+
+// The upload is your own call. What it returns takes the place of the file in the row.
+FluentRoute.state<Note>(
+  onPush: Api.pushNotes,
+  onUpload: (FluentUpload f) async => (await Api.upload(f.file, key: f.key)).url,
+);
+```
+
+`keepFile` gives a text such as `fluent-file:<uuid>.jpg` for a text field, or for a list or map stored as JSON. `onUpload` is
+also on `FluentRoute.event` and `syncWithServer`. `FluentUpload` has `file`, `length`, `key`, `table`, `rowKey` and `account`.
+
+* **Order.** Rows without files go first, then each row right after its own files. `onPush` and `send` never see the
+  name of a local file, only what `onUpload` returned; the row in the database holds that name from then on.
+* **Once.** `key` is the same for every try of one file: a server that stores it with its answer keeps the file once, also
+  when the answer was lost ([server contract](server_contract.md#files)). A file the server has is not sent again, also
+  when the call for the row failed after it or two routes send the row.
+* **A file that cannot go.** A copy that is missing or cut (`fileMissing`), or a 4xx (413: too big), refuses the **row**: it stays
+  with its reason (`rejectedChanges()`, or `dead` for an event entry) until you put another file, or `null`, into the field.
+  No network, 401, 403, 408 and 429 end the sync, and everything waits. Another error (5xx) skips that row until the next sync; three in
+  a row end it.
+* **Edits meanwhile.** A row deleted or given another photo before the file left does not send the old one. A row in the
+  trash is sent without uploading its files. An event route sends every entry with the file it was made with.
+* **Clean-up.** Your original is never changed or deleted. The copy goes a day after it was sent, and one that no row and no
+  waiting entry names after a day or two, but never in the run of the app that kept it. So save a draft that has
+  to survive a restart in a table. `clear`, `deleteDatabases` and the removal of an account delete the files too.
+* **Wi-Fi and priority** are rules of the route: `sendUnmeteredOnly` and `priority` hold for the row with its files. To send the
+  text at once and the photos over Wi-Fi, give the photos a table of their own. A run that ends early (the system, the budget,
+  Wi-Fi lost) stops between two files; an upload that was cut starts again from its beginning.
+* **Without `onUpload`** the rows of a state route wait and the sync reports why; an event route sends the entry as it is and warns.
+* **Limits.** Only the row's own fields count, not those of nested models. A name is good only in the database (the account)
+  that keeps the file. `FluentDb.backup` copies the database, not the files.
+* `files` in `FluentSyncResult`, `sync.stats()` and its routes counts the files sent.
+
 ### Background workers
 
 > **Important — callbacks run without the app.** A background worker runs `syncSetup()` in its own isolate: none
@@ -288,8 +571,9 @@ first unlock) ends the run with `retryLater: true`.
 
 * **One executor at a time.** While `autoSync` runs in the foreground the app holds a claim to sync, renewed every
   `leaseRenewEvery` (2 min) for `leaseFor` (5 min) with one single-row statement, and only while auto sync runs. A
-  worker that finds a live claim does nothing (`skipped: appActive`); so does one that finds the database file locked when it opens it (the app or another connection holds it; debug log only, no retry inside the run: the next try is the worker's next period, and a lock held by something other than the app skips every run until released). A killed app never has to clear it: the claim
-  runs out. An app that starts while a worker runs asks it to hand over: the worker finishes its call and stops.
+  worker that finds a live claim does nothing (`skipped: appActive`); so does one that finds the database file locked when it opens it (the app or another connection holds it; debug log only, no retry inside the run: the next try is the worker's next period, and a lock held by something other than the app skips every run until released). A killed app or worker holds nobody up: on
+  Android and iOS the claim names its process, and when that process is surely gone the next sync takes over at once (on other
+  platforms, or in doubt, it waits until the claim runs out). An app that starts while a worker runs asks it to hand over: the worker finishes its call and stops.
   `syncWithServer` called by the app does the same for its database: the worker ends the call it is in, stores the answer
   and goes on with its other databases (when it is sending from another one, it notices within half a second). The app waits for it at most 3 s, then sends itself with the same idempotency
   keys, so a worker that hangs holds nobody up. A worker's own claim lasts 1 min, renewed every 20 s.
@@ -299,7 +583,7 @@ first unlock) ends the run with `retryLater: true`.
   not store the page it gets, nor the rows of `updated`: the other one may have stored newer ones. Only the server keys of
   pushed rows are kept. Auto sync and workers ask again in the next run; `syncWithServer` fails with that reason (`retries` tries again).
 * **Entries in flight.** What a sync is sending is leased too: a worker killed during a call leaves its entry, sent again (same key)
-  after the lease runs out.
+  at once when its process is surely gone, else after the lease runs out.
 * **Both may write at once.** WAL lets reads and writes go on together; a write waits for the other's transaction
   instead of failing (`FluentDbConfig.busyTimeout`: by default as long as it takes, with a `databaseLocked` warning
   after 5 s; with a limit it fails with the transient `databaseBusy` after that time). SQLite itself waits only 100 ms
@@ -359,7 +643,7 @@ first unlock) ends the run with `retryLater: true`.
   all isolates, dropped after a sign-out).
 * **`keepAttempts: n`** keeps the last `n` tries of each event entry (`sync.attempts(entry)`: time, outcome, error,
   app / worker); off by default (each entry still has its last error and the count).
-* **Status counts:** `sync.status` carries `pending` (`waiting` for a first / next try + `failed`) and `dead` (refused,
+* **Status counts:** `sync.status` carries `pending` (`waiting` for a first / next try + `failed`; `waitingForParent` of them wait for their parent row) and `dead` (refused,
   waiting for `retry` / `discard`) — a badge "3 not sent, 1 error" without `stats()`.
 
 ### Parallel sending and live progress
@@ -399,7 +683,8 @@ FluentSyncSetup syncSetup() => FluentSyncSetup(
 
 await FluentDb.autoSync(syncSetup);                                         // app: each change is sent at once
 await FluentBackgroundSync.schedule(every: const Duration(minutes: 30));    // closed app: about every 30 min
-// or only on Wi-Fi / an unmetered network (Android): schedule(every: ..., unmeteredOnly: true)
+// for heavy routes only on Wi-Fi: FluentRoute(sendUnmeteredOnly: true), see "Urgent routes and Wi-Fi only"
+// the whole task only on Wi-Fi (Android): schedule(every: ..., unmeteredOnly: true)
 ```
 
 While the app runs it holds the claim, so the background task does nothing then; once the app is gone (its claim runs

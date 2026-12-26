@@ -639,6 +639,7 @@ extension _FluentDbInit on FluentSpace {
     if (path == null) return error;
     try {
       if (await _fileStillThere(path)) return error ?? 'the file is still there after the delete';
+      if (!FluentFileFolder.deleteOf(path)) return 'kept files of its rows are still there after the delete';
     } catch (e) {
       return error ?? e;
     }

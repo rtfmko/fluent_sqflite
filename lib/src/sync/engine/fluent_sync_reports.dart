@@ -157,7 +157,8 @@ class FluentOutboxEntry<T> {
     final String kind = r['kind']! as String;
     final FluentOutboxEntry<T> entry = FluentOutboxEntry<T>(
       id: r['id']! as int,
-      key: (r['entry_key'] as String?) ?? '${r['tbl']}:${r['row_key']}:${r['version'] ?? r['created_at']}',
+      // A record of a state route keeps the keys of its earlier pushes there.
+      key: (kind == 'event' ? r['entry_key'] as String? : null) ?? '${r['tbl']}:${r['row_key']}:${r['version'] ?? r['created_at']}',
       route: r['route']! as String,
       table: r['tbl']! as String,
       kind: FluentOutboxKind.values.byName(kind),
@@ -253,8 +254,14 @@ class FluentRouteStats {
     this.averageWait,
     this.longestWait,
     this.waitingRows = 0,
+    this.waitingForParent = 0,
     this.lastPullAt,
+    this.loads = 0,
+    this.conflicts = 0,
+    this.live = 0,
+    this.files = 0,
     this.needsAttention = false,
+    this.waitingForUnmetered = 0,
   });
 
   /// The route.
@@ -278,7 +285,7 @@ class FluentRouteStats {
   /// Entries whose last try failed.
   final int failed;
 
-  /// Refused entries.
+  /// Refused entries; state routes: rows the server refused and that did not change since.
   final int dead;
 
   /// Tries of the listed entries.
@@ -299,11 +306,31 @@ class FluentRouteStats {
   /// State routes: rows with a change not sent yet (also before their first try).
   final int waitingRows;
 
-  /// State routes: the last pull.
+  /// Waiting rows / entries that cannot go yet: the server does not have their parent row (it waits itself, or was
+  /// refused). Part of [waitingRows] / [pending].
+  final int waitingForParent;
+
+  /// State routes: the last complete pull (kept over restarts).
   final DateTime? lastPullAt;
+
+  /// State routes: complete pulls since auto sync started (runs, `refresh`, old rows on a screen, online-only reads).
+  final int loads;
+
+  /// State routes: server rows and deletions that met a local change not sent yet, since auto sync started.
+  final int conflicts;
+
+  /// State routes: rows and deletions stored by `applyLive` since auto sync started.
+  final int live;
+
+  /// Files of rows (`keepFile`) the server took since auto sync started.
+  final int files;
 
   /// The server refused access (401 / 403): the route waits for `syncNow()`.
   final bool needsAttention;
+
+  /// Waiting rows / entries held until the network costs nothing (`sendUnmeteredOnly`); 0 while it does. Part of
+  /// [waitingRows] / [pending] and [failed].
+  final int waitingForUnmetered;
 }
 
 /// Counts and times of every route ([FluentAutoSync.stats]).
@@ -326,8 +353,20 @@ class FluentSyncStats {
   /// Sent entries still listed, over all routes.
   int get sent => routes.fold(0, (s, r) => s + r.sent);
 
-  /// Refused entries over all routes.
+  /// Refused entries and rows over all routes.
   int get dead => routes.fold(0, (s, r) => s + r.dead);
+
+  /// Waiting rows / entries whose parent row the server does not have, over all routes (part of [pending]).
+  int get waitingForParent => routes.fold(0, (s, r) => s + r.waitingForParent);
+
+  /// Waiting rows / entries held until the network costs nothing, over all routes (part of [pending]).
+  int get waitingForUnmetered => routes.fold(0, (s, r) => s + r.waitingForUnmetered);
+
+  /// Server rows and deletions that met a local change not sent yet, over all routes, since auto sync started.
+  int get conflicts => routes.fold(0, (s, r) => s + r.conflicts);
+
+  /// Files of rows (`keepFile`) the server took, over all routes, since auto sync started.
+  int get files => routes.fold(0, (s, r) => s + r.files);
 }
 
 /// Who ran a sync.
@@ -374,6 +413,7 @@ class FluentSyncRunReport {
     this.routes = const {},
     this.waiting = 0,
     this.retryLater = false,
+    this.waitingForUnmetered = 0,
   });
 
   /// App or worker.
@@ -415,6 +455,10 @@ class FluentSyncRunReport {
   /// then; a periodic one only with errors. Reports read back from the run history say `false`.
   final bool retryLater;
 
+  /// Changes left because the network costs money (`sendUnmeteredOnly`) when the run ended. Reports read back from
+  /// the run history say 0.
+  final int waitingForUnmetered;
+
   /// How long the run took.
   Duration get duration => endedAt.difference(startedAt);
 
@@ -440,6 +484,8 @@ class FluentAutoSyncStatus {
     this.waiting = 0,
     this.failed = 0,
     this.dead = 0,
+    this.waitingForParent = 0,
+    this.waitingForUnmetered = 0,
   });
 
   /// Whether the server could be reached at the last check (`null`: not checked yet).
@@ -472,8 +518,14 @@ class FluentAutoSyncStatus {
   /// Entries whose last try failed: tried again later (part of [pending]).
   final int failed;
 
-  /// Entries refused for good: they wait for `retry` / `discard` (not in [pending]).
+  /// Entries and rows refused for good: they wait for a correction, `retry` or `discard` (not in [pending]).
   final int dead;
+
+  /// Changes that cannot go yet: the server does not have their parent row (part of [pending]).
+  final int waitingForParent;
+
+  /// Changes held until the network costs nothing (`sendUnmeteredOnly`), as of the last run (part of [pending]).
+  final int waitingForUnmetered;
 
   @override
   String toString() => 'FluentAutoSyncStatus(online: $online, running: $running, pending: $pending${needsAttention.isEmpty ? '' : ', needsAttention: $needsAttention'}${lastError == null ? '' : ', error: $lastError'})';

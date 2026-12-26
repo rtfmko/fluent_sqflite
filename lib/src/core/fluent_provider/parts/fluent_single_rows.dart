@@ -74,6 +74,11 @@ extension _FluentSingleRows<T extends FluentStorable> on FluentProvider<T> {
     // Another object starts its own life: the row keeps nothing of the one before, its created-at time neither. A local
     // `conflictOn` keeps the stored key, so it writes the same object.
     if (_timestampColumns case final times? when another && (synced || keyChanges)) row[times.created] = _FluentCrudHelper._now();
+    // Nor the server's version of the one before (a local save does not write that column).
+    if (_serverVersion case final String version when another && !synced) {
+      final FluentFilter where = _keyFilterOf(idFromRow(row)!, stored: true);
+      await ex.rawUpdate('UPDATE ${tableName.quotedIdentifier} SET ${version.quotedIdentifier} = NULL WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
+    }
     // A new object from the server is live, whatever happened to the one before it.
     if (synced && another && trashed) await _restoreWhere(ex, _keyFilterOf(idFromRow(row)!, stored: true), synced: true);
     return true;

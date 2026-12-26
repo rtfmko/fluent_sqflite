@@ -4,6 +4,7 @@
 
 import Flutter
 import Foundation
+import Network
 import Security
 
 /// The native side of the fluent_sqflite_background secrets store on iOS.
@@ -20,7 +21,25 @@ public class FluentSecretsPlugin: NSObject, FlutterPlugin {
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "fluent_sqflite_background/secrets", binaryMessenger: registrar.messenger())
-    registrar.addMethodCallDelegate(FluentSecretsPlugin(), channel: channel)
+    let plugin = FluentSecretsPlugin()
+    registrar.addMethodCallDelegate(plugin, channel: channel)
+    let network = FlutterMethodChannel(name: "fluent_sqflite_background/network", binaryMessenger: registrar.messenger())
+    network.setMethodCallHandler { call, result in plugin.handleNetwork(call, result: result) }
+  }
+
+  /// `unmetered`: whether the current path costs nothing (not cellular or a hotspot, not in Low Data Mode).
+  private func handleNetwork(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "unmetered" else { return result(FlutterMethodNotImplemented) }
+    let monitor = NWPathMonitor()
+    var answered = false // updates queued before the cancel may still arrive
+    monitor.pathUpdateHandler = { path in
+      if answered { return }
+      answered = true
+      monitor.cancel()
+      let free = path.status == .satisfied && !path.isExpensive && !path.isConstrained
+      DispatchQueue.main.async { result(free) }
+    }
+    monitor.start(queue: queue)
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {

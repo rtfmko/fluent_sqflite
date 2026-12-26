@@ -143,6 +143,7 @@ enum FluentIssueKind
   FluentIssueKind get secretsTooLarge
   FluentIssueKind get secretsUnavailable
   FluentIssueKind get serverKeyIgnored
+  FluentIssueKind get serverVersionIgnored
   FluentIssueKind get sharedModelType
   FluentIssueKind get shutdownTimeout
   FluentIssueKind get singleExtraModels

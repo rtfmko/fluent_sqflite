@@ -101,6 +101,7 @@ Hints are collected according to `FluentDiagnostics` (`FluentConfig.diagnostics`
 | `fullTextSkipped` | warning | — | once per run | A column of a full-text index was skipped, or the table cannot have one. |
 | `remoteDeleteKept` | warning | — | once per run | The server deleted rows the model cannot keep in a trash; they are kept. |
 | `serverKeyIgnored` | warning | — | once per run | `FluentTableConfig.serverKey` names unknown columns; the primary key is used. |
+| `serverVersionIgnored` | warning | — | once per run | `FluentTableConfig.serverVersion` names a column that is missing, a key, NOT NULL or bytes; no versions are sent. |
 | `singleExtraModels` | warning | — | once per run | Several models saved at once into a `FluentSingle` table; only the last one was written. |
 | `tombstoneWithoutKey` | warning | — | every time | A permanently deleted row has no server key yet, so the server cannot be told about the deletion. |
 | `unsentChangesDiscarded` | warning | — | every time | `clearTable` emptied a synced table that still had local changes the server never received (run `syncWithServer` first). |

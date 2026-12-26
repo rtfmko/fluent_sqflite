@@ -103,6 +103,11 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
     if (FluentReadScope.of(dbName) == null) await _ensureSyncTablesOnce(executor);
   }
 
+  /// The same for the outbox.
+  Future<void> _ensureOutboxForRead() async {
+    if (FluentReadScope.of(dbName) == null) await _ensureOutboxOnce(executor);
+  }
+
   Object _decodeKey(String raw) {
     final Object? value = jsonDecode(raw);
     return value is Map ? FluentKey(Map<String, Object?>.from(value)) : value!;
@@ -139,9 +144,17 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
     // not a deletion that was already pushed (trash purge).
     FluentFilter known = where.and(FluentFilter('$synced <> 0'));
     if (deleted != null) known = known.and(FluentFilter('${deleted.quotedIdentifier} IS NULL OR $version > $synced'));
-    final List<Map<String, Object?>> rows = await ex.query(tableName.quotedIdentifier, columns: _serverKey.quotedAll, where: known.whereClause, whereArgs: _sqlArgs(known.whereArgs));
+    final List<String> columns = {..._serverKey, if (_serverVersion case final String version) ...[...keyColumnNames, version]}.toList();
+    final List<Map<String, Object?>> rows = await ex.query(tableName.quotedIdentifier, columns: columns.quotedAll, where: known.whereClause, whereArgs: _sqlArgs(known.whereArgs));
     if (rows.isEmpty) return;
-    final List<Object> keys = [for (final Map<String, Object?> r in rows) ?_serverKeyOf(r)];
+    final List<Object> keys = [];
+    final List<Map<String, Object?>> keyed = []; // aligned with keys
+    for (final Map<String, Object?> r in rows) {
+      final Object? key = _serverKeyOf(r);
+      if (key == null) continue;
+      keys.add(key);
+      keyed.add(r);
+    }
     if (keys.length < rows.length) {
       FluentLog.issue(
         FluentIssueKind.tombstoneWithoutKey,
@@ -151,18 +164,19 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
         hint: 'Store the key the server gives a pushed row: return it in FluentPushResult.accepted(updated: [...]).',
       );
     }
-    await _insertTombstones(ex, keys);
+    await _insertTombstones(ex, keys, bases: hasServerVersion && keys.isNotEmpty ? await _basesOf(ex, keyed) : null);
   }
 
-  /// Stores tombstones for the server [keys]: the next push reports their deletion.
-  Future<void> _insertTombstones(DatabaseExecutor ex, List<Object> keys) async {
+  /// Stores tombstones for the server [keys]: the next push reports their deletion. [bases] (aligned): see [FluentRowVersions].
+  Future<void> _insertTombstones(DatabaseExecutor ex, List<Object> keys, {List<_TombstoneBase>? bases}) async {
     if (keys.isEmpty) return;
     await _ensureSyncTablesOnce(ex);
     await _announceUnsent();
     final Batch batch = ex.batch();
     final int now = FluentClock.now().millisecondsSinceEpoch;
-    for (final Object key in keys) {
-      batch.insert(_tombstoneTable, {'tbl': tableName, 'key': FluentSyncCore._encodeKey(key), 'deleted_at': now}, conflictAlgorithm: ConflictAlgorithm.replace);
+    final bool based = bases != null && await _hasBase(ex);
+    for (int i = 0; i < keys.length; i++) {
+      batch.insert(_tombstoneTable, {'tbl': tableName, 'key': FluentSyncCore._encodeKey(keys[i]), 'deleted_at': now, if (based) 'base': FluentRowVersions._encodeBase(bases[i])}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
   }
@@ -186,6 +200,7 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
       return 0;
     }, stored: true);
     if (keys.isEmpty) return;
+    if (hasServerVersion) await _takeBackBases(ex, rowIds, [for (final Object key in keys) FluentSyncCore._encodeKey(key)]);
     final Batch batch = ex.batch();
     for (final Object key in keys) {
       batch.delete(_tombstoneTable, where: 'tbl = ? AND key = ?', whereArgs: [tableName, FluentSyncCore._encodeKey(key)]);
@@ -231,6 +246,53 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
       for (int i = 0; i < rows.length; i++)
         if (keyed(rows[i]) && busy.containsKey(_valuesKey(match, [for (final String c in match) rows[i][c]]))) i,
     };
+  }
+
+  /// A pull kept unsent local changes over the server's [rows] (matched by [match]) and [deletedKeys]. The server may have applied
+  /// such a change already, its answer got lost, and another device changed the row after that: with the same idempotency key
+  /// the next push would count as a repeat, and both sides would stay different. The kept change is a decision over the newer
+  /// row, so it counts as another change: a new mark. A row that came back just as it is here keeps its key.
+  Future<void> _renewKept(DatabaseExecutor ex, List<String> match, List<Map<String, dynamic>> rows, List<Object> deletedKeys) async {
+    final String mark = 'UPDATE ${tableName.quotedIdentifier} SET ${_syncColumns!.mark.quotedIdentifier} = random() & ${_FluentCrudHelper._markMask}';
+    final List<Map<String, dynamic>> keyed = [for (final Map<String, dynamic> r in rows) if (match.every((c) => r[c] != null)) r];
+    final Map<String, Object?> kept = keyed.isEmpty ? const {} : await _existingByMatch(ex, match, keyed, scope: _unsynced);
+    // The mark alone is no change of the row: a `watchRemote` answer on its way may still be stored over it.
+    await _FetchLog.unnoticed(ex, dbName, () async {
+      if (kept.isNotEmpty) {
+        final Batch updates = ex.batch();
+        for (final Map<String, dynamic> r in keyed) {
+          final Object? id = kept[_valuesKey(match, [for (final String c in match) r[c]])];
+          if (id == null) continue;
+          final FluentFilter where = _keyFilterOf(id, stored: true);
+          final List<String> fields = [for (final String c in r.keys) if (_isMergeField(c)) c];
+          final String differs = [
+            for (final String c in fields) '${c.quotedIdentifier} IS NOT ?',
+            if (_softDeleteColumn case final String deleted) '${deleted.quotedIdentifier} IS NOT NULL',
+          ].join(' OR ');
+          if (differs.isEmpty) continue;
+          updates.rawUpdate('$mark WHERE ${where.whereClause} AND ($differs)', [...?_sqlArgs(where.whereArgs), for (final String c in fields) r[c]]);
+        }
+        await updates.commit(noResult: true);
+      }
+      await _forServerKeyChunks(deletedKeys, (keys) async {
+        final FluentFilter where = keys.and(_unsynced);
+        await ex.rawUpdate('$mark WHERE ${where.whereClause}', _sqlArgs(where.whereArgs));
+      });
+    });
+  }
+
+  /// The deletions not sent yet with the server [keys] (encoded; `null`: all of the table) count as other ones, see [_renewKept].
+  Future<void> _renewTombstones(DatabaseExecutor ex, [List<String>? keys]) async {
+    const String renew = 'UPDATE $_tombstoneTable SET deleted_at = deleted_at + 1 WHERE tbl = ?';
+    if (keys == null) {
+      await ex.rawUpdate(renew, [tableName]);
+      return;
+    }
+    final int step = math.max(1, _maxParamsPerChunk - 1);
+    for (int i = 0; i < keys.length; i += step) {
+      final List<String> chunk = keys.sublist(i, math.min(i + step, keys.length));
+      await ex.rawUpdate('$renew AND key IN (${List.filled(chunk.length, '?').join(', ')})', [tableName, ...chunk]);
+    }
   }
 
   /// Indexes of the prepared [rows] whose server key has a tombstone: the row was deleted locally and the deletion is
@@ -318,16 +380,20 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Records the answer to [batch]: every row and deletion the server took is `sent` (with the time it waited), the
-  /// [refused] keys are `failed`. A row edited while the push ran counts as sent too: the version that was pushed
+  /// [refused] keys are `dead` with their reason ([reasons], by key text). A row edited while the push ran counts as sent too: the version that was pushed
   /// arrived, its newer change is a new send. Only records still in flight change (`status = 'sending'`): one an
   /// attempt already ended (put back to `pending` by a cancel, `failed`) keeps its state. Pushes of one table never
   /// overlap (one sync per provider, one executor per file), so a record in flight is this attempt's.
-  Future<void> _recordPushed(DatabaseExecutor ex, FluentSyncBatch<T> batch, Set<String> refused) async {
+  Future<void> _recordPushed(DatabaseExecutor ex, FluentSyncBatch<T> batch, Set<String> refused, Map<String, String> reasons) async {
     final List<(String, String, int?, int)> sent = _recordsOf(batch);
     if (sent.isEmpty) return;
     await _ensureOutboxOnce(ex);
     final int now = FluentClock.millis;
     final Set<String> refusedKeys = {for (final (Object id, int _) in batch.versions) if (refused.contains(_keyText(id))) FluentSyncCore._encodeKey(id)};
+    final Map<String, String> reasonOf = {
+      for (final (Object id, int _) in batch.versions)
+        if (reasons[_keyText(id)] case final String reason) FluentSyncCore._encodeKey(id): reason,
+    };
     final Batch writes = ex.batch();
     // One UPDATE per chunk of keys and outcome (the kind is spelled into the SQL for the partial index, see _recordsOf).
     const int perChunk = _maxParamsPerChunk - 3;
@@ -346,17 +412,17 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
           [now, now, tableName, ...keys],
         );
       }
-      for (int i = 0; i < rejected.length; i += perChunk) {
-        final List<String> keys = rejected.sublist(i, math.min(i + perChunk, rejected.length));
-        writes.rawUpdate("UPDATE $_outboxTable SET status = 'failed', last_error = ? WHERE ${where(keys.length)}", ['rejected by the server', tableName, ...keys]);
+      for (final String key in rejected) {
+        writes.rawUpdate("UPDATE $_outboxTable SET status = 'dead', last_error = ? WHERE ${where(1)}", [reasonOf[key] ?? 'rejected by the server', tableName, key]);
       }
     }
     await writes.commit(noResult: true);
   }
 
   /// Tombstones for the pushed rows [ids] that were deleted for good while the push ran (that delete wrote none: the
-  /// server did not know them yet). The server key comes from [known] (the server's answer first).
-  Future<void> _tombstonesOfGone(DatabaseExecutor ex, List<Object> ids, List<T> known) async {
+  /// server did not know them yet). The server key and version come from [known] (the server's answer first); [pushKeys]: the
+  /// idempotency keys of the push, by key text.
+  Future<void> _tombstonesOfGone(DatabaseExecutor ex, List<Object> ids, List<T> known, Map<String, String> pushKeys) async {
     final Set<String> alive = {};
     await _forKeyChunks(ids, (keys) async {
       for (final Object id in await _keysWhere(ex, keys, dart: true)) {
@@ -367,11 +433,14 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
     final List<Object> gone = [for (final Object id in ids) if (!alive.contains(_keyText(id))) id];
     if (gone.isEmpty) return;
     final Map<String, Object> serverKeys = {};
+    final Map<String, Object?> versions = {};
     for (final T model in known) {
       final Map<String, dynamic> row = _prepareSqlJson(model);
       final Object? id = _dartIdOf(row);
       final Object? key = _serverKeyOf(row);
-      if (id != null && key != null) serverKeys.putIfAbsent(_keyText(id), () => key);
+      if (id == null || key == null || serverKeys.containsKey(_keyText(id))) continue;
+      serverKeys[_keyText(id)] = key;
+      versions[_keyText(id)] = row[_serverVersion];
     }
     final List<Object> keys = [for (final Object id in gone) ?serverKeys[_keyText(id)]];
     if (keys.length < gone.length) {
@@ -383,7 +452,11 @@ extension _FluentSyncRows<T extends FluentStorable> on FluentProvider<T> {
         hint: 'Store the key the server gives a pushed row: return it in FluentPushResult.accepted(updated: [...]).',
       );
     }
-    await _insertTombstones(ex, keys);
+    await _insertTombstones(
+      ex,
+      keys,
+      bases: !hasServerVersion ? null : [for (final Object id in gone) if (serverKeys.containsKey(_keyText(id))) (version: versions[_keyText(id)], keys: [?pushKeys[FluentSyncBatch.keyText(id)]])],
+    );
   }
 
   /// The answer to a push for rows that must not take all of it ([busy]: edited while the push ran; [trashed]):

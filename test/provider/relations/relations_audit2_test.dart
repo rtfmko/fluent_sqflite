@@ -128,6 +128,7 @@ void main() {
     return [for (final Map<String, Object?> r in rows) r['label']! as String];
   }
 
+  setUp(() => db = FluentTestDb()); // the oneOf tests close it first, and may run alone
   tearDown(() async {
     itemsRelation = _defaultItems;
     tagsRelation = _defaultTags;

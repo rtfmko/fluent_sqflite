@@ -19,9 +19,11 @@ class FluentAutoSync
   Stream<FluentAutoSyncStatus> get status
   Stream<FluentSyncProgress> get progress
   Stream<List<FluentOutboxEntry<Object?>>> watchEntries({String? route, FluentOutboxStatus? status, int limit = 200})
+  void setMode<T extends FluentStorable>(FluentTableMode mode)
+  void setRefreshAfter<T extends FluentStorable>(Duration? after)
 class FluentAutoSyncStatus
   DateTime? get nextRunAt
-  FluentAutoSyncStatus({bool? online, bool running = false, int pending = 0, Set<String> needsAttention = const {}, String? lastError, FluentSyncRunReport? lastRun, DateTime? nextRunAt, List<FluentSyncRunReport> backgroundRuns = const [], int waiting = 0, int failed = 0, int dead = 0})
+  FluentAutoSyncStatus({bool? online, bool running = false, int pending = 0, Set<String> needsAttention = const {}, String? lastError, FluentSyncRunReport? lastRun, DateTime? nextRunAt, List<FluentSyncRunReport> backgroundRuns = const [], int waiting = 0, int failed = 0, int dead = 0, int waitingForParent = 0, int waitingForUnmetered = 0})
   FluentSyncRunReport? get lastRun
   List<FluentSyncRunReport> get backgroundRuns
   Set<String> get needsAttention
@@ -32,6 +34,8 @@ class FluentAutoSyncStatus
   int get failed
   int get pending
   int get waiting
+  int get waitingForParent
+  int get waitingForUnmetered
 class FluentCancelToken
   FluentCancelToken()
   Future<void> get whenCancelled
@@ -41,8 +45,11 @@ class FluentConflictPolicy<T>
   FluentConflictPolicy<T>.keepLocal()
   FluentConflictPolicy<T>.keepServer()
   FluentConflictPolicy<T>.merge(Future<T> Function(T, T) merge)
+  FluentConflictPolicy<T>.mergeFields({bool serverWins = false})
   Future<T> Function(T, T)? get merge
+  bool get mergesFields
   bool get serverWins
+  bool get serverWinsFields
 class FluentHttpResponse
   Duration? get retryAfter
   FluentHttpResponse(int statusCode, {Map<String, String> headers = const {}})
@@ -94,15 +101,20 @@ class FluentPullRequest
 class FluentPullResult<T>
   DateTime? get serverTime
   FluentPullResult<T>({List<T> items = const [], List<Object> deletedKeys = const [], DateTime? serverTime, bool hasMore = false, Object? cursor})
+  FluentPullResult<T>.startOver()
   List<Object> get deletedKeys
   List<T> get items
   Object? get cursor
   bool get hasMore
+  bool get isStartOver
 class FluentPushResult<T>
-  FluentPushResult<T>.accepted({List<T> updated = const [], List<Object> rejected = const []})
+  FluentPushResult<T>.accepted({List<T> updated = const [], List<Object> rejected = const [], Map<Object, String> reasons = const {}, List<T> conflicts = const [], List<Object> deletedConflicts = const []})
   FluentPushResult<T>.failed([Object? error])
+  List<Object> get deletedConflicts
   List<Object> get rejected
+  List<T> get conflicts
   List<T> get updated
+  Map<Object, String> get reasons
   Object? get error
   bool get isAccepted
 abstract class FluentReachability
@@ -110,6 +122,12 @@ abstract class FluentReachability
   FluentReachability.host(String host, {int port, Duration timeout})
   FluentReachability.stream(Stream<bool> online)
   Future<bool> probe()
+class FluentRejectedChange<T>
+  DateTime get rejectedAt
+  FluentRejectedChange<T>({required T model, required String reason, required DateTime rejectedAt, required bool isNew})
+  String get reason
+  T get model
+  bool get isNew
 enum FluentRemoteDeleteBehavior
   FluentRemoteDeleteBehavior get auto
   FluentRemoteDeleteBehavior get hard
@@ -163,12 +181,16 @@ sealed class FluentRoute
   FluentDbKey? get dbKey
   FluentProvider<FluentStorable> resolveProvider()
   FluentRoute bindTo(FluentDbKey dbKey)
-  FluentRoute event<T extends FluentStorable>(String name, {required bool Function(T?, T?) when, required FluentSend<T> send, List<String> after = const [], FluentWindow window = const FluentWindow(), int maxAttempts = 10, bool coalesce = false, int concurrency = 1, FluentDbKey? dbKey, FluentAfterSignOut afterSignOut = FluentAfterSignOut.send})
-  FluentRoute state<T extends FluentStorable>({Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, String? name, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, FluentWindow window = const FluentWindow(maxItems: 500, quiet: Duration(seconds: 2)), FluentDbKey? dbKey, FluentAfterSignOut afterSignOut = FluentAfterSignOut.send})
+  FluentRoute event<T extends FluentStorable>(String name, {required bool Function(T?, T?) when, required FluentSend<T> send, Future<String> Function(FluentUpload)? onUpload, List<String> after = const [], FluentWindow window = const FluentWindow(), int maxAttempts = 10, bool coalesce = false, int concurrency = 1, FluentDbKey? dbKey, FluentAfterSignOut afterSignOut = FluentAfterSignOut.send, bool collapse = true, bool waitForParents = true, int priority = 0, bool sendUnmeteredOnly = false})
+  FluentRoute state<T extends FluentStorable>({Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, Future<String> Function(FluentUpload)? onUpload, String? name, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, FluentWindow window = const FluentWindow(maxItems: 500, quiet: Duration(seconds: 2)), FluentDbKey? dbKey, FluentAfterSignOut afterSignOut = FluentAfterSignOut.send, bool waitForParents = true, Duration? refreshAfter, FluentTableMode mode = FluentTableMode.offlineFirst, int priority = 0, bool sendUnmeteredOnly = false})
   FluentSpace? get space
   FluentWindow get window
+  Future<String> Function(FluentUpload)? get onUpload
   String get name
   Type get modelType
+  bool get sendUnmeteredOnly
+  bool get waitForParents
+  int get priority
   set space(FluentSpace? value)
 class FluentRouteStats
   DateTime? get lastPullAt
@@ -176,17 +198,23 @@ class FluentRouteStats
   DateTime? get nextAttemptAt
   Duration? get averageWait
   Duration? get longestWait
-  FluentRouteStats({required String route, String? account, int total = 0, int pending = 0, int sending = 0, int sent = 0, int failed = 0, int dead = 0, int attempts = 0, DateTime? lastSentAt, DateTime? nextAttemptAt, Duration? averageWait, Duration? longestWait, int waitingRows = 0, DateTime? lastPullAt, bool needsAttention = false})
+  FluentRouteStats({required String route, String? account, int total = 0, int pending = 0, int sending = 0, int sent = 0, int failed = 0, int dead = 0, int attempts = 0, DateTime? lastSentAt, DateTime? nextAttemptAt, Duration? averageWait, Duration? longestWait, int waitingRows = 0, int waitingForParent = 0, DateTime? lastPullAt, int loads = 0, int conflicts = 0, int live = 0, int files = 0, bool needsAttention = false, int waitingForUnmetered = 0})
   String get route
   String? get account
   bool get needsAttention
   int get attempts
+  int get conflicts
   int get dead
   int get failed
+  int get files
+  int get live
+  int get loads
   int get pending
   int get sending
   int get sent
   int get total
+  int get waitingForParent
+  int get waitingForUnmetered
   int get waitingRows
 class FluentRunRetention
   Duration? get duration
@@ -221,15 +249,21 @@ class FluentSyncAttempt
   String get outcome
   String? get error
 class FluentSyncBatch<T>
+  List<(Object, Set<String>)> get fileRows
   List<(Object, int)> get versions
+  List<List<String>> get deletedEarlierKeys
   List<Object> get deletedKeys
+  List<Object?> get deletedVersions
+  List<String> earlierKeys(T model)
   List<String> get deletedIdempotencyKeys
   List<String> get tombstones
   List<T> get changed
   List<T> get deleted
   List<int> get rowSince
   List<int> get tombstoneSince
+  Map<String, List<String>> get rowEarlierKeys
   Map<String, String> get rowKeys
+  Object? get last
   String keyText(Object id)
   String? get account
   String? idempotencyKey(T model)
@@ -255,13 +289,14 @@ class FluentSyncProgress
   int get sent
   int get total
 class FluentSyncResult<T>
-  FluentSyncResult<T>({required FluentSyncStrategy strategy, required bool isSuccess, int pushed = 0, int pulled = 0, int conflicts = 0, int remoteDeleted = 0, int rejected = 0, String? errorMessage, Object? error, bool isCancelled = false})
+  FluentSyncResult<T>({required FluentSyncStrategy strategy, required bool isSuccess, int pushed = 0, int pulled = 0, int conflicts = 0, int remoteDeleted = 0, int rejected = 0, int files = 0, String? errorMessage, Object? error, bool isCancelled = false})
   FluentSyncStrategy get strategy
   Object? get error
   String? get errorMessage
   bool get isCancelled
   bool get isSuccess
   int get conflicts
+  int get files
   int get itemsProcessed
   int get pulled
   int get pushed
@@ -271,7 +306,7 @@ class FluentSyncRunReport
   DateTime get endedAt
   DateTime get startedAt
   Duration get duration
-  FluentSyncRunReport({required FluentSyncRunner runner, required DateTime startedAt, required DateTime endedAt, int sent = 0, int failed = 0, int dead = 0, int pulled = 0, FluentSyncSkip? skipped, List<String> errors = const [], Map<String, int> routes = const {}, int waiting = 0, bool retryLater = false})
+  FluentSyncRunReport({required FluentSyncRunner runner, required DateTime startedAt, required DateTime endedAt, int sent = 0, int failed = 0, int dead = 0, int pulled = 0, FluentSyncSkip? skipped, List<String> errors = const [], Map<String, int> routes = const {}, int waiting = 0, bool retryLater = false, int waitingForUnmetered = 0})
   FluentSyncRunner get runner
   FluentSyncSkip? get skipped
   List<String> get errors
@@ -283,6 +318,7 @@ class FluentSyncRunReport
   int get pulled
   int get sent
   int get waiting
+  int get waitingForUnmetered
 enum FluentSyncRunner
   FluentSyncRunner get app
   FluentSyncRunner get worker
@@ -300,8 +336,9 @@ class FluentSyncSetup
   FluentConfig? get config
   FluentReachability? get reachability
   FluentRunRetention get keepRuns
-  FluentSyncSetup({required List<FluentGroup> groups, required List<FluentRoute> routes, List<FluentRoute>? Function(FluentAccount)? accountRoutes, FutureOr<void> Function(FluentAccount, FluentDrainReport)? onDrained, FluentConfig? config, FluentReachability? reachability, FutureOr<bool> Function()? ready, Duration? pullEvery, Duration pullMinInterval = const Duration(minutes: 1), Duration leaseRenewEvery = const Duration(minutes: 2), Duration leaseFor = const Duration(minutes: 5), Duration keepSent = const Duration(days: 7), Duration keepDead = const Duration(days: 30), FluentRunRetention keepRuns = FluentRunRetention.untilSeen, Duration offlineRetry = const Duration(seconds: 5), Duration stableFor = const Duration(seconds: 2), void Function(FluentSyncError)? onError, void Function(FluentSyncRunner, int)? onSyncStarted, void Function(FluentSyncRunReport)? onSyncFinished, bool logEntries = false, int keepAttempts = 0, int maxConcurrency = 4})
+  FluentSyncSetup({required List<FluentGroup> groups, required List<FluentRoute> routes, List<FluentRoute>? Function(FluentAccount)? accountRoutes, FutureOr<void> Function(FluentAccount, FluentDrainReport)? onDrained, FluentConfig? config, FluentReachability? reachability, FutureOr<bool> Function()? ready, Duration? pullEvery, Duration pullMinInterval = const Duration(minutes: 1), Duration leaseRenewEvery = const Duration(minutes: 2), Duration leaseFor = const Duration(minutes: 5), Duration keepSent = const Duration(days: 7), Duration keepDead = const Duration(days: 30), FluentRunRetention keepRuns = FluentRunRetention.untilSeen, Duration offlineRetry = const Duration(seconds: 5), Duration stableFor = const Duration(seconds: 2), void Function(FluentSyncError)? onError, void Function(FluentSyncRunner, int)? onSyncStarted, void Function(FluentSyncRunReport)? onSyncFinished, bool logEntries = false, int keepAttempts = 0, int maxConcurrency = 4, FutureOr<bool> Function()? unmetered})
   FutureOr<bool> Function()? get ready
+  FutureOr<bool> Function()? get unmetered
   FutureOr<void> Function(FluentAccount, FluentDrainReport)? get onDrained
   List<FluentGroup> get groups
   List<FluentRoute> get routes
@@ -331,23 +368,44 @@ class FluentSyncStats
   DateTime? get nextRunAt
   FluentSyncStats({required List<FluentRouteStats> routes, DateTime? lastRunAt, DateTime? nextRunAt})
   List<FluentRouteStats> get routes
+  int get conflicts
   int get dead
+  int get files
   int get pending
   int get sent
+  int get waitingForParent
+  int get waitingForUnmetered
 class FluentSyncStatus
   DateTime? get lastSyncedAt
+  DateTime? get refreshedAt
   FluentSyncState get state
-  FluentSyncStatus({required FluentSyncState state, required int pending, DateTime? lastSyncedAt, Object? lastError})
+  FluentSyncStatus({required FluentSyncState state, required int pending, int rejected = 0, DateTime? lastSyncedAt, Object? lastError, bool refreshing = false, DateTime? refreshedAt, bool offline = false})
   Object? get lastError
   bool get hasPending
   bool get isSyncing
+  bool get offline
+  bool get refreshing
   int get pending
+  int get rejected
 enum FluentSyncStrategy
   FluentSyncStrategy get full
   FluentSyncStrategy get pull
   FluentSyncStrategy get push
   FluentSyncStrategy()
   List<FluentSyncStrategy> get values
+enum FluentTableMode
+  FluentTableMode get offlineFirst
+  FluentTableMode get onlineOnly
+  FluentTableMode()
+  List<FluentTableMode> get values
+class FluentUpload
+  File get file
+  FluentUpload({required File file, required int length, required String key, required String table, required Object rowKey, String? account})
+  Object get rowKey
+  String get key
+  String get table
+  String? get account
+  int get length
 class FluentWindow
   Duration get maxWait
   Duration get quiet

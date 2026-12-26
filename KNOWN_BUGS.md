@@ -43,6 +43,10 @@ None.
 - iOS: `FluentWake.whenPending` uses the app refresh task: the system decides when it runs, and cannot be asked to wait for a network.
 - The keys a paged `watchRemote` (`mirror` / `replace`) keeps in a temporary table are in SQLite's memory, not on disk, while
   `FluentDbConfig.tempStoreInMemory` is on (the default).
+- `watchRemote`: a row that the app's own `INSERT OR REPLACE` removes through a `UNIQUE` column other than the key, while a fetch
+  runs, is not noticed (SQLite fires no delete trigger for it): the answer may bring it back until the next load.
+- `watchRemote`: raw SQL on a related table through the plain sqflite `Database`, while a fetch runs, publishes no change event, so an
+  answer that carries related models is stored over it. SQL through `FluentDb` / provider calls is seen.
 - The read pool has a fixed size (default 2, `readConnections`, set at start); it does not grow or shrink at run time
   (decided 2026-12-17, D2). Measured: 2 → 4 readers adds 1–3% in read-heavy loads, so the races of a resize are not worth
   a few MB. `doc/read_pool_sizing.md`.
@@ -107,7 +111,9 @@ None.
 - The FTS4 path is not in the desktop suite (its FFI SQLite has no FTS4); the device run (`tool/device_suite.py`)
   covers it: on Android the full-text tests pass on FTS4, without ranking (documented).
 - Event routes see the rows the library writes and deletes, also owned children it removes through the foreign-key
-  cascade; rows deleted by SQL the library does not run (raw SQL, another app's code) are not entries. Writes made before `FluentDb.autoSync` / `runSync` registered the routes
-  are not captured: open the databases through `autoSync`.
+  cascade; rows deleted by SQL the library does not run (raw SQL, another app's code) are not entries. Changes made before the very first
+  auto sync on a device are recorded only with `FluentTableConfig(queueBeforeSync: true)` (the routes are not known yet).
+- A child row of a state route does not wait for a parent sent by an event route. New rows of one table that hang under each
+  other (a tree) can be in one `onPush` batch, in key order: the server takes a batch as a whole.
 - Delivery of entries is at least once (a call whose answer was lost is made again with the same idempotency key);
   exactly once needs the server to drop repeats by that key.

@@ -218,11 +218,11 @@ extension _FluentSpaceFiles on FluentSpace {
     if (old.listSync().isEmpty) old.deleteSync();
   }
 
-  /// The database files of [folder], also those of which only a side file is left (a crash in the middle of a move).
+  /// The database files of [folder], also those of which only a side file or the folder of kept files is left (a crash in
+  /// the middle of a move).
   Set<String> _mainFilesIn(Directory folder) => {
     for (final FileSystemEntity e in folder.existsSync() ? folder.listSync() : const <FileSystemEntity>[])
-      if (e is File)
-        if (_mainFile.firstMatch(basename(e.path)) case final RegExpMatch m) m.group(1)!,
+      if (e is File) ?_mainFile.firstMatch(basename(e.path))?.group(1) else if (e is Directory && e.path.endsWith('.db${FluentFileFolder.suffix}')) basename(e.path).replaceFirst(RegExp('${FluentFileFolder.suffix}\$'), ''),
   };
 
   static final RegExp _mainFile = RegExp(r'^(.+\.db)(?:-wal|-shm|-journal)?$');

@@ -155,6 +155,12 @@ extension _FluentDbMaintenance on FluentSpace {
           FluentLog.report(e, stackTrace: s, tag: 'FluentDb:purge');
         }
       }
+      try {
+        await group.value.all.first.purgeFiles(); // nothing without a folder of files
+      } catch (e, s) {
+        if (e is FluentException && e.code == FluentErrorCode.databaseNotOpen) continue;
+        FluentLog.report(e, stackTrace: s, tag: 'FluentDb:purge'); // nothing was deleted
+      }
     }
   }
 }

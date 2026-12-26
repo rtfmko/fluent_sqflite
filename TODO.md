@@ -34,11 +34,11 @@ hint and continue, never crash the host app, no destructive self-healing, docume
 - [ ] **Release** (nothing happens without the owner's word), in this order: iPhone day, then the first green `ci.yml` and `fuzz.yml` on GitHub, then RTFM's guide review,
       then the version bump to 2.0.0 (library and both packages; `2.0.0-dev.N` to `2.0.0`, path dependencies to `fluent_sqflite: 2.0.0`, the test package the exact version,
       remove `publish_to: none`), the CHANGELOG heading with a short summary on top; publish the library first, then the packages.
-- [ ] **dev.9, first:** no wait after a crash or a kill (agreed 2026-12-25). Today the claim of a dead background run holds the next sync up to 1 min
-      (saves and reads go on). The claim names its process; when that process is surely gone, the next one takes over at once; when in doubt it waits as
-      today (two syncs at a time are worse than a minute). Check first what Android and iOS reliably show about another process (a pid used again, a reboot,
-      a worker in a process of its own), and repeat the kill and crash trials on the emulators.
-- [ ] **dev.9:** offline-first (limits A8, B3, C6, D1).
+- [ ] `FluentBackgroundSync.isUnmetered` and `sendUnmeteredOnly` on a real iPhone (Wi-Fi, cellular, hotspot, Low Data Mode, also inside a BGTask): the
+  Swift side is only compiled so far; Android 8.0 / 16 emulators run `example/integration_test/unmetered_test.dart` of the background package.
+- [ ] Files of rows on a real iPhone: a photo kept offline survives a kill and an app update (the container path changes; only names are stored), an upload
+  inside a BGTask that iOS ends.
+- [ ] The takeover after a kill on a real iPhone (iOS process check; kills checked on the Android 8.0 / 16 emulators; on the iOS simulator only the process check itself): `doc/ios_device_day.md`, M8.
 - [ ] **dev.10 / dev.10.1:** not written down in this repository yet (the plan file is outside it): fill in from the plan.
 - [ ] Write path: move the match-key / outcome loops of `_writeRows` before `BEGIN` (they run inside the transaction now); many-to-many saves with the same owner share lists repeated per owner (measure first).
 - [ ] Big-row fallback: snapshot read (`BEGIN DEFERRED`) on the main connection instead of change marks + retry.

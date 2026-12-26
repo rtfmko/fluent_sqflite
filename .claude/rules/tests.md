@@ -17,7 +17,7 @@ Tests use the same helpers apps use: the `fluent_sqflite_test` package (`package
 dev dependency). Every test file that opens a database calls `setUpFluentTests()`: FFI sqflite, a per-file temp databases directory, logging
 off (set `FLUENT_LOG=1` to see library logs). `FluentTestDb(name: ...)` + `open([...providers])` initializes a group
 in memory; `persistent: true` for files (`restart(...)` with a newer schema, read pool, stats). Wait for streams with
-`db.settle()`, move time with `db.clock`, never `FluentClock.testNow` or `Future.delayed`. The package uses internals
+`db.settle()`, move time with `db.clock`, break the network with `db.network`, never `FluentClock.testNow` or `Future.delayed`. The package uses internals
 (`FluentClock`, `FluentDbInternals.reset`, `FluentEngine.whenIdle`, `FluentLog.forgetIssues`): keep them working.
 The benchmark lives in `packages/fluent_sqflite_benchmark`. `test/helpers/schema_models.dart` has
 `DynamicProvider` for declaring table shapes inline in schema/migration tests. `test/helpers/query_counter.dart`

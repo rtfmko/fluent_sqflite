@@ -24,7 +24,7 @@ void main() {
 
   setUp(() async {
     asked.clear();
-    db = FluentTestDb();
+    db = FluentTestDb(persistent: true);
     db.clock.set(t0);
     todos = TodoProvider();
     await db.open([todos]);
@@ -187,6 +187,7 @@ void main() {
     await todos.db.execute('CREATE TABLE __fluent_sync_state (tbl TEXT PRIMARY KEY, last_pull INTEGER)');
     await todos.db.execute('INSERT INTO __fluent_sync_state SELECT tbl, last_pull FROM s');
     await todos.db.execute('DROP TABLE s');
+    await db.restart([todos = TodoProvider()]); // the update of the app: a new connection
     asked.clear();
     await pull(fail: (n, q) => n == 2 ? offline(n, q) : null);
     await pull();

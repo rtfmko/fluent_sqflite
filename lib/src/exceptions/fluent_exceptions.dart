@@ -99,6 +99,14 @@ enum FluentErrorCode {
   /// A synchronization step failed.
   syncFailed,
 
+  /// The file of a row (`keepFile`) is not on the device: nothing at the path given, or its copy is gone. A row that
+  /// names it is refused, not sent.
+  fileMissing,
+
+  /// An online-only table (`FluentTableMode.onlineOnly`) could not ask the server: a read did not get fresh rows, a write
+  /// was not saved.
+  offline,
+
   /// A `syncWithServer` was stopped through its `FluentCancelToken`.
   syncCancelled,
 

@@ -21,6 +21,7 @@ export 'fluent_log_record.dart';
 export 'fluent_page.dart';
 export 'fluent_save_result.dart';
 export 'fluent_sync_result.dart';
+export 'fluent_upload.dart';
 export 'remote/fluent_remote_event.dart';
 export 'remote/fluent_remote_request.dart';
 export 'remote/fluent_remote_response.dart';

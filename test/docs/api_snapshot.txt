@@ -118,16 +118,20 @@ class FluentDb
   FluentReport report()
   FluentTrash<T> trash<T extends FluentSoftDeletable>({FluentDbKey? dbKey, String? account, FluentSpace? space})
   FluentWithTrash<T> withTrash<T extends FluentSoftDeletable>({FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Future<File?> fileOf<T extends FluentStorable>(String? value, {FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<FluentAccountStatus> accountStatus(String accountId)
   Future<FluentAutoSync> autoSync(FluentSyncSetup Function() setup)
   Future<FluentMoveReport> moveAccount({required String from, required String to, FluentMoveConflicts? onConflict})
   Future<FluentPage<T>> findPage<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool descending = false, int limit = 50, FluentCursor? after, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<FluentSaveResult> save<T extends FluentStorable>(T item, {FluentSaveStrategy strategy = FluentSaveStrategy.upsert, List<String>? conflictOn, FluentRelationSyncMode? relationSync, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<FluentSaveResult> saveAll<T extends FluentStorable>(Iterable<T> items, {FluentSaveStrategy strategy = FluentSaveStrategy.upsert, List<String>? conflictOn, FluentRelationSyncMode? relationSync, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
-  Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({FluentSyncStrategy strategy = FluentSyncStrategy.full, Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, int retries = 0, Duration retryDelay = const Duration(seconds: 1), FluentCancelToken? cancel, FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Future<FluentSyncResult<T>> applyLive<T extends FluentStorable>({List<T> items = const [], List<Object> deletedKeys = const [], DateTime? serverTime, FluentConflictPolicy<T>? conflicts, FluentRemoteDeleteBehavior? remoteDeletes, FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Future<FluentSyncResult<T>> refresh<T extends FluentStorable>({FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({FluentSyncStrategy strategy = FluentSyncStrategy.full, Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, Future<String> Function(FluentUpload)? onUpload, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, int retries = 0, Duration retryDelay = const Duration(seconds: 1), FluentCancelToken? cancel, FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<FluentSyncRunReport> runSync(FluentSyncSetup Function() setup, {Duration? budget, FluentCancelToken? cancel})
   Future<List<FluentAccount>> accounts()
   Future<List<FluentMigrationPlan>> planMigrations(Iterable<FluentGroup> groups, {FluentConfig? config, bool runCode = false})
+  Future<List<FluentRejectedChange<T>>> rejectedChanges<T extends FluentStorable>({FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<List<FluentSchemaReport>> schemaReport({FluentDbKey? dbKey})
   Future<List<Map<String, dynamic>>> aggregate<T extends FluentStorable>({required Map<String, FluentAggregate> values, List<String> groupBy = const [], FluentFilter? where, FluentFilter? having, String? orderBy, int? limit, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<List<Map<String, dynamic>>> findMaps<T extends FluentStorable>({FluentFilter? where, List<String>? columns, bool distinct = false, String? orderBy, int? limit, int? offset, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
@@ -140,6 +144,7 @@ class FluentDb
   Future<List<T>> search<T extends FluentStorable>(String text, {FluentFilter? where, bool prefix = true, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<List<V>> pluck<T extends FluentStorable, V>(String column, {FluentFilter? where, bool distinct = false, String? orderBy, int? limit, int? offset, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<R> transaction<R>(Future<R> Function() action, {FluentDbKey? dbKey, String? account})
+  Future<String> keepFile<T extends FluentStorable>(String path, {FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<T> loadRelations<T extends FluentRelations>(T item, {List<String> names = const [], int maxDepth = 1, FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<T?> findById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<T?> findFirst<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
@@ -148,6 +153,7 @@ class FluentDb
   Future<V?> max<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<V?> min<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<bool> checkpoint({FluentDbKey? dbKey})
+  Future<bool> dropRejected<T extends FluentStorable>(Object key, {T? server, FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<bool> exists<T extends FluentStorable>(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<bool> existsWhere<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<double?> avg<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
@@ -162,6 +168,7 @@ class FluentDb
   Future<int> deleteWhere<T extends FluentStorable>(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<int> execute<T extends FluentStorable>(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<int> pendingChanges<T extends FluentStorable>({FluentFilter? where, FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Future<int> retryRejected<T extends FluentStorable>({List<Object>? keys, FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<int> update<T extends FluentStorable>(T item, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<int> updateAll<T extends FluentStorable>(Iterable<T> items, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Future<int> updateById<T extends FluentStorable>(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
@@ -189,11 +196,11 @@ class FluentDb
   Stream<FluentIssue> onIssue({Set<FluentIssueType>? types, Set<FluentIssueKind>? kinds})
   Stream<FluentRemoteEvent<T>> watchRemote<T extends FluentStorable>({Future<FluentRemoteResponse<T>> Function()? fetch, Future<FluentRemoteResponse<T>> Function(FluentRemoteRequest)? fetchPage, FluentFilter? where, String? orderBy, int? limit, FluentRemoteStore store = FluentRemoteStore.merge, FluentRemoteSource source = FluentRemoteSource.cacheThenRemote, Duration? maxAge, int retries = 0, Duration retryDelay = const Duration(milliseconds: 500), Set<int> clearCacheOn = const {}, bool keepWatching = true, bool includeExpired = true, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, FluentRelationSyncMode? relationSync, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space})
   Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>({Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space})
-  Stream<List<T>> watch<T extends FluentStorable>({FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Stream<List<T>> watch<T extends FluentStorable>({FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, FluentDbKey? dbKey, String? account, FluentSpace? space})
   Stream<Map<String, FluentAccountStatus>> get accountStatusChanges
-  Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, FluentDbKey? dbKey, String? account, FluentSpace? space})
   Stream<String?> get accountChanges
-  Stream<T?> watchById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space})
+  Stream<T?> watchById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, FluentDbKey? dbKey, String? account, FluentSpace? space})
   String? get account
   bool isOpen({FluentDbKey? dbKey})
   void configure(FluentConfig config)
@@ -270,6 +277,7 @@ enum FluentErrorCode
   FluentErrorCode get deadlock
   FluentErrorCode get engineClosed
   FluentErrorCode get engineError
+  FluentErrorCode get fileMissing
   FluentErrorCode get foreignDatabase
   FluentErrorCode get foreignKeyViolation
   FluentErrorCode get invalidArgument
@@ -283,6 +291,7 @@ enum FluentErrorCode
   FluentErrorCode get noSuchTable
   FluentErrorCode get notInitialized
   FluentErrorCode get notNullViolation
+  FluentErrorCode get offline
   FluentErrorCode get providerNotFound
   FluentErrorCode get readOnly
   FluentErrorCode get rowTooBig
@@ -309,6 +318,9 @@ abstract class FluentException implements Exception
   String? get hint
   bool get reported
   set reported(bool value)
+extension FluentFiles<T extends FluentStorable> on FluentProvider<T>
+  Future<File?> fileOf(String? value, {String? account})
+  Future<String> keepFile(String path, {String? account})
 class FluentFilter
   FluentFilter allOf(Iterable<FluentFilter> filters)
   FluentFilter and(FluentFilter other)
@@ -342,6 +354,7 @@ class FluentFilter
   String get description
   String get whereClause
   String jsonPath(String column, String path)
+extension FluentFullLoad<T extends FluentStorable> on FluentProvider<T>
 class FluentGroup
   Duration? get archiveRetention
   FluentColumnRemoval get removedColumns
@@ -528,6 +541,7 @@ enum FluentRowOutcome
   FluentRowOutcome get updated
   FluentRowOutcome()
   List<FluentRowOutcome> get values
+extension FluentRowVersions<T extends FluentStorable> on FluentProvider<T>
 class FluentSaveResult
   FluentSaveResult get empty
   FluentSaveResult(List<FluentRowOutcome> outcomes)
@@ -562,16 +576,20 @@ final class FluentSpace extends _FluentCalls
   FluentSpace(String name, {bool private = false, String? previousName})
   FluentTrash<T> trash<T extends FluentSoftDeletable>()
   FluentWithTrash<T> withTrash<T extends FluentSoftDeletable>()
+  Future<File?> fileOf<T extends FluentStorable>(String? value)
   Future<FluentAccountStatus> accountStatus(String accountId)
   Future<FluentAutoSync> autoSync(FluentSyncSetup Function() setup)
   Future<FluentMoveReport> moveAccount({required String from, required String to, FluentMoveConflicts? onConflict})
   Future<FluentPage<T>> findPage<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool descending = false, int limit = 50, FluentCursor? after, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<FluentSaveResult> save<T extends FluentStorable>(T item, {FluentSaveStrategy strategy = FluentSaveStrategy.upsert, List<String>? conflictOn, FluentRelationSyncMode? relationSync, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<FluentSaveResult> saveAll<T extends FluentStorable>(Iterable<T> items, {FluentSaveStrategy strategy = FluentSaveStrategy.upsert, List<String>? conflictOn, FluentRelationSyncMode? relationSync, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
-  Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({FluentSyncStrategy strategy = FluentSyncStrategy.full, Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, int retries = 0, Duration retryDelay = const Duration(seconds: 1)})
+  Future<FluentSyncResult<T>> applyLive<T extends FluentStorable>({List<T> items = const [], List<Object> deletedKeys = const [], DateTime? serverTime, FluentConflictPolicy<T>? conflicts, FluentRemoteDeleteBehavior? remoteDeletes})
+  Future<FluentSyncResult<T>> refresh<T extends FluentStorable>()
+  Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({FluentSyncStrategy strategy = FluentSyncStrategy.full, Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, Future<String> Function(FluentUpload)? onUpload, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, int retries = 0, Duration retryDelay = const Duration(seconds: 1)})
   Future<FluentSyncRunReport> runSync(FluentSyncSetup Function() setup, {Duration? budget, FluentCancelToken? cancel})
   Future<List<FluentAccount>> accounts()
   Future<List<FluentMigrationPlan>> planMigrations(Iterable<FluentGroup> groups, {FluentConfig? config, bool runCode = false})
+  Future<List<FluentRejectedChange<T>>> rejectedChanges<T extends FluentStorable>()
   Future<List<FluentSchemaReport>> schemaReport({FluentDbKey? dbKey})
   Future<List<Map<String, dynamic>>> aggregate<T extends FluentStorable>({required Map<String, FluentAggregate> values, List<String> groupBy = const [], FluentFilter? where, FluentFilter? having, String? orderBy, int? limit, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<List<Map<String, dynamic>>> findMaps<T extends FluentStorable>({FluentFilter? where, List<String>? columns, bool distinct = false, String? orderBy, int? limit, int? offset, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
@@ -584,6 +602,7 @@ final class FluentSpace extends _FluentCalls
   Future<List<T>> search<T extends FluentStorable>(String text, {FluentFilter? where, bool prefix = true, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<List<V>> pluck<T extends FluentStorable, V>(String column, {FluentFilter? where, bool distinct = false, String? orderBy, int? limit, int? offset, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<R> transaction<R>(Future<R> Function() action, {FluentDbKey? dbKey, String? account})
+  Future<String> keepFile<T extends FluentStorable>(String path)
   Future<T> loadRelations<T extends FluentRelations>(T item, {List<String> names = const [], int maxDepth = 1})
   Future<T?> findById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<T?> findFirst<T extends FluentStorable>({FluentFilter? where, String? orderBy, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
@@ -591,6 +610,7 @@ final class FluentSpace extends _FluentCalls
   Future<V?> max<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<V?> min<T extends FluentStorable, V>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<bool> checkpoint({FluentDbKey? dbKey})
+  Future<bool> dropRejected<T extends FluentStorable>(Object key, {T? server})
   Future<bool> exists<T extends FluentStorable>(Object? id, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<bool> existsWhere<T extends FluentStorable>(FluentFilter where, {bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<double?> avg<T extends FluentStorable>(String column, {FluentFilter? where, bool includeExpired = false, ExecutionPolicy policy = const ExecutionPolicy()})
@@ -605,6 +625,7 @@ final class FluentSpace extends _FluentCalls
   Future<int> deleteWhere<T extends FluentStorable>(FluentFilter where, {Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<int> execute<T extends FluentStorable>(String sql, {List<Object?>? arguments, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<int> pendingChanges<T extends FluentStorable>({FluentFilter? where})
+  Future<int> retryRejected<T extends FluentStorable>({List<Object>? keys})
   Future<int> update<T extends FluentStorable>(T item, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<int> updateAll<T extends FluentStorable>(Iterable<T> items, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
   Future<int> updateById<T extends FluentStorable>(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy()})
@@ -630,11 +651,11 @@ final class FluentSpace extends _FluentCalls
   Stream<FluentChangeEvent<T>> onEvent<T extends FluentStorable>({Object? tag, Set<FluentChangeKind>? kinds})
   Stream<FluentRemoteEvent<T>> watchRemote<T extends FluentStorable>({required Future<FluentRemoteResponse<T>> Function() fetch, FluentFilter? where, String? orderBy, int? limit, FluentRemoteStore store = FluentRemoteStore.merge, FluentRemoteSource source = FluentRemoteSource.cacheThenRemote, Duration? maxAge, int retries = 0, Duration retryDelay = const Duration(milliseconds: 500), Set<int> clearCacheOn = const {}, bool keepWatching = true, bool includeExpired = true, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, FluentRelationSyncMode? relationSync, ExecutionPolicy policy = const ExecutionPolicy()})
   Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>()
-  Stream<List<T>> watch<T extends FluentStorable>({FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
+  Stream<List<T>> watch<T extends FluentStorable>({FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration? refreshAfter})
   Stream<Map<String, FluentAccountStatus>> get accountStatusChanges
-  Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const []})
+  Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration? refreshAfter})
   Stream<String?> get accountChanges
-  Stream<T?> watchById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()})
+  Stream<T?> watchById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration? refreshAfter})
   String get name
   String? get account
   String? get previousName
@@ -676,8 +697,13 @@ class FluentSyncException extends FluentException
   FluentSyncException(String message, {int? statusCode, FluentErrorCode code = FluentErrorCode.syncFailed, String? hint, Object? cause, StackTrace? stackTrace})
   int? get statusCode
 mixin FluentSyncable<T extends FluentStorable> on FluentProvider<T>
-  Future<FluentSyncResult<T>> syncWithServer({FluentSyncStrategy strategy = FluentSyncStrategy.full, Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, int retries = 0, Duration retryDelay = const Duration(seconds: 1), FluentCancelToken? cancel, String? account})
+  Future<FluentSyncResult<T>> applyLive({List<T> items = const [], List<Object> deletedKeys = const [], DateTime? serverTime, FluentConflictPolicy<T>? conflicts, FluentRemoteDeleteBehavior? remoteDeletes, String? account})
+  Future<FluentSyncResult<T>> refresh({String? account})
+  Future<FluentSyncResult<T>> syncWithServer({FluentSyncStrategy strategy = FluentSyncStrategy.full, Future<FluentPushResult<T>> Function(FluentSyncBatch<T>)? onPush, Future<FluentPullResult<T>> Function(FluentPullRequest)? onPull, Future<String> Function(FluentUpload)? onUpload, FluentFilter? where, int? batchSize = 500, FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(), FluentRemoteDeleteBehavior remoteDeletes = FluentRemoteDeleteBehavior.auto, FluentRelationSyncMode? relationSync, int retries = 0, Duration retryDelay = const Duration(seconds: 1), FluentCancelToken? cancel, String? account})
+  Future<List<FluentRejectedChange<T>>> rejectedChanges({String? account})
+  Future<bool> dropRejected(Object key, {T? server, String? account})
   Future<int> pendingChanges({FluentFilter? where, String? account})
+  Future<int> retryRejected({List<Object>? keys, String? account})
   Stream<FluentSyncStatus> watchSyncStatus({Duration coalesce = const Duration(milliseconds: 16), String? account})
   String get syncChangedAtColumn
   String get syncMarkColumn
@@ -696,11 +722,13 @@ class FluentTableConfig
   FluentBatchKeys? get batchKeys
   FluentDateTimeFormat get dateTimeFormat
   FluentFullText? get fullText
-  FluentTableConfig({FluentDateTimeFormat dateTimeFormat = FluentDateTimeFormat.timestamp, bool storeEnumsAsNames = true, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, List<String>? serverKey, FluentBatchKeys? batchKeys, int? bigValueBytes})
+  FluentTableConfig({FluentDateTimeFormat dateTimeFormat = FluentDateTimeFormat.timestamp, bool storeEnumsAsNames = true, Duration? trashRetention, bool? indexReferences, bool? autoRelations, FluentFullText? fullText, List<String>? serverKey, String? serverVersion, FluentBatchKeys? batchKeys, int? bigValueBytes, bool? queueBeforeSync})
   List<String>? get serverKey
+  String? get serverVersion
   bool get storeEnumsAsNames
   bool? get autoRelations
   bool? get indexReferences
+  bool? get queueBeforeSync
   int? get bigValueBytes
 extension FluentTextColumn on FluentColumn<String?>
   FluentFilter contains(String text)
@@ -739,9 +767,9 @@ class FluentUpdate
   FluentUpdateOperation get operation
   num get amount
 extension FluentWatch<T extends FluentStorable> on FluentProvider<T>
-  Stream<List<T>> watch({FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), String? account})
-  Stream<R> watchValue<R>(Future<R> Function() query, {List<FluentProvider<FluentStorable>> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), String? account})
-  Stream<T?> watchById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), String? account})
+  Stream<List<T>> watch({FluentFilter? where, String? orderBy, int? limit, int? offset, bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, String? account})
+  Stream<R> watchValue<R>(Future<R> Function() query, {List<FluentProvider<FluentStorable>> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, String? account})
+  Stream<T?> watchById(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, String? account})
 extension FluentWatchRemote<T extends FluentStorable> on FluentProvider<T>
   Stream<FluentRemoteEvent<T>> watchRemote({Future<FluentRemoteResponse<T>> Function()? fetch, Future<FluentRemoteResponse<T>> Function(FluentRemoteRequest)? fetchPage, FluentFilter? where, String? orderBy, int? limit, FluentRemoteStore store = FluentRemoteStore.merge, FluentRemoteSource source = FluentRemoteSource.cacheThenRemote, Duration? maxAge, int retries = 0, Duration retryDelay = const Duration(milliseconds: 500), Set<int> clearCacheOn = const {}, bool keepWatching = true, bool includeExpired = true, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, FluentRelationSyncMode? relationSync, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
 class FluentWithTrash<T extends FluentSoftDeletable>
@@ -773,3 +801,4 @@ extension FluentWrite<T extends FluentStorable> on FluentProvider<T>
   Future<int> updateAll(Iterable<T> items, {bool withRelations = false, FluentRelationSyncMode syncMode = FluentRelationSyncMode.preserveLocal, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<int> updateById(Object? id, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
   Future<int> updateWhere(FluentFilter where, Map<String, Object?> fields, {bool includeExpired = false, Object? tag, ExecutionPolicy policy = const ExecutionPolicy(), String? account})
+bool fluentIsTooLarge(Object? error)

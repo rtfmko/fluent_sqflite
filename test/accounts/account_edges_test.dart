@@ -602,8 +602,8 @@ void main() {
       api.down = false;
       await start();
       await sync!.syncNow();
-      await eventually(() => api.calls.isNotEmpty);
-      expect(api.calls, ['status:a:1']);
+      await eventually(() => api.calls.length >= 2);
+      expect(api.calls, ['status:a:1', 'status:a:7'], reason: '7 was saved before auto sync started again');
     });
 
     test('taken back with switchTo, then signed out with sendAndKeep: the data stays', () async {

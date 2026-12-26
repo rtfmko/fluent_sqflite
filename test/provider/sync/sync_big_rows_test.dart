@@ -84,7 +84,7 @@ void main() {
         groups: const [],
         stableFor: Duration.zero,
         routes: [
-          FluentRoute.event<Note>('notes', when: (o, n) => o?.title != n?.title, window: hold, coalesce: coalesce, send: FluentSend.one((e) async {
+          FluentRoute.event<Note>('notes', when: (o, n) => o?.title != n?.title, collapse: false, window: hold, coalesce: coalesce, send: FluentSend.one((e) async {
             sent.add(e);
             return const FluentSendResult.sent();
           })),
@@ -212,7 +212,7 @@ void main() {
       final List<String> got = [];
       sync = await FluentDb.autoSync(
         () => FluentSyncSetup(groups: const [], stableFor: Duration.zero, routes: [
-          FluentRoute.event<Profile>('p', when: (o, n) => true, window: hold, send: FluentSend.one((e) async {
+          FluentRoute.event<Profile>('p', when: (o, n) => true, collapse: false, window: hold, send: FluentSend.one((e) async {
             got.add('${e.change} ${e.model!.bio == bigText('bio')}');
             return const FluentSendResult.sent();
           })),
@@ -230,6 +230,24 @@ void main() {
       expect(r.errors, isEmpty);
       expect(got.toSet(), {'insert true', 'delete true', 'insert a true', 'update b true'});
     });
+  });
+
+  test('a merge by fields compares rows over the window with their kept server version', () async {
+    await open();
+    Future<void> pull(Note n) async => expect(
+      (await notes.syncWithServer(strategy: FluentSyncStrategy.pull, conflicts: const FluentConflictPolicy.mergeFields(), onPull: (_) async => FluentPullResult(items: [n]))).isSuccess,
+      isTrue,
+    );
+    await pull(Note(id: 1, title: 'a', body: bigText('a'), data: bigBlob(1), folderId: 1));
+    await notes.updateById(1, {'title': 'mine'});
+    await pull(Note(id: 1, title: 'a', body: bigText('b'), data: bigBlob(2), folderId: 1));
+    final Note n = (await notes.findById(1))!;
+    expect((n.title, n.body == bigText('b')), ('mine', true));
+    expect(n.data, bigBlob(2));
+    await notes.updateById(1, {'data': bigBlob(3)});
+    await pull(Note(id: 1, title: 'a', body: bigText('b'), data: bigBlob(2), folderId: 9));
+    expect((await notes.findById(1))!.data, bigBlob(3));
+    expect((await notes.findById(1))!.folderId, 9);
   });
 }
 

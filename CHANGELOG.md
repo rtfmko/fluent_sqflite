@@ -1,3 +1,41 @@
+## 2.0.0-dev.9
+
+* Fixed (sync): `watchRemote` overwrote or deleted what changed while `fetch` ran: local edits (also ones already sent), rows created or deleted meanwhile, rows pulled meanwhile. Only those rows are skipped now, the rest of the answer is stored. Of two requests of one query the later one wins, whichever answers first.
+* Changed (sync): when `watchRemote` cannot tell what changed (another isolate wrote to the file, or a related table the answer carries changed), it drops the answer and calls `fetch` again, at most twice; then the event is `failed` and the cache stays.
+* Fixed (sync): `clearCacheOn` removed the rows but kept the `since` of `syncWithServer` and the time of `maxAge`, so they did not come back.
+* Fixed (accounts): a `watchRemote` of an account's provider object made without `account:` stored the rows of the next user after a switch. It stops with `failed` (`syncCancelled`).
+* Fixed (sync): `watchRemote` shows local changes while `fetch` runs, not only after it.
+* Changed (sync): a paged `watchRemote` emits after the first page and at the end: 40 pages read the rows 3 times instead of 41. The last page and the deletions of `mirror` / `replace` are one transaction.
+* Fixed (sync): `maxAge` ignored answers stored by a stream without `maxAge`, took a cache as fresh for good after the clock was set back, and did not see another `orderBy` with a `limit`. The times of the newest 1000 queries are kept.
+* Fixed (sync): `replace` of a paged `watchRemote` moved rows to the trash; it deletes them permanently, like a single answer.
+* Added (sync): after a crash or a kill on Android and iOS the next sync takes over at once; before, it waited for the claim of the dead run to run out (the app up to 1 min after a killed background run, a background run up to 5 min after a killed app).
+* Added (sync): changes made before `FluentDb.autoSync` starts, or after its `stop()`, reach the event routes. `FluentTableConfig.queueBeforeSync` turns it on before the very first auto sync, or off.
+* Changed (sync): a row created and deleted for good before the server heard of it sends nothing (`FluentRoute.event(collapse: false)`: every step). A new row in the trash is not sent.
+* Changed (sync): a row the server refused is not sent again with every sync. It stays with its reason (`FluentPushResult.reasons`) until it changes; new `rejectedChanges`, `retryRejected`, `dropRejected`, `FluentSyncStatus.rejected`.
+* Changed (sync): a row whose new parent row is not on the server, or was refused, waits; the rest goes on. `waitForParents: false` on a route turns it off; `waitingForParent` in the status and the stats counts them.
+* Fixed (sync): with `coalesce`, an entry whose call got no answer could be replaced by a newer one as if the server had never seen it.
+* Changed: new table `__fluent_outbox_waits` in databases that sync. A background run skips a file until the updated app opened it once.
+* Added (sync): `refreshAfter` on `FluentRoute.state` and on `watch` / `watchById` / `watchValue`: how old the rows on a screen may get. Older rows show at once and are loaded behind them: when a screen opens, while it stays open, when the app comes back, when the network does. The shortest time counts, all screens share one request, the age survives a restart. `FluentAutoSync.setRefreshAfter` changes it at run time.
+* Added (sync): `refresh()` / `FluentDb.refresh<T>()`: loads the rows now, for pull-to-refresh. A load that runs is shared.
+* Added (sync): `FluentSyncStatus.refreshing`, `refreshedAt` and `offline`, so `watchSyncStatus` is all a screen needs.
+* Added (sync): `FluentRoute.state(mode: FluentTableMode.onlineOnly)`: a read waits for the server, a write goes to the server first and is saved only when it took it. Without the network: an error (new code `offline`), nothing is saved or queued. `FluentAutoSync.setMode` switches at run time; the queue stays.
+* Added (sync): `FluentRouteStats.loads`; `lastPullAt` is kept over restarts (new column `loaded_at` in `__fluent_sync_state`).
+* Added (sync): `FluentConflictPolicy.mergeFields()`: a row changed on the device and on the server keeps both changes, field by field. A field both changed keeps the local value, or the server's with `serverWins: true`. The last server version is kept only for rows with an unsent change (new table `__fluent_sync_base`, made at the first use). The default stays `keepLocal`.
+* Added (sync): `applyLive` on providers, `FluentDb` and `FluentDb.of(account)`: stores rows and deletions of your websocket or push notification by the rules of a pull and updates `watch`. With `serverTime:` late data is dropped.
+* Added (sync): `FluentRouteStats.conflicts` and `live`.
+* Added (tests): `FluentTestDb.network`: offline, server down and lost answers in one line.
+* Added (sync): `priority` on `FluentRoute.state` / `event`: urgent routes send first; parents, `after` and the order inside a row stay.
+* Added (sync): `sendUnmeteredOnly` on routes with `FluentSyncSetup.unmetered`: the changes wait for a network that costs nothing, in the app and in the background.
+* Added (sync): `waitingForUnmetered` in `FluentAutoSyncStatus`, `FluentRouteStats`, `FluentSyncStats` and `FluentSyncRunReport`; `FluentSyncStats.conflicts`.
+* Added (tests): `FluentTestDb.network.mobileData()` / `wifi()`.
+* Added (sync): files of rows. `keepFile(path)` copies a photo next to the database and gives a text for a field of the row; `onUpload` on routes and `syncWithServer` sends it before the row, with the same key for every try, and what the server calls it takes its place. `fileOf` gives the copy for a screen. The files wait offline, survive a kill, follow sign-out, `moveAccount` and `previousName`, and are cleaned up; the original is never touched. New error code `fileMissing`, new table `__fluent_files` (made with the first file), `files` in `FluentSyncResult` and the stats.
+* Added (sync), optional for the server: `FluentPullResult.startOver()`: a server that no longer knows what changed (deletion markers gone, database put back) has the table loaded from the start. Rows it does not send go with the last page only; unsent, refused and meanwhile changed rows stay. A load that breaks off goes on; a server that says it over and over makes the sync fail instead of loop.
+* Added (sync), optional for the server: row versions. `FluentTableConfig(serverVersion: 'rev')` names the column; a push says which version a change was made from (`FluentSyncBatch.deletedVersions` for deletions), the server answers `FluentPushResult.accepted(conflicts:, deletedConflicts:)` instead of overwriting a newer row, the `conflicts` policy decides, and what is left is sent again in the same sync. `earlierKeys` / `deletedEarlierKeys` keep a lost answer from looking like a conflict. New issue kind `serverVersionIgnored`. Without the setting nothing changes: no column, no statement.
+* Added (sync), optional for the server: a push it finds too large (HTTP 413) goes again in smaller parts, with the same idempotency keys. A single row that is still too large is refused with its reason, the rest goes on. Before, the whole batch waited until the app lowered `batchSize`.
+* Fixed: after `deleteDatabases`, a `watch` could go on showing the deleted rows when closing the database took longer than a frame.
+* Fixed (sync): a push the server applied without the device hearing of it, a newer change of the row by another device and a pull before the next push left device and server different for good: the server took the next push for a repeat. A local change a pull keeps over a newer server row or deletion gets a new idempotency key.
+* Added (docs): a draft of the server contract, `doc/server_contract.md`. It says what is required and what is optional.
+
 ## 2.0.0-dev.8.4
 
 * Added: `FluentSpace('package_name')`: databases of a package apart from those of the app and of other packages, with an own folder, providers, queue, accounts, settings, sync and `close`. `event.save()` and `FluentDb.find<Event>()` find the space by the model class; `space:` names it when a class is stored in several places. `private: true` leaves only the calls of the object. See `doc/spaces.md`.

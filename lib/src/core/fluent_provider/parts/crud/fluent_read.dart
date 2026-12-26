@@ -60,7 +60,9 @@ extension FluentRead<T extends FluentStorable> on FluentProvider<T> {
     final int step = keysPerChunk(_maxParamsPerChunk);
     for (int i = 0; i < wanted.length; i += step) {
       final List<Object?> chunk = wanted.sublist(i, math.min(i + step, wanted.length));
-      for (final T model in await find(where: FluentFilter.ids(chunk), includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy)) {
+      Future<List<T>> read() => find(where: FluentFilter.ids(chunk), includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy);
+      // One call is one question to the server (an online-only table): the later chunks read what the first one loaded.
+      for (final T model in await (i == 0 ? read() : FluentOnlineGate.locally(read))) {
         byKey[_keyTuple(model.primaryKeyValue)] = model;
       }
     }

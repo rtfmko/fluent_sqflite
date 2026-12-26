@@ -113,6 +113,8 @@ void main() {
     final FaultyDatabaseFactory faults = await FaultyDatabaseFactory.install();
     try {
       await open();
+      // The first burst of a process is split differently (its code runs for the first time); the calls below need the usual split.
+      await Future.wait([for (int i = 1; i < 30; i++) comments.deleteById(i)]);
       // The first delete starts at once, alone (its own transaction); the 29 behind it run as a group: its COMMIT fails.
       faults.failNth(1, where: (c) => c.isCommit && (c.sql ?? '').trim().toUpperCase().startsWith('COMMIT'));
       final List<int> results = await Future.wait([for (int i = 30; i < 60; i++) comments.deleteById(i)]);

@@ -62,6 +62,7 @@ class TodoProvider extends FluentProvider<Todo> with FluentSyncable<Todo> {
 }
 
 bool statusWhen(Order? old, Order? now) => now != null && old?.status != now.status;
+bool statusOrGoneWhen(Order? old, Order? now) => now == null || statusWhen(old, now);
 bool completeWhen(Order? old, Order? now) => now?.status == 'done' && old?.status != 'done';
 
 /// The fake server: answers at random until healed; records what it accepted, in order.
@@ -146,7 +147,7 @@ class Server {
 }
 
 // Counted over every seed of the run, checked by the last test.
-int editsDuringSend = 0, mashes = 0, storms = 0, brokenAnswers = 0;
+int collapsedEntries = 0, editsDuringSend = 0, mashes = 0, storms = 0, brokenAnswers = 0;
 
 void main() {
   setUpFluentTests();
@@ -166,12 +167,13 @@ void main() {
       FluentWindow(maxItems: 100, quiet: Duration(minutes: 5), maxWait: Duration(minutes: 10)),
     ]);
     final int batch = f.intIn(1, 5);
+    final bool deletes = f.chance(0.6); // whether the server is told about deletions
     final int concurrency = f.pick(const [1, 2, 4, 6, 8]);
     FluentSyncSetup setup() => FluentSyncSetup(
       groups: const [],
       routes: [
         FluentRoute.state<Todo>(onPush: server.push, onPull: server.pull, window: window),
-        FluentRoute.event<Order>('status', when: statusWhen, send: FluentSend.one(server.status), window: window, maxAttempts: 4, concurrency: concurrency),
+        FluentRoute.event<Order>('status', when: deletes ? statusOrGoneWhen : statusWhen, send: FluentSend.one(server.status), window: window, maxAttempts: 4, concurrency: concurrency),
         FluentRoute.event<Order>('complete', when: completeWhen, send: FluentSend.batch(server.complete, max: batch), after: const ['status'], window: window, maxAttempts: 4, concurrency: concurrency),
       ],
       reachability: f.chance(0.5) ? FluentReachability.check(() async => up) : null,
@@ -183,16 +185,17 @@ void main() {
     final Map<int, String> current = {};
     final Map<int, String> localTodos = {};
     final List<({String route, int row, String status})> expected = [];
-    bool capturing = true;
+    final Map<int, int> bornAt = {}; // row → how many entries it had when it was created (again)
     final List<String> log = [];
     void committed(int id, String? status) {
       final String? old = current[id];
+      if (old == null && status != null) bornAt[id] = expected.where((e) => e.row == id).length;
       if (status == null) {
         current.remove(id);
         return;
       }
-      if (capturing && old != status) expected.add((route: 'status', row: id, status: status));
-      if (capturing && status == 'done' && old != 'done') expected.add((route: 'complete', row: id, status: status));
+      if (old != status) expected.add((route: 'status', row: id, status: status));
+      if (status == 'done' && old != 'done') expected.add((route: 'complete', row: id, status: status));
       current[id] = status;
     }
 
@@ -223,8 +226,26 @@ void main() {
               committed(id, status);
             }
           case 'delete':
-            await orders.deleteById(id);
+            // The entries of a row the server never heard of go away with it (at the next start when no sync runs).
+            final List<Map<String, Object?>> stored = await FluentDb.transaction(() async {
+              final List<Map<String, Object?>> rows = await orders.executor.rawQuery(
+                "SELECT status, version FROM __fluent_outbox WHERE kind = 'event' AND row_key = ? AND route <> '' AND status <> 'discarded' ORDER BY id",
+                ['$id'],
+              );
+              await orders.deleteById(id);
+              return rows;
+            }, dbKey: db.key);
+            final int? born = bornAt.remove(id);
+            final String? was = current[id];
             committed(id, null);
+            if (deletes && born != null && stored.skip(born).every((e) => e['version'] == null && !const {'sent', 'sending'}.contains(e['status']))) {
+              for (int n = expected.where((e) => e.row == id).length; n > born; n--) {
+                expected.removeAt(expected.lastIndexWhere((e) => e.row == id));
+                collapsedEntries++;
+              }
+            } else if (deletes && was != null) {
+              expected.add((route: 'status', row: id, status: was));
+            }
           case 'burst':
             // Unawaited calls run in call order (merged / grouped by the engine).
             final List<(int, String)> calls = [for (int i = 0; i < f.intIn(2, 10); i++) (f.intIn(1, 12), f.pick(const ['new', 'paid', 'done']))];
@@ -279,10 +300,8 @@ void main() {
             if (sync != null) {
               await sync.stop();
               sync = null;
-              capturing = false;
             } else {
               sync = await FluentDb.autoSync(setup);
-              capturing = true;
             }
           case 'mash':
             // The same button pressed 2–4 times: the same object (or a changed one) saved without waiting.
@@ -330,7 +349,7 @@ void main() {
         final FluentSyncStats s = await sync.stats();
         if (s.pending == 0 && s.dead == 0 && s.routes.every((r) => r.sending == 0)) break;
       }
-      final List<FluentOutboxEntry<Object?>> entries = (await sync.entries(limit: 100000)).where((e) => e.kind == FluentOutboxKind.event).toList()..sort((a, b) => a.id.compareTo(b.id));
+      final List<FluentOutboxEntry<Object?>> entries = (await sync.entries(limit: 100000)).where((e) => e.kind == FluentOutboxKind.event && e.status != FluentOutboxStatus.discarded).toList()..sort((a, b) => a.id.compareTo(b.id));
       final String context = 'seed $seed\n${log.join('\n')}';
       expect([for (final FluentOutboxEntry<Object?> e in entries) (route: e.route, row: e.rowKey as int, status: (e.model! as Order).status)], expected, reason: 'exactly the accepted changes became entries, in commit order\n$context');
       expect([for (final FluentOutboxEntry<Object?> e in entries) if (e.status != FluentOutboxStatus.sent) '${e.route} #${e.id} ${e.status.name} ${e.lastError}'], isEmpty, reason: 'every entry reached the server\n$context');
@@ -370,6 +389,7 @@ void main() {
     expect(mashes, greaterThan(0));
     expect(storms, greaterThan(0));
     expect(brokenAnswers, greaterThan(0));
+    expect(collapsedEntries, greaterThan(0));
   });
 
 }

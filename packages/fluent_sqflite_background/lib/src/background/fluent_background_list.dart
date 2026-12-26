@@ -101,6 +101,9 @@ class BackgroundList {
   const BackgroundList();
 
   static const String fileName = 'fluent_background.db';
+
+  /// The setting `'1'` while the last run left only changes for an unmetered network.
+  static const String heldKey = 'held';
   static const int _keptWakeUps = 20;
 
   static Future<String> path() async => join(await getDatabasesPath(), fileName);

@@ -111,6 +111,9 @@ open the database file before the first unlock (`open_failed`). Expected: `Fluen
 no `initFailed` warning, no crash); the next run after the unlock syncs. `SqfliteDarwin.createUnprotectedFolder` (experimental in
 sqflite) is the way to keep the file available before the first unlock; the library does not use it.
 
+**M8. No wait after a kill.** Start auto sync in the example, kill the app from Xcode (Stop) while it sends, start it again. Expected: it sends at
+once, not after minutes, and the server gets each change once (same idempotency key). Then the same after a restart of the phone.
+
 ## What to write down
 
 For every manual step: pass / fail, the console lines, the iOS version and the phone model. Put the result in `doc/device_performance_ios.md`

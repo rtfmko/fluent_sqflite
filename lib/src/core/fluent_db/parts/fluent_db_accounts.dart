@@ -347,6 +347,7 @@ extension _FluentDbAccounts on FluentSpace {
         f.renameSync('$to$part');
         moved.add(part);
       }
+      FluentFileFolder.move(from, to); // last: a failure leaves it whole at one place
     } catch (_) {
       for (final String part in moved.reversed) {
         try {
@@ -393,6 +394,7 @@ extension _FluentDbAccounts on FluentSpace {
         left.renameSync('$home$side');
       }
     }
+    FluentFileFolder.move(away, home);
   }
 
   /// [FluentDb.accounts].

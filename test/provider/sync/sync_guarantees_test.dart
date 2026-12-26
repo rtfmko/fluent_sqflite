@@ -135,9 +135,10 @@ void main() {
       expect(r.pushed, 4, reason: 'pushed counts what the server accepted');
       expect(r.rejected, 1);
       final SyncState s = await SyncState.read(db, items);
-      expect(s.pending, {7}, reason: 'only the refused row stays pending');
+      expect(s.pending, {7}, reason: 'only the refused row keeps its change');
       expect(s.tombstones, isEmpty);
-      expect(await items.pendingChanges(), 1, reason: 'pendingChanges agrees with the per-row state');
+      expect(await items.pendingChanges(), 0, reason: 'the refused row waits for the app, not for the next push');
+      expect((await items.rejectedChanges()).map((r) => r.model.id), [7]);
       expect(si.alive, {1: 'a2', 4: 'd', 6: 'new'});
       await finish();
     });

@@ -56,6 +56,7 @@ extension FluentDbInternals on FluentDb {
     FluentSpace._placeholders.clear();
     _FluentDbAccountStatus._forgetClosedCounts();
     FluentProviderInternals.forgetSoftDeleteStamp();
+    FluentFilesInternals.forgetKept();
   }
 
   /// The space [name] for a background run (`''`: the app's). When no `FluentSpace(name)` was made yet in this isolate, one
@@ -177,6 +178,11 @@ extension FluentDbInternals on FluentDb {
     if (open == null) throw db._databaseNotOpen(name, 'FluentDb:resolve'); // closed again right after the open
     final FluentProvider<T> current = open.byTable(provider.tableName)! as FluentProvider<T>;
     return identical(current, provider) ? null : current;
+  }
+
+  /// Throws when [account] is known not to be on this device (it was removed, or never signed in).
+  static void checkKnownAccount(String account, FluentSpace db) {
+    if (db._knownLoaded && !db._knownAccounts.contains(account)) throw db._unknownAccount(account);
   }
 
   /// The trash of [T], or of [item]'s table: each call finds the provider when it runs (a closed account database is

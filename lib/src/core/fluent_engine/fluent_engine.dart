@@ -196,6 +196,17 @@ class FluentEngine {
   @internal
   static Future<R> collectingTouched<R>(List<FluentTouchedTable> into, Future<R> Function() body) => runZoned(body, zoneValues: {_touchedKey: into});
 
+  /// Zone key of [FluentTask.origin]: calls made in a zone with it mark their change events (see [originOf]).
+  @internal
+  static const Symbol originKey = #fluentChangeOrigin;
+
+  /// The origin of the change events that have one. Beside the event, not in it: users never see it.
+  static final Expando<Object> _origins = Expando<Object>();
+
+  /// Who inside the library caused [event] ([FluentTask.origin]), or `null`.
+  @internal
+  static Object? originOf(FluentChangeEvent<dynamic> event) => _origins[event];
+
   /// Zone key marking code that runs inside an engine task (also transaction bodies); its value is the task's
   /// [_RunningTask], which ends with the task (timers and listeners created inside keep the zone, not the mark).
   static final Object _runningTaskKey = Object();
@@ -1057,7 +1068,7 @@ class FluentEngine {
     if (result == 0 || (result is List<FluentRowOutcome> && result.every((o) => o == FluentRowOutcome.skipped))) return;
     // The bus is never closed and delivers asynchronously: a listener that throws reports to its own zone, never here.
     final List<dynamic> items = task.data is List ? List<dynamic>.from(task.data as List) : [?task.data];
-    _changeEventBus.add(_FluentEngineScheduling._event(provider, task.action, items, task.tag));
+    _changeEventBus.add(_FluentEngineScheduling._event(provider, task.action, items, tag: task.tag, origin: task.origin));
   }
 
   /// Publishes one change event per table in [touched] (grouped by table and action), except the task's own
@@ -1071,7 +1082,7 @@ class FluentEngine {
       grouped.putIfAbsent((p, action), () => []).addAll(items);
     }
     for (final MapEntry<(FluentProvider, FluentDbAction), List<Object?>> e in grouped.entries) {
-      _changeEventBus.add(_FluentEngineScheduling._event(e.key.$1, e.key.$2, e.value, keepTag ? task.tag : null));
+      _changeEventBus.add(_FluentEngineScheduling._event(e.key.$1, e.key.$2, e.value, tag: keepTag ? task.tag : null, origin: task.origin));
     }
   }
 

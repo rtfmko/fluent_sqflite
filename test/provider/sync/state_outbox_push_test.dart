@@ -64,13 +64,13 @@ void main() {
     expect(rows.every((r) => r['status'] == 'sent' && r['attempts'] == 1), isTrue);
   });
 
-  test('rejected keys are failed, the others sent; one row, the first and the last of a chunk', () async {
+  test('rejected keys are dead, the others sent; one row, the first and the last of a chunk', () async {
     await push(1000, rejected: [1, 500, 1000]);
     final List<Map<String, Object?>> rows = await outbox();
-    expect(rows.where((r) => r['status'] == 'failed').map((r) => r['row_key']).toList(), ['1', '500', '1000']);
-    expect(rows.where((r) => r['status'] == 'failed').every((r) => r['last_error'] == 'rejected by the server'), isTrue);
+    expect(rows.where((r) => r['status'] == 'dead').map((r) => r['row_key']).toList(), ['1', '500', '1000']);
+    expect(rows.where((r) => r['status'] == 'dead').every((r) => r['last_error'] == 'rejected by the server'), isTrue);
     expect(rows.where((r) => r['status'] == 'sent'), hasLength(997));
-    expect(count("SET status = 'failed'"), 2, reason: 'one per batch of 500 that has a rejected key');
+    expect(count("SET status = 'dead'"), 3, reason: 'one per rejected key: each has its reason');
   });
 
   test('a record that was sent before and changed again starts a new attempt count (1), a waiting one counts up', () async {
@@ -80,7 +80,7 @@ void main() {
     await objs.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => const FluentPushResult.accepted(rejected: [5]));
     final List<Map<String, Object?>> rows = await outbox();
     expect(rows, hasLength(40));
-    expect(rows.firstWhere((r) => r['row_key'] == '5')['status'], 'failed');
+    expect(rows.firstWhere((r) => r['row_key'] == '5')['status'], 'dead');
     expect(rows.firstWhere((r) => r['row_key'] == '6')['status'], 'sent');
     expect(rows.every((r) => r['attempts'] == 1), isTrue);
   });

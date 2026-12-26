@@ -328,16 +328,20 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
   Future<int> _executeClearExpired(FluentTask task) {
     final String expiry = _expiryColumn.quotedIdentifier;
     // Local maintenance: expired cache rows leave no tombstones.
-    return _write('Clear expired', (txn) => _hardDeleteWhere(txn, FluentFilter('$expiry IS NOT NULL AND $expiry <= ?', [FluentClock.now().millisecondsSinceEpoch]), synced: true));
+    return _write(
+      'Clear expired',
+      (txn) => _FetchLog.forgetting(txn, dbName, () => _hardDeleteWhere(txn, FluentFilter('$expiry IS NOT NULL AND $expiry <= ?', [FluentClock.now().millisecondsSinceEpoch]), synced: true)),
+    );
   }
 
   /// Clears the table locally (e.g. on logout): no tombstones, the server keeps its data.
   Future<int> _executeClearTable(FluentTask task) => _write('Clear table', (txn) async {
     final int unsent = _syncColumns == null ? 0 : await _countUnsent(txn) + await _countTombstones(txn);
-    final int count = await _hardDeleteWhere(txn, FluentFilter.empty, synced: true);
+    final int count = await _FetchLog.forgetting(txn, dbName, () => _hardDeleteWhere(txn, FluentFilter.empty, synced: true));
     await _forgetFetchState(txn);
     if (_syncColumns != null) {
       await _dropAllTombstones(txn);
+      await _forgetLive(txn, null);
       await FluentSyncCore._dropOutbox(txn, tableName);
     }
     if (unsent > 0) {
@@ -360,7 +364,7 @@ extension _FluentExecuteCrud<T extends FluentStorable> on FluentProvider<T> {
     return Sqflite.firstIntValue(rows) ?? 0;
   }
 
-  /// After the table was emptied: the next pull asks for everything again (no `since`), and `watchRemote` fetches
+  /// After the table was emptied (or a cache reset removed rows): the next pull asks for everything again (no `since`), and `watchRemote` fetches
   /// again instead of trusting `maxAge`.
   Future<void> _forgetFetchState(DatabaseExecutor ex) async {
     Future<bool> exists(String table) async => (await ex.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [table])).isNotEmpty;

@@ -151,7 +151,7 @@ void main() {
     expect(result.isSuccess, isTrue);
     expect(result.rejected, 1);
     expect(result.pushed, 1);
-    expect(await notes.pendingChanges(), 1);
+    expect((await notes.rejectedChanges()).map((r) => r.model.id), [2]);
   });
 
   test('SYN-4: cancelling watchRemote completes while the fetch is still running', () async {

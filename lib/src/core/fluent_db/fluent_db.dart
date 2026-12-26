@@ -282,10 +282,11 @@ class FluentDb {
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
     Duration coalesce = const Duration(milliseconds: 16),
+    Duration? refreshAfter,
     FluentDbKey? dbKey,
     String? account,
     FluentSpace? space,
-  }) => _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => <T>[]);
+  }) => _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce, refreshAfter: refreshAfter), empty: () => <T>[]);
 
   /// See [FluentWatch.watchById]: one model now and whenever it changes.
   static Stream<T?> watchById<T extends FluentStorable>(
@@ -295,10 +296,11 @@ class FluentDb {
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
     Duration coalesce = const Duration(milliseconds: 16),
+    Duration? refreshAfter,
     FluentDbKey? dbKey,
     String? account,
     FluentSpace? space,
-  }) => _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce), empty: () => null);
+  }) => _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce, refreshAfter: refreshAfter), empty: () => null);
 
   /// See [FluentRead.findFirst].
   static Future<T?> findFirst<T extends FluentStorable>({
@@ -482,8 +484,8 @@ class FluentDb {
   /// ```dart
   /// FluentDb.watchValue<Order, num>(() => FluentDb.sum<Order>('total')).listen((total) => debugPrint('$total'));
   /// ```
-  static Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
-      _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watchValue<R>(query, alsoOn: [for (final Type type in alsoOn) FluentSpace._ofDb(p.dbName)._resolve(modelType: type, dbName: dbKey?.dbName)], coalesce: coalesce));
+  static Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
+      _callStream(space, dbKey, account, (FluentProvider<T> p) => p.watchValue<R>(query, alsoOn: [for (final Type type in alsoOn) FluentSpace._ofDb(p.dbName)._resolve(modelType: type, dbName: dbKey?.dbName)], coalesce: coalesce, refreshAfter: refreshAfter));
 
   /// See [FluentRead.rawQuery]. [T] selects the database the query runs on.
   static Future<List<Map<String, dynamic>>> rawQuery<T extends FluentStorable>(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy(), FluentDbKey? dbKey, String? account, FluentSpace? space}) =>
@@ -1025,12 +1027,24 @@ class FluentDb {
   /// ```
   static Future<FluentSyncRunReport> runSync(FluentSyncSetup Function() setup, {Duration? budget, FluentCancelToken? cancel}) => FluentSpace.app.runSync(setup, budget: budget, cancel: cancel);
 
+  /// See [FluentFiles.keepFile]: copies the file at [path] next to the database of [T] and returns the text to store in a
+  /// field of the model; the copy is sent with its row (`onUpload`).
+  ///
+  /// ```dart
+  /// await FluentDb.save(Note(title: 'Receipt', photo: await FluentDb.keepFile<Note>(picked.path)));
+  /// ```
+  static Future<String> keepFile<T extends FluentStorable>(String path, {FluentDbKey? dbKey, String? account, FluentSpace? space}) => _call(space, dbKey, account, (FluentProvider<T> p) => p.keepFile(path));
+
+  /// See [FluentFiles.fileOf]: the copy on this device behind [value], the text of such a field; `null` when there is none.
+  static Future<File?> fileOf<T extends FluentStorable>(String? value, {FluentDbKey? dbKey, String? account, FluentSpace? space}) => _call(space, dbKey, account, (FluentProvider<T> p) => p.fileOf(value));
+
   /// See [FluentSyncable.syncWithServer]; the provider of [T] must use `with FluentSyncable<T>` (otherwise nothing is
   /// done: an `ignoredCall` issue and a result with `isSuccess: false`).
   static Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({
     FluentSyncStrategy strategy = FluentSyncStrategy.full,
     Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush,
     Future<FluentPullResult<T>> Function(FluentPullRequest request)? onPull,
+    Future<String> Function(FluentUpload upload)? onUpload,
     FluentFilter? where,
     int? batchSize = 500,
     FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(),
@@ -1047,6 +1061,7 @@ class FluentDb {
         strategy: strategy,
         onPush: onPush,
         onPull: onPull,
+        onUpload: onUpload,
         where: where,
         batchSize: batchSize,
         conflicts: conflicts,
@@ -1057,6 +1072,37 @@ class FluentDb {
         cancel: cancel,
       ) ??
       FluentSyncResult<T>(strategy: strategy, isSuccess: false, errorMessage: 'The provider of $T does not use FluentSyncable');
+
+  /// See [FluentSyncable.refresh]: loads the rows of [T] from the server now, however young they are; a load that runs is
+  /// shared.
+  ///
+  /// ```dart
+  /// RefreshIndicator(onRefresh: () => FluentDb.refresh<Todo>(), child: TodoList());
+  /// ```
+  static Future<FluentSyncResult<T>> refresh<T extends FluentStorable>({FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
+      await (await _syncable<T>(space, dbKey, account, 'refresh'))?.refresh() ?? FluentSyncResult<T>(strategy: FluentSyncStrategy.pull, isSuccess: false, errorMessage: 'The provider of $T does not use FluentSyncable');
+
+  /// See [FluentSyncable.applyLive]: stores data the server sent by itself (websocket, push notification) by the rules of a
+  /// pull. Pass the [account] the connection was opened for.
+  static Future<FluentSyncResult<T>> applyLive<T extends FluentStorable>({
+    List<T> items = const [],
+    List<Object> deletedKeys = const [],
+    DateTime? serverTime,
+    FluentConflictPolicy<T>? conflicts,
+    FluentRemoteDeleteBehavior? remoteDeletes,
+    FluentDbKey? dbKey,
+    String? account,
+    FluentSpace? space,
+  }) async {
+    final FluentSyncable<T>? provider;
+    try {
+      provider = await _syncable<T>(space, dbKey, account, 'applyLive');
+    } catch (e) {
+      return liveNotStored<T>(e, '$T'); // e.g. the account was removed: a message may come late
+    }
+    return await provider?.applyLive(items: items, deletedKeys: deletedKeys, serverTime: serverTime, conflicts: conflicts, remoteDeletes: remoteDeletes) ??
+        FluentSyncResult<T>(strategy: FluentSyncStrategy.pull, isSuccess: false, errorMessage: 'The provider of $T does not use FluentSyncable');
+  }
 
   /// See [FluentSyncable.watchSyncStatus]: the sync state of [T]'s table (an error event when [T] does not sync).
   static Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>({Duration coalesce = const Duration(milliseconds: 16), FluentDbKey? dbKey, String? account, FluentSpace? space}) => _callStream(space, dbKey, account, (FluentProvider<T> provider) {
@@ -1070,6 +1116,18 @@ class FluentDb {
   /// See [FluentSyncable.pendingChanges]: local changes of [T] waiting to be sent (0 when [T] does not sync).
   static Future<int> pendingChanges<T extends FluentStorable>({FluentFilter? where, FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
       await (await _syncable<T>(space, dbKey, account, 'pendingChanges'))?.pendingChanges(where: where) ?? 0;
+
+  /// See [FluentSyncable.rejectedChanges]: the rows of [T] the server refused, with the reason (empty when [T] does not sync).
+  static Future<List<FluentRejectedChange<T>>> rejectedChanges<T extends FluentStorable>({FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
+      await (await _syncable<T>(space, dbKey, account, 'rejectedChanges'))?.rejectedChanges() ?? [];
+
+  /// See [FluentSyncable.retryRejected]: sends refused rows of [T] again (all, or the ones with these primary [keys]).
+  static Future<int> retryRejected<T extends FluentStorable>({List<Object>? keys, FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
+      await (await _syncable<T>(space, dbKey, account, 'retryRejected'))?.retryRejected(keys: keys) ?? 0;
+
+  /// See [FluentSyncable.dropRejected]: gives up the refused change of the row of [T] with the primary [key].
+  static Future<bool> dropRejected<T extends FluentStorable>(Object key, {T? server, FluentDbKey? dbKey, String? account, FluentSpace? space}) async =>
+      await (await _syncable<T>(space, dbKey, account, 'dropRejected'))?.dropRejected(key, server: server) ?? false;
 
   static Future<FluentSyncable<T>?> _syncable<T extends FluentStorable>(FluentSpace? space, FluentDbKey? dbKey, String? account, String operation) async {
     final FluentProvider<T> provider = await _call(space, dbKey, account, (FluentProvider<T> p) async => p);
@@ -1247,7 +1305,7 @@ class FluentDb {
   /// Not allowed inside [transaction] or a running task (a [FluentArgumentException]).
   ///
   /// Needed before you copy the `.db` file yourself: with WAL the newest rows are in the `-wal` file, and a copy of the
-  /// `.db` file alone misses them. [backup] does both steps.
+  /// `.db` file alone misses them. [backup] does both steps. Files of rows ([keepFile]) are not in the database file.
   ///
   /// ```dart
   /// final bool complete = await FluentDb.checkpoint(dbKey: AppDb.main);

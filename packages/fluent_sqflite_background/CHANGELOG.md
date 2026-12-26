@@ -1,3 +1,11 @@
+## 2.0.0-dev.9
+
+* Added: `FluentBackgroundSync.isUnmetered()` for `FluentSyncSetup.unmetered` (Android and iOS; the plugin adds
+  `ACCESS_NETWORK_STATE`).
+* Added: routes with `sendUnmeteredOnly` keep to their rule in a background run. With `FluentWake.whenPending`, when only
+  they are left, Android gets a task that waits for an unmetered network (`fluent_sqflite.sync.unmetered`); a custom
+  `FluentBackgroundWaker` sees it as `waitForPending` with `unmeteredOnly`.
+
 ## 2.0.0-dev.8.4
 
 * Added: one system task for the app and its packages. `register(setup, space:, every:, wake:, untilDone:)` adds the sync of a

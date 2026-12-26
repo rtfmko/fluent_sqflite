@@ -1,3 +1,8 @@
+## 2.0.0-dev.9
+
+* Added: `FluentTestDb.network` (`FluentTestNetwork`): `offline()`, `serverDown()`, `loseAnswers()`, `online()`, `mobileData()`, `wifi()` for the callbacks of sync and `watchRemote`.
+* Added: `FluentTestDb.close` of a persistent database deletes the files kept with `keepFile` too.
+
 ## 2.0.0-dev.8.2
 
 * Version aligned with `fluent_sqflite` 2.0.0-dev.8.2.

@@ -4,6 +4,64 @@ Bugs found and fixed, and work finished, during the 2.0 rework, kept as history.
 planned work in `TODO.md`. When a known bug is fixed (with a test),
 move it here.
 
+## dev.9 server contract: "start over" and row versions (2026-12-26)
+
+* `FluentPullResult.startOver` (`parts/sync/fluent_full_load.dart`) and `FluentTableConfig.serverVersion` with
+  `FluentPushResult.accepted(conflicts:, deletedConflicts:)` (`parts/sync/fluent_row_versions.dart`), both optional for the server. Tests:
+  `test/provider/sync/start_over_test.dart`, `row_version_test.dart`, `sync_contract_fuzz_test.dart` (random changes on both sides, lost
+  answers, killed at random moments, against servers with and without versions).
+* A push that is too large (413) goes in halves: `pushBatch` in `fluent_syncable.dart`; test: `too_large_test.dart`.
+* `deleteDatabases`: a watch read between the "empty" event and the deletion kept the old rows; the event is sent again after the files are gone.
+  Test: `test/db/lifecycle_mutation_test.dart`. Found as a test that failed only on a busy machine.
+* Found by the random test, also without versions: after a lost push answer, a newer change by another device and a pull, the next push counted as
+  a repeat and both sides stayed different. `_renewKept` (`parts/sync/fluent_sync_rows.dart`); test: `lost_answer_test.dart`.
+
+## dev.9 files of rows (2026-12-25)
+
+* `keepFile`, `fileOf`, `onUpload`, `FluentUpload`, `fileMissing`, the `files` counters. Tests: `test/provider/sync/files_test.dart`,
+  `files_routes_test.dart`, `files_crash_test.dart` (killed at every write), `test/accounts/account_files_test.dart`.
+
+## dev.9 route priority and unmetered sends (2026-12-25)
+
+* `FluentRoute.priority` and `sendUnmeteredOnly` with `FluentSyncSetup.unmetered`, `FluentBackgroundSync.isUnmetered`, the second Android
+  task for held changes, the `waitingForUnmetered` / `conflicts` counters. Tests: `test/provider/sync/route_priority_test.dart`,
+  `unmetered_test.dart`, `test/accounts/account_route_rules_test.dart`, `packages/fluent_sqflite_background/test/shared_run_test.dart`,
+  `background_task_rules_test.dart`.
+
+## dev.9 merge by fields and live data (2026-12-25)
+
+* `FluentConflictPolicy.mergeFields` and `applyLive` (`parts/sync/fluent_server_rows.dart`). Tests: `test/provider/sync/merge_fields_test.dart` (with
+  random edits on both sides against a three-way merge in Dart), `live_data_test.dart`, `sync_big_rows_test.dart` (rows over Android's window).
+
+## dev.9 loads on the route (2026-12-25)
+
+* `refreshAfter`, `refresh`, the screen status and `FluentTableMode` (`lib/src/sync/engine/fluent_sync_engine_loads.dart`,
+  `parts/sync/fluent_load_watch.dart`). Tests: `test/provider/sync/refresh_after_test.dart`, `online_only_test.dart`.
+* An online-only write runs twice on the device: once rolled back to see what it changes, once for good after the server took it. No
+  transaction is open while the server is asked.
+
+## dev.9 offline core (2026-12-25)
+
+* No wait after a crash or a kill: claims and leases name their process (`lib/src/sync/engine/fluent_sync_process.dart`: `/proc` start time on
+  Android, `sysctl` on iOS); in doubt the claim runs out as before. Tests: `test/provider/sync/sync_takeover_test.dart`; kill, abort and power
+  cut on the Android 8.0 and 16 emulators.
+* Changes before auto sync (`parts/sync/fluent_early_changes.dart`), collapse of rows the server never got, children that wait
+  (`parts/sync/fluent_parent_waits.dart`), refused rows kept with their reason. Tests: `offline_queue_test.dart`, `offline_edges_test.dart`,
+  `offline_end_to_end_test.dart` (a kill before every write; `FLUENT_CRASH_ALL=1` checks every state), `test/accounts/account_offline_test.dart`.
+  On the Android 8.0 and 16 emulators: 14 runs with a real kill in the edits before auto sync, in the edits offline (or a power cut) and
+  during a call, with lost answers: server and phone held the same rows, each change applied once.
+* Found on the way: an entry whose call got no answer looked "never sent" after a reset of its tries and could be replaced (`coalesce`).
+
+## dev.9 watchRemote: new load core (2026-12-25)
+
+* An answer undid what changed during the request (H1), also through a push, a pull or a newer request (M1); `clearCacheOn` kept `since`
+  and the `maxAge` time (H2, M3); a stream of a provider object stored the next account's rows (H3); local writes did not show during
+  a fetch (M2), every page read all rows again (M5); a load without `maxAge` did not count (M4); a clock set back (L1), another order
+  with a limit (L2), paged `replace` into the trash (L3); the example made the stream in `build` (M6).
+  Tests: `test/provider/sync/watch_remote_fetch_test.dart`, `test/accounts/watch_remote_account_test.dart`.
+* Which rows changed is logged by temporary triggers while a request runs (`parts/sync/fluent_fetch_log.dart`). Measured on a Mac: about
+  1 ms per load of one row, 0.3 ms at 100 rows, 40 ms at 10 000 rows (215 → 255 ms). Not measured on a phone.
+
 ## dev.8.4 spaces and databases added at run time (2026-12-25)
 
 * `FluentSpace` (own folder, queue, accounts, settings, secrets), owner mark, `private`, `previousName`, `addGroups`, `addProviders`:

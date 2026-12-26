@@ -14,7 +14,7 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
   Future<bool> _reachable({required bool force}) async {
     final FluentReachability? r = setup.reachability;
     if (r == null) return true;
-    bool ok = await _safe(r.probe, false);
+    bool ok = await _safe(() => FluentNetworkGate.reachable(r.probe), false);
     // Back from offline: online must hold for stableFor (flapping networks). Library time (a test moves the clock),
     // and stop() ends the wait at once (it waits for this run).
     if (ok && _online == false && !force && setup.stableFor > Duration.zero) {
@@ -26,7 +26,7 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
       _stableWait = null;
       _stableDone = null;
       if (_stopped) return false;
-      ok = await _safe(r.probe, false);
+      ok = await _safe(() => FluentNetworkGate.reachable(r.probe), false);
     }
     if (_stopped) return false;
     _setOnline(ok);
@@ -50,7 +50,9 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
     } else {
       _offlineTries++;
     }
+    final bool changed = _online != online;
     _online = online;
+    if (changed && runner == FluentSyncRunner.app) FluentSyncEngine._connections.add(null);
   }
 
   static Future<T> _safe<T>(FutureOr<T> Function() f, T fallback) async {
@@ -77,7 +79,11 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
     final Stream<bool>? reach = fluentReachabilityChanges(setup.reachability);
     if (reach != null) {
       _reach = reach.listen((bool online) {
-        if (online && _online == false) unawaited(run(pull: true));
+        if (online && _online == false) {
+          unawaited(run(pull: true));
+        } else if (online && _routes.any((r) => r.held > 0)) {
+          unawaited(run()); // a change of network may have made it free
+        }
         if (!online) _setOnline(false);
       });
     }
@@ -182,6 +188,8 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
       final FluentRoute route = r.route;
       if (r.needsAttention || (route is FluentStateRoute && !route.pushes)) continue;
       final FluentWindow w = route.window;
+      // Held for an unmetered network: the wake-up is the slow recheck, the new change is counted when its window ends.
+      if (r.held >= 0 && _wakeAt > now + math.min(w.quiet.inMilliseconds, w.maxWait.inMilliseconds)) return true;
       if (r.seen < 0 || r.seen + r.changedSince >= w.maxItems) return true;
       // Nothing waited: this change may start the route's window, which may end before the wake-up.
       if (r.seen == 0 && now + math.min(w.quiet.inMilliseconds, w.maxWait.inMilliseconds) < _wakeAt) return true;
@@ -216,19 +224,29 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
     int? best;
     void take(int at) => best = best == null ? at : math.min(best!, at);
     if (_online == false) {
-      final int pending = await _pendingTotal();
-      if (pending == 0) return null;
+      bool wanted = await _pendingTotal() > 0;
+      for (final _Route r in _routes) {
+        if (wanted) break;
+        wanted = !r.needsAttention && await _nextLoad(r) != null; // an open screen waits for fresh rows
+      }
+      if (!wanted) return null;
       final int wait = math.min(setup.offlineRetry.inMilliseconds * (1 << math.min(_offlineTries, 10)), _maxPause.inMilliseconds);
       return now + wait;
+    }
+    for (final String db in _books.keys.toList()) {
+      await _releaseChildEntries(db);
     }
     for (final _Route r in _routes) {
       if (r.needsAttention || r.gone || FluentSyncEngine._silent(r)) continue;
       final FluentRoute route = r.route;
+      final int? load = await _nextLoad(r);
+      if (load != null) take(math.max(load, now));
       final ({int count, int oldest, int newest}) w;
       r.changedSince = 0; // before the look: a change it may miss is counted again
       if (route is FluentStateRoute) {
         if (!route.pushes) continue;
-        w = await r.provider.pendingWindow();
+        final FluentPendingWindow all = await r.provider.pendingWindow();
+        w = (count: all.count, oldest: all.oldest, newest: all.newest);
       } else {
         w = await _eventWindow(r, route as FluentEventRoute, now);
         // What is not due yet: the next retry, or the end of the lease of a killed sync.
@@ -246,6 +264,11 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
       }
       r.seen = w.count;
       if (w.count == 0) continue;
+      // Nothing new since the route was held back by a metered network: only ask again later.
+      if (r.held == w.count && _FluentSyncEngineAccounts._ruled(r)) {
+        take(now + _meterRecheck.inMilliseconds);
+        continue;
+      }
       int at = math.min(w.newest + route.window.quiet.inMilliseconds, w.oldest + route.window.maxWait.inMilliseconds);
       if (w.count >= route.window.maxItems || w.oldest == 0) at = now;
       take(math.max(at, r.retryAt));
@@ -333,11 +356,16 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
       try {
         await p.bookkeeping((ex) async {
           await ex.rawDelete("DELETE FROM $_outbox WHERE status = 'sent' AND sent_at < ?", [now - setup.keepSent.inMilliseconds]);
-          await ex.rawDelete("DELETE FROM $_outbox WHERE status IN ('dead', 'discarded') AND COALESCE(last_attempt_at, created_at) < ?", [now - setup.keepDead.inMilliseconds]);
+          await ex.rawDelete("DELETE FROM $_outbox WHERE status IN ('dead', 'discarded') AND kind <> 'row' AND COALESCE(last_attempt_at, created_at) < ?", [now - setup.keepDead.inMilliseconds]);
           final Duration? keep = setup.keepRuns.duration;
           if (keep != null) await ex.rawDelete('DELETE FROM $_runsTable WHERE ended_at < ?', [now - keep.inMilliseconds]);
           await ex.rawDelete('DELETE FROM $_attemptsTable WHERE entry_id NOT IN (SELECT id FROM $_outbox)');
+          await ex.rawDelete("DELETE FROM $_waits WHERE entry_id NOT IN (SELECT id FROM $_outbox WHERE kind = 'event' AND status IN ('pending', 'sending', 'failed', 'dead'))");
         }, write: true);
+        for (final _Route r in _routes) {
+          // The reason of a refused row stays as long as the row is refused.
+          if (r.db == p.dbName && r.route is FluentStateRoute) await r.provider.purgeRefusedRecords(now - setup.keepDead.inMilliseconds);
+        }
       } catch (e, st) {
         FluentLog.report(e, stackTrace: st, tag: 'sync:purge');
       }
@@ -357,13 +385,15 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
   static Future<int> _rowsIn(DatabaseExecutor ex, String sql, List<Object?> args) => ex.rawUpdate(sql, args);
 
   Future<void> _publish({bool? running}) async {
-    int pending = _current.pending, failed = _current.failed, dead = _current.dead;
+    int pending = _current.pending, failed = _current.failed, dead = _current.dead, blocked = _current.waitingForParent, unmetered = _current.waitingForUnmetered;
     try {
       if (!_stopped) {
-        final ({int pending, int failed, int dead}) q = await _quickCounts();
+        final ({int pending, int failed, int dead, int blocked, int unmetered}) q = await _quickCounts();
+        unmetered = q.unmetered;
         pending = q.pending;
         failed = q.failed;
         dead = q.dead;
+        blocked = q.blocked;
       }
     } catch (_) {
       // a closing database: the last counts stay
@@ -380,6 +410,8 @@ extension _FluentSyncEngineTriggers on FluentSyncEngine {
       waiting: pending - failed,
       failed: failed,
       dead: dead,
+      waitingForParent: blocked,
+      waitingForUnmetered: unmetered,
     );
     if (!_status.isClosed) _status.add(_current);
   }

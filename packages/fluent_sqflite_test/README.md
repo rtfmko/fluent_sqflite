@@ -35,6 +35,7 @@ void main() {
 
 * `FluentTestDb` — in memory by default; `persistent: true` + `restart([...])` to test schema changes.
 * `db.clock` — `advance` / `set` the time the library sees (expiry, trash retention, timestamps, sync).
+* `db.network` — `offline()`, `serverDown()`, `loseAnswers()`, `online()` for sync and `watchRemote`.
 * `db.settle()` — wait for `watch` streams instead of `Future.delayed`.
 * `db.issues`, `db.warnings`, `failOnWarnings: true` — check what the library reported.
 * On a phone or emulator (`integration_test`, the platform's SQLite instead of FFI): build with

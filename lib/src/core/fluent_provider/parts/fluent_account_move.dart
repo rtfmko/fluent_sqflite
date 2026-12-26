@@ -175,6 +175,8 @@ abstract final class FluentAccountMove {
                 row[sync.synced] = 0;
                 row[sync.changed] = now;
                 row[sync.mark] = _FluentCrudHelper._newMark();
+                // The version of a row of the other account says nothing to the server here.
+                if (t._serverVersion case final String version) row[version] = null;
               }
               inserts.insert(t.tableName.quotedIdentifier, row.quotedKeys);
               rowKeys[sourceKey] = t.rowKeyText(t._dartIdOf(row)!);
@@ -222,8 +224,9 @@ abstract final class FluentAccountMove {
       if (source.tables.contains(_outboxTable)) {
         if (byTable.isNotEmpty) await FluentLifecycleHooks.beforeUnsent?.call(byTable.values.first.dbName);
         int after = 0;
+        final Map<int, int> entryIds = {}; // source entry -> target entry, for the parents they wait for
         while (true) {
-          const String unsent = "WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending') AND id > ?";
+          const String unsent = "WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending', 'early') AND id > ?";
           final List<Map<String, Object?>> sizes = await source.db.rawQuery('SELECT id, LENGTH(CAST(payload AS BLOB)) AS bytes FROM $_outboxTable $unsent ORDER BY id LIMIT $_pageSize', [after]);
           if (sizes.isEmpty) break;
           int bytes = 0;
@@ -231,6 +234,7 @@ abstract final class FluentAccountMove {
           final List<Map<String, Object?>> page = await FluentOutboxCore.outboxRows(source.db, '$unsent AND id <= ? ORDER BY id', [after, last]);
           after = last;
           final Batch outbox = txn.batch();
+          final List<int> written = [];
           for (final Map<String, Object?> e in page) {
             final String table = e['tbl']! as String;
             final FluentProvider? t = byTable[table];
@@ -240,14 +244,15 @@ abstract final class FluentAccountMove {
             final String? rowKey = rowKeys.containsKey(sourceKey) ? rowKeys[sourceKey] : (t == null || t._keyIsMade ? null : sourceKey);
             // An event route the target account does not have (the sync engine knows its routes): nothing would send the
             // entry, and it would count as unsent for the target's sign-out drain.
-            final bool routeKnown = t != null && FluentOutboxCore.routedDbs.contains(t.dbName);
+            // A change recorded before auto sync started has no route yet: the target's routes decide about it.
+            final bool early = e['status'] == 'early';
+            final bool routeKnown = !early && t != null && FluentOutboxCore.routedDbs.contains(t.dbName);
             if (t == null || rowKey == null || (routeKnown && !(t._captures?.any((c) => c.route == e['route']) ?? false))) {
               droppedEntries++;
               continue;
             }
             String? payload = e['payload'] as String?;
-            if (payload != null) {
-              final Map<String, Object?> row = _decodeStoredRow(payload);
+            Map<String, Object?> inTarget(Map<String, Object?> row) {
               final List<String> keys = t.keyColumnNames.toList();
               final List<Object?>? key = plans[table]![t._valuesKey(keys, [for (final String c in keys) row[c]])]?.key;
               final Map<String, Object?> out = remapped(table, row);
@@ -256,16 +261,39 @@ abstract final class FluentAccountMove {
                   out[keys[i]] = key[i];
                 }
               }
-              payload = _encodeStoredRow(out);
+              return out;
+            }
+
+            if (payload != null && early) {
+              final ({Map<String, Object?>? old, Map<String, Object?>? now}) both = FluentEarlyChanges.rowsOf(payload);
+              payload = FluentEarlyChanges.payloadOf(both.old == null ? null : inTarget(both.old!), both.now == null ? null : inTarget(both.now!));
+            } else if (payload != null) {
+              payload = _encodeStoredRow(inTarget(_decodeStoredRow(payload)));
             }
             outbox.rawInsert(
-              "INSERT INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at, entry_key, payload, op) VALUES (?, 'event', ?, ?, 'pending', 0, ?, ?, ?, ?)",
-              [table, rowKey, e['route'], e['created_at'], e['entry_key'], payload, e['op']],
+              "INSERT INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at, entry_key, payload, op) VALUES (?, 'event', ?, ?, ?, 0, ?, ?, ?, ?)",
+              [table, rowKey, e['route'], early ? 'early' : 'pending', e['created_at'], e['entry_key'], payload, e['op']],
             );
+            written.add(e['id']! as int);
             entries++;
           }
-          await outbox.commit(noResult: true);
+          final List<Object?> ids = await outbox.commit();
+          for (int i = 0; i < written.length; i++) {
+            entryIds[written[i]] = ids[i]! as int;
+          }
         }
+        if (entryIds.isNotEmpty && source.tables.contains(_waitsTable)) {
+          final Batch waits = txn.batch();
+          for (final Map<String, Object?> w in await source.db.rawQuery('SELECT * FROM $_waitsTable')) {
+            final int? entry = entryIds[w['entry_id']];
+            final String key = w['row_key']! as String;
+            final Map<String, String?> rowKeys = entryKeys[w['tbl']] ?? const {};
+            final String? parent = rowKeys.containsKey(key) ? rowKeys[key] : key;
+            if (entry != null && parent != null) waits.rawInsert('INSERT OR IGNORE INTO $_waitsTable (entry_id, tbl, route, row_key) VALUES (?, ?, ?, ?)', [entry, w['tbl'], w['route'], parent]);
+          }
+          await waits.commit(noResult: true);
+        }
+        if (byTable.isNotEmpty && FluentOutboxCore.routedDbs.contains(byTable.values.first.dbName)) await FluentEarlyChanges.convert(txn, byTable.values);
       }
       await txn.insert(_syncMetaTable, {'key': marker, 'value': '$now'});
       return FluentMoveReport(moved: moved, merged: merged, kept: kept, entries: entries, droppedEntries: droppedEntries);

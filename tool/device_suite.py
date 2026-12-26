@@ -23,6 +23,7 @@ SKIP_FILES = ()
 # taken out of its area (the area wrapper has only the other files) and runs in the background group only.
 BACKGROUND_FILES = (
     'test/accounts/account_edges_test.dart',
+    'test/accounts/account_files_test.dart',
     'test/accounts/account_fixes_test.dart',
     'test/accounts/account_pool_test.dart',
     'test/accounts/account_worker_test.dart',
@@ -33,6 +34,7 @@ BACKGROUND_FILES = (
     'test/db/lifecycle_mutation_test.dart',
     'test/engine/background_databases_test.dart',
     'test/engine/engine_lifecycle_edges_test.dart',
+    'test/provider/sync/files_routes_test.dart',
     'test/provider/sync/sync_crash_fuzz_test.dart',
     'test/provider/sync/sync_crash_test.dart',
     'test/spaces/background_link_test.dart',

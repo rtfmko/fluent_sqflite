@@ -372,6 +372,16 @@ class FluentTransactionScope {
         .then(
           (result) {
             scope?.committed();
+            // Provider calls made inside [action] left their changes here: they belong to the task that runs [action],
+            // which publishes them with its own.
+            for (final (FluentTask task, FluentProvider provider, Object? _) in scope?.pendingEvents ?? const <(FluentTask, FluentProvider, Object?)>[]) {
+              FluentEngine.touch(provider, task.action, task.data is List ? task.data as List<Object?> : const []);
+            }
+            for (final (FluentTask _, FluentProvider _, List<FluentTouchedTable> tables) in scope?.pendingTouched ?? const <(FluentTask, FluentProvider, List<FluentTouchedTable>)>[]) {
+              for (final (FluentProvider provider, FluentDbAction action, List<Object?> items) in tables) {
+                FluentEngine.touch(provider, action, items);
+              }
+            }
             return result;
           },
           onError: (Object e, StackTrace s) {

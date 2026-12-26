@@ -219,11 +219,14 @@ extension _FluentDbAccountRemoval on FluentSpace {
       final List<FluentProvider>? providers = _groupedRegistry[g.dbNameOf(accountId)]?.all;
       if (providers == null || providers.isEmpty) continue;
       for (final FluentProvider p in providers) {
-        if (p is FluentSyncable) n += (await p.pendingWindow()).count;
+        if (p is FluentSyncable) {
+          final FluentPendingWindow w = await p.pendingWindow();
+          n += w.count + w.blocked;
+        }
       }
       n += await providers.first.bookkeeping((ex) async {
         if ((await ex.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__fluent_outbox'")).isEmpty) return 0;
-        return Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM __fluent_outbox WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending')")) ?? 0;
+        return Sqflite.firstIntValue(await ex.rawQuery("SELECT COUNT(*) FROM __fluent_outbox WHERE kind = 'event' AND status IN ('pending', 'failed', 'sending', 'early')")) ?? 0;
       }, write: false);
     }
     return n;
@@ -514,7 +517,7 @@ extension _FluentDbAccountRemoval on FluentSpace {
 
   /// Whether a database file of [accountId], or a side file of one, exists.
   Future<bool> _anyFileOf(String accountId) async => (await _accountFiles(accountId)).any(
-    (path) => ['', ..._FluentDbAccounts._sideFiles].any((part) => File('$path$part').existsSync()),
+    (path) => ['', ..._FluentDbAccounts._sideFiles].any((part) => File('$path$part').existsSync()) || Directory('$path${FluentFileFolder.suffix}').existsSync(),
   );
 
   /// The database files of [accountId] paired with those of [key], per account group kept in a file.

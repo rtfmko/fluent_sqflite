@@ -38,10 +38,10 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     int maxDepth = 1,
     Object? tag,
     bool committedOnly = false,
-  }) =>
+  }) {
       // Future.sync: an error while the task is built (a provider that is not registered) fails the Future, it never
       // throws at the call. The task is still queued synchronously, so the call order is kept.
-      Future.sync(
+      Future<R> task() => Future.sync(
         () => FluentDbInternals.executeTask<T, R>(
           provider: this,
           task: FluentTask(
@@ -55,9 +55,20 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
             maxDepth: relations == FluentLoad.none ? 0 : math.max(1, maxDepth),
             ignoreLazy: relations == FluentLoad.all,
             committedOnly: committedOnly,
+            origin: Zone.current[FluentEngine.originKey],
           ),
         ),
       );
+    final FluentOnlineGate? gate = _onlineGate;
+    if (gate == null) return task();
+    // What the gate reads and writes itself is about live rows; only the call keeps its trash scope.
+    final _TrashScope scope = _TrashScope.current;
+    if (_onlineReads.contains(action)) return FluentOnlineGate._isLocal ? task() : _TrashScope.live.run(gate.read).then((_) => task());
+    if (_onlineWrites.contains(action) && Zone.current[FluentOnlineGate._localKey] == null && Zone.current[FluentEngine.libraryCall] == null) {
+      return _TrashScope.live.run(() => gate.write(() => scope.run(task)));
+    }
+    return task();
+  }
 
   /// SQL expression of the current time in epoch milliseconds: SQLite's clock, or the replaced test clock.
   static String get _sqlNow => FluentClock.isReplaced ? '${FluentClock.millis}' : _sqlNowMs;
@@ -84,16 +95,19 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   /// server ([synced]) marks the row synced. Empty for providers without sync.
   ///
   /// A local change also sets `sync_changed_at` when the row had nothing waiting (SQLite reads the old values for every
-  /// assignment of one `UPDATE`): the time the oldest unsent change was made, in the same statement.
+  /// assignment of one `UPDATE`): the time the oldest unsent change was made, in the same statement. A row the server
+  /// refused (a negative time) starts anew with the change.
   /// It also sets a new `sync_mark` (a random number per row): the idempotency key of this change and no other, also when
   /// an older copy of the file was put back and the versions count again from there.
+  /// A change received from the server takes the mark of a full load away: the row was received ([FluentFullLoad]).
   List<String> _versionSet({required bool synced}) {
     final ({String version, String synced, String changed, String mark})? c = _syncColumns;
     if (c == null) return const [];
     final String v = c.version.quotedIdentifier;
     final String s = c.synced.quotedIdentifier;
     final String at = c.changed.quotedIdentifier;
-    return synced ? ['$s = $v'] : ['$at = CASE WHEN $v > $s THEN $at ELSE $_sqlNow END', '$v = $v + 1', '${c.mark.quotedIdentifier} = random() & $_markMask'];
+    final String mark = c.mark.quotedIdentifier;
+    return synced ? ['$s = $v', '$mark = NULLIF($mark, $_unseenMark)'] : ['$at = CASE WHEN $v > $s AND $at >= 0 THEN $at ELSE $_sqlNow END', '$v = $v + 1', '$mark = random() & $_markMask'];
   }
 
   /// `UPDATE` of [set] (+ [extra] SQL assignments, e.g. [FluentUpdate]s) on the rows matching [where].
@@ -111,10 +125,11 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
   bool get _capturesWrites => _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0;
 
   /// Updates [set] (and the [computed] SQL assignments) on the rows matching [where], keeping the sync versions (see
-  /// [_versionSet]).
-  Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const []}) async {
-    if (!synced && _capturesWrites) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed));
+  /// [_versionSet]). [kept]: the caller kept the server version of the rows already ([FluentServerRows]).
+  Future<int> _setRows(DatabaseExecutor ex, Map<String, Object?> set, FluentFilter where, {bool synced = false, List<String> computed = const [], bool kept = false}) async {
+    if (!synced && _capturesWrites) return _capturing(ex, where, () => _setRows(ex, set, where, computed: computed, kept: kept));
     if (!synced && _syncColumns != null) await _announceUnsent();
+    if (!synced && !kept && _keepsServer) await _keepBefore(ex, where);
     if (FluentProviderInternals.pagedReadsOn) _learnRowSizes([set], whole: false);
     final List<String> extra = [...computed, ..._versionSet(synced: synced)];
     Future<int> update(FluentFilter rows) {
@@ -454,6 +469,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
     final ({String created, String updated})? times = _timestampColumns;
     if (times != null) set.putIfAbsent(times.updated, _now);
 
+    if (_keepsServer) await _keepBefore(ex, where); // with the tags as they are now
     const String meta = _metadataColumn;
     if (tableColumns.contains(meta)) {
       // Rows whose stored tags change: with new tags every row carrying metadata, otherwise only rows whose tags name
@@ -467,7 +483,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
       final List<String> columns = [...keyColumnNames, meta].quotedAll;
       // A plain update (no new tags, no event capture, one statement) goes to SQLite together with this read: one
       // round trip instead of two. The read is first in the batch, so it sees the rows before the update.
-      if (tags.isEmpty && !_capturesWrites && _setsInOneStatement(set, where, computed)) {
+      if (tags.isEmpty && !_capturesWrites && !_keepsServer && _setsInOneStatement(set, where, computed)) {
         if (_syncColumns != null) await _announceUnsent();
         final Batch first = ex.batch()..query(tableName.quotedIdentifier, columns: columns, where: tagged.whereClause, whereArgs: _sqlArgs(tagged.whereArgs));
         _addSet(first, set, where, computed);
@@ -482,7 +498,7 @@ extension _FluentCrudHelper<T extends FluentStorable> on FluentProvider<T> {
         await ex.update(tableName.quotedIdentifier, {meta: jsonEncode(tags)}.quotedKeys, where: untagged.whereClause, whereArgs: _sqlArgs(untagged.whereArgs));
       }
     }
-    return _setRows(ex, set, where, computed: computed);
+    return _setRows(ex, set, where, computed: computed, kept: true);
   }
 
   /// Writes the type tags of [rows] (key and metadata, as read before the update) with the tags of the [updated]

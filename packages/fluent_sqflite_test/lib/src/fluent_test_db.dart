@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fluent_test_clock.dart';
+import 'fluent_test_network.dart';
 
 /// A database for tests, opened the way an app opens it (`FluentDb.init` with one group), plus what tests need:
 /// a [clock] to move, [settle] to wait for streams, the [issues] the library raised, and [restart] for migrations.
@@ -49,6 +50,9 @@ class FluentTestDb {
 
   /// The time the library sees; moved only when the test asks, back to the real time on [close].
   final FluentTestClock clock = FluentTestClock();
+
+  /// The network the sync callbacks of the test see: working, until the test breaks it; whole again on [close].
+  final FluentTestNetwork network = FluentTestNetwork();
 
   final List<FluentIssue> _issues = [];
   StreamSubscription<FluentIssue>? _issueListener;
@@ -194,7 +198,12 @@ class FluentTestDb {
     await _issueListener?.cancel();
     _issueListener = null;
     clock.reset();
-    if (persistent && !keepFile) await databaseFactory.deleteDatabase('${await getDatabasesPath()}/$name.db');
+    network.reset();
+    if (persistent && !keepFile) {
+      final String path = '${await getDatabasesPath()}/$name.db';
+      await databaseFactory.deleteDatabase(path);
+      FluentFileFolder.deleteOf(path);
+    }
     final List<FluentIssue> raised = warnings;
     if (failOnWarnings && raised.isNotEmpty) {
       _issues.clear();

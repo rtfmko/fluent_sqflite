@@ -533,6 +533,47 @@ void main() {
       onPull: (request) async => FluentPullResult<Post>(cursor: request.account),
     );
     expect(routed.name, 'state:Post');
+    // doc/sync.md, "Fresh rows on a screen" and "Offline first or online only".
+    final FluentRoute fresh = FluentRoute.state<Post>(onPull: (r) async => const FluentPullResult<Post>(), refreshAfter: const Duration(minutes: 5), mode: FluentTableMode.onlineOnly);
+    expect(fresh.name, 'state:Post');
+    void atRunTime(FluentAutoSync sync) => sync
+      ..setRefreshAfter<Post>(const Duration(hours: 1))
+      ..setMode<Post>(FluentTableMode.offlineFirst);
+    expect(atRunTime, isA<Function>());
+    // doc/sync.md, "Merging field by field" and "Live data from the server".
+    final FluentRoute merging = FluentRoute.state<Post>(onPull: (r) async => const FluentPullResult<Post>(), conflicts: const FluentConflictPolicy.mergeFields(serverWins: true));
+    expect(merging.name, 'state:Post');
+    // doc/sync.md, "Row versions" and "The server starts over": both optional for the server.
+    expect(const FluentTableConfig(serverVersion: 'rev').serverVersion, 'rev');
+    final FluentRoute versioned = FluentRoute.state<Post>(
+      onPush: (batch) async {
+        final List<Object?> sent = [
+          for (final Post p in batch.changed) {'title': p.title, 'key': batch.idempotencyKey(p), 'earlier': batch.earlierKeys(p)},
+          for (int i = 0; i < batch.deletedKeys.length; i++) {'key': batch.deletedIdempotencyKeys[i], 'rev': batch.deletedVersions[i], 'earlier': batch.deletedEarlierKeys[i]},
+        ];
+        return FluentPushResult.accepted(conflicts: sent.isEmpty ? [Post(title: 'newer')] : const [], deletedConflicts: const [7]);
+      },
+      onPull: (request) async => request.since == null ? const FluentPullResult() : const FluentPullResult.startOver(),
+    );
+    expect(versioned.name, 'state:Post');
+    Future<bool> message(Map<String, Object?> m, String userId) async => (await FluentDb.applyLive<Post>(
+      items: [for (final Object? t in m['changed']! as List) Post(title: '$t')],
+      deletedKeys: (m['deleted']! as List).cast<Object>(),
+      serverTime: DateTime.parse(m['at']! as String),
+      account: userId,
+    )).isSuccess;
+    expect(message, isA<Function>());
+    Future<void> screen() async {
+      FluentDb.watch<Post>(orderBy: 'id', refreshAfter: const Duration(seconds: 30));
+      if (!(await FluentDb.refresh<Post>()).isSuccess) return;
+      try {
+        await FluentDb.save(Post(title: 'x'));
+      } on FluentException catch (e) {
+        expect(e.code, FluentErrorCode.offline);
+      }
+    }
+
+    expect(screen, isA<Function>());
     expect(await FluentReachability.check(() async => throw StateError('down')).probe(), isFalse);
     expect(const FluentSendResult.rejected('bad').kind, FluentSendOutcome.rejected);
     // doc/sync.md, the sync skill: the status of your own client.
@@ -540,6 +581,21 @@ void main() {
     expect(FluentSendResult.fromStatus(429, retryAfter: const Duration(seconds: 3)).after, const Duration(seconds: 3));
     expect(FluentSendResult.fromStatus(422).kind, FluentSendOutcome.rejected);
     expect(() => FluentSendResult.fromStatus(401), throwsA(isA<FluentSyncException>()));
+  });
+
+  test('offline examples (sync guide, sync and testing skills)', () async {
+    expect(const FluentTableConfig(queueBeforeSync: true).queueBeforeSync, isTrue);
+    const FluentPushResult<Post> answer = FluentPushResult.accepted(rejected: [7], reasons: {8: 'title is empty'});
+    expect((answer.rejected.length, answer.reasons[8]), (1, 'title is empty'));
+    final FluentRoute journal = FluentRoute.event<Post>('journal', when: (o, n) => true, collapse: false, waitForParents: false, send: FluentSend.one((e) async => const FluentSendResult.sent()));
+    expect(journal.waitForParents, isFalse);
+    // Compiled only: Post does not sync here, the calls answer with nothing and a hint.
+    final List<FluentRejectedChange<Post>> refused = await FluentDb.rejectedChanges<Post>();
+    expect([for (final FluentRejectedChange<Post> r in refused) '${r.model.id} ${r.reason} ${r.rejectedAt} ${r.isNew}'], isEmpty);
+    expect((await FluentDb.retryRejected<Post>(keys: [7]), await FluentDb.dropRejected<Post>(7)), (0, false));
+    db.network.offline(calls: 1);
+    final FluentRemoteEvent<Post> event = await posts.watchRemote(fetch: () async => const FluentRemoteResponse<Post>([]), keepWatching: false).last;
+    expect((event.phase, db.network.failed, db.network.reached), (FluentRemotePhase.failed, 1, 0));
   });
 
   test('analyzer examples (performance guide, troubleshooting skill)', () async {
@@ -907,6 +963,53 @@ void main() {
     await one.save(Post(id: 9, title: 'Bob'));
     expect((await one.findFirst())!.id, 9);
     await db.close();
+  });
+
+  test('sync.md / sync skill: an urgent route and one that waits for Wi-Fi', () async {
+    final PostProvider posts = PostProvider();
+    await db.open([posts]);
+    final List<String> calls = [];
+    FluentRoute route(String name, {int priority = 0, bool heavy = false}) => FluentRoute.event<Post>(name, when: (old, now) => now != null, priority: priority, sendUnmeteredOnly: heavy, send: FluentSend.ok((e) async => calls.add(name)));
+    final FluentAutoSync sync = await FluentDb.autoSync(() => FluentSyncSetup(groups: const [], maxConcurrency: 1, routes: [route('photos', heavy: true), route('clicks', priority: -10), route('status', priority: 10)], unmetered: () => true));
+    addTearDown(sync.stop);
+    db.network.mobileData();
+    await posts.save(Post(title: 'a'));
+    await sync.syncNow();
+    expect(calls, ['status', 'clicks']);
+    expect((sync.current.waitingForUnmetered, (await sync.stats()).waitingForUnmetered), (1, 1));
+    db.network.wifi();
+    await sync.syncNow();
+    expect(calls.last, 'photos');
+  });
+
+  test('sync.md / sync skill: a photo goes before its row', () async {
+    final PostProvider posts = PostProvider();
+    await db.open([posts]);
+    final File picked = File('${Directory.systemTemp.createTempSync('picked_').path}/a.jpg')..writeAsStringSync('photo');
+    addTearDown(() => picked.parent.deleteSync(recursive: true));
+    final List<String> calls = [];
+    final FluentAutoSync sync = await FluentDb.autoSync(
+      () => FluentSyncSetup(
+        groups: const [],
+        routes: [
+          FluentRoute.event<Post>(
+            'photos',
+            when: (old, now) => now != null,
+            send: FluentSend.ok((e) async => calls.add('row ${e.model!.title}')),
+            onUpload: (FluentUpload f) async {
+              calls.add('file ${f.table} ${f.rowKey} ${f.length}');
+              return 'https://files/${f.key}';
+            },
+          ),
+        ],
+      ),
+    );
+    addTearDown(sync.stop);
+    await posts.save(Post(id: 1, title: await posts.keepFile(picked.path)));
+    await sync.syncNow();
+    expect(calls, ['file ${posts.tableName} 1 5', startsWith('row https://files/')]);
+    expect((await posts.fileOf((await posts.findById(1))!.title))!.readAsStringSync(), 'photo');
+    expect((await sync.stats()).files, 1);
   });
 
   test('spaces.md: FluentSpace, space:, addGroups and addProviders', () async {

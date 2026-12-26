@@ -277,7 +277,10 @@ extension _FluentEngineMaintenance on FluentEngine {
   Future<void> _clearTables(Database db, String dbName) => db.transaction((txn) => _emptyTables(txn, dbName));
 
   /// Empties every user table and the sync bookkeeping through [txn] (see [_clearDatabase]).
-  Future<void> _emptyTables(DatabaseExecutor txn, String dbName) async {
+  Future<void> _emptyTables(DatabaseExecutor txn, String dbName) => FluentProviderInternals.resettingRows(txn, dbName, () => _emptyEach(txn, dbName));
+
+  /// The body of [_emptyTables].
+  Future<void> _emptyEach(DatabaseExecutor txn, String dbName) async {
       {
         // `_` is a wildcard in LIKE: escape it, or user tables like "myfluent_items" would be skipped. Android's own
         // table (the locale of the file) belongs to the platform, not to the app's data.
@@ -323,10 +326,14 @@ extension _FluentEngineMaintenance on FluentEngine {
           );
         }
         // An emptied synced table is pulled in full again, and watchRemote fetches again.
-        for (final String bookkeeping in const ['__fluent_sync_state', '__fluent_fetch_state', '__fluent_tombstones', '__fluent_outbox']) {
+        for (final String bookkeeping in const ['__fluent_sync_state', '__fluent_fetch_state', '__fluent_tombstones', '__fluent_outbox', '__fluent_live', '__fluent_files']) {
           if ((await txn.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [bookkeeping])).isNotEmpty) {
             await txn.delete(bookkeeping.quotedIdentifier);
           }
+        }
+        // The rows with an empty key stay: they mark the tables that keep server versions.
+        if ((await txn.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__fluent_sync_base'")).isNotEmpty) {
+          await txn.rawDelete("DELETE FROM __fluent_sync_base WHERE row_key <> ''");
         }
       }
   }

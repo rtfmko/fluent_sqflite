@@ -108,6 +108,8 @@ extension _FluentDbAccountMove on FluentSpace {
         await _runDbHooks(_hooks.beforeCloseDatabase, db);
       }
       for (final FluentAccountGroup g in groups) {
+        // Files first: a row in the target never names one that is not there.
+        await providers(to, g).first.takeFilesOf(providers(from, g).first);
         report += await FluentAccountMove.moveGroup(from: providers(from, g), to: providers(to, g), marker: marker, conflicts: conflicts);
         written++;
       }

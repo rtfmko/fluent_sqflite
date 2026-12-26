@@ -164,14 +164,15 @@ void main() {
       expect(await items.pendingChanges(), 0);
     });
 
-    test('rows edited while a push runs and refused rows wait for the next sync; nothing is lost', () async {
+    test('rows edited while a push runs wait for the next sync, refused rows for the app; nothing is lost', () async {
       await items.saveAll([for (int i = 1; i <= 30; i++) Item(id: i, name: 'n$i')]);
       int call = 0;
       await items.syncWithServer(strategy: FluentSyncStrategy.push, batchSize: 10, onPush: (b) async {
         if (call++ == 0) await items.save(Item(id: 2, name: 'edited during the push'));
         return FluentPushResult.accepted(rejected: [if (call == 2) 15]);
       });
-      expect(await items.pendingChanges(), 2, reason: 'the edit of 2 and the refused 15');
+      expect((await items.pendingChanges(), (await items.rejectedChanges()).single.model.id), (1, 15), reason: 'the edit of 2, and the refused 15');
+      await items.retryRejected(keys: [15]);
       await items.syncWithServer(strategy: FluentSyncStrategy.push, batchSize: 10, onPush: (b) async => const FluentPushResult.accepted());
       expect(await items.pendingChanges(), 0);
     });
@@ -236,12 +237,12 @@ void main() {
       expect(e['waited_ms'], const Duration(minutes: 1).inMilliseconds);
     });
 
-    test('a row refused by the server is recorded as failed (rejected), the others as sent', () async {
+    test('a row refused by the server is recorded as dead (rejected), the others as sent', () async {
       await items.saveAll([Item(id: 1, name: 'a'), Item(id: 2, name: 'b')]);
       await items.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => const FluentPushResult.accepted(rejected: [2]));
       final Map<Object?, Map<String, Object?>> byKey = {for (final Map<String, Object?> e in await records(items)) e['row_key']: e};
       expect(byKey['1']!['status'], 'sent');
-      expect(byKey['2']!['status'], 'failed');
+      expect(byKey['2']!['status'], 'dead');
       expect('${byKey['2']!['last_error']}', contains('rejected'));
     });
 

@@ -54,10 +54,11 @@ abstract base class _FluentCalls {
     FluentLoad relations = FluentLoad.eager,
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
-  }) => FluentDb.watch<T>(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, account: _account, space: _space);
+    Duration? refreshAfter,
+  }) => FluentDb.watch<T>(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, refreshAfter: refreshAfter, account: _account, space: _space);
 
   /// [FluentDb.watchById] in this place.
-  Stream<T?> watchById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy()}) => FluentDb.watchById<T>(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, account: _account, space: _space);
+  Stream<T?> watchById<T extends FluentStorable>(Object? id, {bool includeExpired = false, FluentLoad relations = FluentLoad.eager, int maxDepth = 1, ExecutionPolicy policy = const ExecutionPolicy(), Duration? refreshAfter}) => FluentDb.watchById<T>(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, refreshAfter: refreshAfter, account: _account, space: _space);
 
   /// [FluentDb.findFirst] in this place.
   Future<T?> findFirst<T extends FluentStorable>({
@@ -162,7 +163,7 @@ abstract base class _FluentCalls {
   }) => FluentDb.aggregate<T>(values: values, groupBy: groupBy, where: where, having: having, orderBy: orderBy, limit: limit, includeExpired: includeExpired, policy: policy, account: _account, space: _space);
 
   /// [FluentDb.watchValue] in this place.
-  Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const []}) => FluentDb.watchValue<T, R>(query, alsoOn: alsoOn, account: _account, space: _space);
+  Stream<R> watchValue<T extends FluentStorable, R>(Future<R> Function() query, {List<Type> alsoOn = const [], Duration? refreshAfter}) => FluentDb.watchValue<T, R>(query, alsoOn: alsoOn, refreshAfter: refreshAfter, account: _account, space: _space);
 
   /// [FluentDb.rawQuery] in this place.
   Future<List<Map<String, dynamic>>> rawQuery<T extends FluentStorable>(String sql, {List<Object?>? arguments, ExecutionPolicy policy = const ExecutionPolicy()}) => FluentDb.rawQuery<T>(sql, arguments: arguments, policy: policy, account: _account, space: _space);
@@ -271,11 +272,18 @@ abstract base class _FluentCalls {
   /// [FluentDb.detach] in this place.
   Future<void> detach<T extends FluentRelations>(T item, String name, List<FluentStorable> related) => FluentDb.detach<T>(item, name, related, account: _account, space: _space);
 
+  /// [FluentDb.keepFile] in this place.
+  Future<String> keepFile<T extends FluentStorable>(String path) => FluentDb.keepFile<T>(path, account: _account, space: _space);
+
+  /// [FluentDb.fileOf] in this place.
+  Future<File?> fileOf<T extends FluentStorable>(String? value) => FluentDb.fileOf<T>(value, account: _account, space: _space);
+
   /// [FluentDb.syncWithServer] in this place.
   Future<FluentSyncResult<T>> syncWithServer<T extends FluentStorable>({
     FluentSyncStrategy strategy = FluentSyncStrategy.full,
     Future<FluentPushResult<T>> Function(FluentSyncBatch<T> batch)? onPush,
     Future<FluentPullResult<T>> Function(FluentPullRequest request)? onPull,
+    Future<String> Function(FluentUpload upload)? onUpload,
     FluentFilter? where,
     int? batchSize = 500,
     FluentConflictPolicy<T> conflicts = const FluentConflictPolicy.keepLocal(),
@@ -283,13 +291,34 @@ abstract base class _FluentCalls {
     FluentRelationSyncMode? relationSync,
     int retries = 0,
     Duration retryDelay = const Duration(seconds: 1),
-  }) => FluentDb.syncWithServer<T>(strategy: strategy, onPush: onPush, onPull: onPull, where: where, batchSize: batchSize, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, retries: retries, retryDelay: retryDelay, account: _account, space: _space);
+  }) => FluentDb.syncWithServer<T>(strategy: strategy, onPush: onPush, onPull: onPull, onUpload: onUpload, where: where, batchSize: batchSize, conflicts: conflicts, remoteDeletes: remoteDeletes, relationSync: relationSync, retries: retries, retryDelay: retryDelay, account: _account, space: _space);
+
+  /// [FluentDb.refresh] in this place.
+  Future<FluentSyncResult<T>> refresh<T extends FluentStorable>() => FluentDb.refresh<T>(account: _account, space: _space);
+
+  /// [FluentDb.applyLive] in this place.
+  Future<FluentSyncResult<T>> applyLive<T extends FluentStorable>({
+    List<T> items = const [],
+    List<Object> deletedKeys = const [],
+    DateTime? serverTime,
+    FluentConflictPolicy<T>? conflicts,
+    FluentRemoteDeleteBehavior? remoteDeletes,
+  }) => FluentDb.applyLive<T>(items: items, deletedKeys: deletedKeys, serverTime: serverTime, conflicts: conflicts, remoteDeletes: remoteDeletes, account: _account, space: _space);
 
   /// [FluentDb.watchSyncStatus] in this place.
   Stream<FluentSyncStatus> watchSyncStatus<T extends FluentStorable>() => FluentDb.watchSyncStatus<T>(account: _account, space: _space);
 
   /// [FluentDb.pendingChanges] in this place.
   Future<int> pendingChanges<T extends FluentStorable>({FluentFilter? where}) => FluentDb.pendingChanges<T>(where: where, account: _account, space: _space);
+
+  /// [FluentDb.rejectedChanges] in this place.
+  Future<List<FluentRejectedChange<T>>> rejectedChanges<T extends FluentStorable>() => FluentDb.rejectedChanges<T>(account: _account, space: _space);
+
+  /// [FluentDb.retryRejected] in this place.
+  Future<int> retryRejected<T extends FluentStorable>({List<Object>? keys}) => FluentDb.retryRejected<T>(keys: keys, account: _account, space: _space);
+
+  /// [FluentDb.dropRejected] in this place.
+  Future<bool> dropRejected<T extends FluentStorable>(Object key, {T? server}) => FluentDb.dropRejected<T>(key, server: server, account: _account, space: _space);
 
   /// [FluentDb.watchRemote] in this place.
   Stream<FluentRemoteEvent<T>> watchRemote<T extends FluentStorable>({

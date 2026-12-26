@@ -26,7 +26,12 @@ final Map<String, Future<FluentSendResult> Function(String status)> server = {};
 final List<String> sent = [], called = [];
 int inFlight = 0, mostInFlight = 0;
 
+/// The spaces whose changes go on an unmetered network only, and whether the network is one.
+final Set<String> heavy = {};
+bool unmetered = false;
+
 FluentSyncSetup setupOf(String space) => FluentSyncSetup(
+  unmetered: () => unmetered,
   groups: [FluentGroup(dbKey: FluentDbKey('box'), providerList: [OrderProvider()])],
   stableFor: Duration.zero,
   routes: [
@@ -40,7 +45,7 @@ FluentSyncSetup setupOf(String space) => FluentSyncSetup(
       } finally {
         inFlight--;
       }
-    }), window: const FluentWindow(quiet: Duration(hours: 1), maxWait: Duration(hours: 1), maxItems: 1000)),
+    }), window: const FluentWindow(quiet: Duration(hours: 1), maxWait: Duration(hours: 1), maxItems: 1000), sendUnmeteredOnly: heavy.contains(space)),
   ],
 );
 
@@ -94,7 +99,7 @@ class FakeWaker implements FluentBackgroundWaker {
 
   @override
   Future<void> waitForPending(Duration after, FluentWakeRules rules) async {
-    log.add('pending ${after.inMinutes}');
+    log.add('pending ${after.inMinutes}${rules.unmeteredOnly ? ' wifi' : ''}${rules.requiresBatteryNotLow ? ' battery' : ''}');
     if (failsWith != null) throw failsWith!;
     await hangs?.future;
     set = true;
@@ -157,6 +162,8 @@ void main() {
     sent.clear();
     called.clear();
     ran.clear();
+    heavy.clear();
+    unmetered = false;
     job = null;
     inFlight = mostInFlight = 0;
     BackgroundTimes.current = quick;
@@ -840,6 +847,75 @@ void main() {
       server.clear();
       await run();
       expect(waker.log, ['cancel']);
+    });
+
+    group('changes for an unmetered network (sendUnmeteredOnly)', () {
+      Future<void> registerHeavy() async {
+        heavy.add('pack_a');
+        await writes('pack_a');
+        await register('pack_a', wake: FluentWake.whenPending);
+      }
+
+      test('only they are left: the task succeeds and one that waits for an unmetered network is set', () async {
+        await registerHeavy();
+        expect(await run(kind: 'pending'), isTrue);
+        expect(sent, isEmpty);
+        expect(waker.log, ['pending 15 wifi']);
+        expect((await status('pack_a'))!.lastOutcome, FluentBackgroundOutcome.done);
+      });
+
+      test('that task sends them on an unmetered network and sets nothing', () async {
+        await registerHeavy();
+        unmetered = true;
+        expect(await run(kind: 'unmetered'), isTrue);
+        expect(sent, ['pack_a:x']);
+        expect(waker.log, isEmpty);
+      });
+
+      test('that task on a network the app calls metered is tried again', () async {
+        await registerHeavy();
+        expect(await run(kind: 'unmetered'), isFalse);
+      });
+
+      test('something else waits too: no task for an unmetered network, the usual one is tried again', () async {
+        await registerHeavy();
+        await writes('pack_b');
+        await register('pack_b', wake: FluentWake.whenPending);
+        server['pack_b'] = (_) async => const FluentSendResult.retryLater(after: Duration(minutes: 1));
+        expect(await run(kind: 'pending'), isFalse);
+        expect(waker.log, isEmpty);
+      });
+
+      test('the battery rule of the app stays on it', () async {
+        await registerHeavy();
+        await const BackgroundList().setRules(const FluentWakeRules(requiresBatteryNotLow: true));
+        await run(kind: 'pending');
+        expect(waker.log, ['pending 15 wifi battery']);
+      });
+
+      test('a run that ends while only they wait: the open app does not set the usual task again, a new write does', () async {
+        await ready();
+        await registerHeavy();
+        await run(kind: 'pending');
+        final List<String> before = [...waker.log];
+        FluentBackgroundLink.onRunEnds!();
+        await Future<void>.delayed(const Duration(seconds: 4)); // the app looks 3 s after the run ended
+        expect(waker.log, before, reason: 'else it would wake a worker again and again for changes it cannot send');
+        await writes('pack_a', ['y']);
+        await until(() => waker.log.length > before.length);
+        expect(waker.log.last, 'pending 15');
+      });
+
+      test('where one task does everything (iOS) it stays while they wait, and is cancelled once they went', () async {
+        FluentBackgroundSync.waker = waker = FakeWaker(pendingEndsItself: false);
+        await registerHeavy();
+        await run();
+        expect(waker.log, isEmpty);
+        unmetered = true;
+        await run();
+        expect(sent, ['pack_a:x']);
+        expect(waker.log, ['cancel']);
+      });
     });
 
     test('a write while a run ends sets the task once the run is over', () async {

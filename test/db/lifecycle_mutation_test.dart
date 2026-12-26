@@ -332,6 +332,28 @@ void main() {
   });
 
   group('deleteDatabases', () {
+    test('a close that takes longer than a frame: watchers do not keep the deleted rows', () async {
+      final String n = name('slow');
+      final DynamicProvider p = items('slow_items');
+      await FluentDb.init([FluentGroup(dbKey: FluentDbKey(n), providerList: [p])]);
+      await p.save(p.row({'t': 'x'}));
+      final List<int> sizes = [];
+      final StreamSubscription<List<DynamicModel>> sub = p.watch().listen((rows) => sizes.add(rows.length));
+      addTearDown(sub.cancel);
+      for (int k = 0; k < 500 && sizes.isEmpty; k++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(sizes, [1]);
+      Future<void> slow() => Future<void>.delayed(const Duration(milliseconds: 200));
+      FluentLifecycleHooks.beforeClose.add(slow);
+      addTearDown(() => FluentLifecycleHooks.beforeClose.remove(slow));
+      await FluentDb.deleteDatabases();
+      for (int k = 0; k < 100 && sizes.last != 0; k++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(sizes.last, 0, reason: '$sizes');
+    });
+
     test('watchers are told the tables are empty', () async {
       final String n = name('watch');
       final DynamicProvider p = items('watch_items');

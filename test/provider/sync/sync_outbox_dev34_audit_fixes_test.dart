@@ -99,7 +99,7 @@ void main() {
       expect((await waiting()).where((s) => s.startsWith('c:')), isEmpty);
       await sync!.syncNow();
       expect(sent.where((s) => s.startsWith('c:')), isEmpty);
-      expect(sent, ['all:1:insert', 'all:1:update', 'all:1:delete'], reason: 'a route without coalesce sends every change');
+      expect(sent, isEmpty, reason: 'nor of a route without coalesce: the server never heard of the row');
     });
 
     test('a sent row: update + update is one update, update + delete is a delete', () async {

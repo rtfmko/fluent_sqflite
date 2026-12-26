@@ -34,14 +34,21 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
         );
         final int far = now + math.max(setup.leaseFor.inMilliseconds * 2, FluentManualClaim.clockWrongAfter.inMilliseconds);
         int n = app || _lookedAt.containsKey(e.key) ? await set('owner = ?', [owner]) : await set('owner = ? OR alive_until <= ? OR alive_until > ?', [owner, now, far]);
-        if (n == 0 && app) {
-          final bool worker = (await ex.rawQuery('SELECT kind FROM $_ownerTable WHERE id = 1')).first['kind'] == FluentSyncRunner.worker.name;
-          n = await set("alive_until <= ? OR alive_until > ? OR kind = 'app'", [now, far]);
-          if (n > 0 && worker) FluentSyncEngine._tookBack(e.key);
+        String holder = owner;
+        if (n == 0) {
+          final Map<String, Object?> row = (await ex.rawQuery('SELECT owner, kind FROM $_ownerTable WHERE id = 1')).first;
+          holder = row['owner']! as String;
+          if (app) n = await set("alive_until <= ? OR alive_until > ? OR kind = 'app'", [now, far]);
+          // Its process is gone: nobody sends under this claim any more, no need to wait for its end.
+          if (n == 0 && !_lookedAt.containsKey(e.key) && FluentSyncProcess.isGone(holder, e.value.db.path)) n = await set('owner = ?', [holder]);
+          if (n > 0 && app && row['kind'] == FluentSyncRunner.worker.name) FluentSyncEngine._tookBack(e.key);
         }
-        if (n > 0) return null;
+        if (n > 0) {
+          if (!_lookedAt.containsKey(e.key)) await _freeLeases(ex, e.value.db.path, now);
+          return null;
+        }
         if (app) await ex.rawUpdate('UPDATE $_ownerTable SET wanted = 1 WHERE id = 1 AND owner <> ?', [owner]);
-        return (await ex.rawQuery('SELECT owner FROM $_ownerTable WHERE id = 1')).first['owner']! as String;
+        return holder;
       }, write: true);
       if (holder == null) {
         any = _held = true;
@@ -57,6 +64,18 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
     _onlyManual = !app && !any && !autoSync;
     if (all || (any && !app)) _claimedAt = now;
     return app ? all : any && !autoSync;
+  }
+
+  /// The first claim of a database: entries that executors of ended processes were sending go again now (with the same
+  /// keys), not when their leases run out.
+  Future<void> _freeLeases(DatabaseExecutor ex, String path, int now) async {
+    // The states as the index `__fluent_outbox_retry` names them: only waiting retries and entries in flight are read.
+    final List<Map<String, Object?>> leases = await ex.rawQuery("SELECT DISTINCT lease_owner FROM $_outbox WHERE kind = 'event' AND status IN ('failed', 'sending') AND lease_until >= ?", [now]);
+    for (final Map<String, Object?> r in leases) {
+      final String? holder = r['lease_owner'] as String?;
+      if (holder == owner || !FluentSyncProcess.isGone(holder, path)) continue;
+      await ex.rawUpdate("UPDATE $_outbox SET lease_until = 0 WHERE kind = 'event' AND status = 'sending' AND lease_owner = ?", [holder]);
+    }
   }
 
   /// A worker: notes the databases the app wants back (its request in the claim row, another owner in it, or the app
@@ -163,13 +182,19 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
   // ---------------------------------------------------------------------------------------------------------------
 
   Future<({int sent, int failed, int dead, int pulled, _Failure? failure, String? error})> _runState(_Route r, FluentStateRoute<FluentStorable> route, _Connection net, {required bool force, int? deadline}) async {
-    final ({int count, int oldest, int newest}) w = await r.provider.pendingWindow();
+    final FluentPendingWindow w = await r.provider.pendingWindow();
+    final Future<Object?>? loading = r.loading;
+    if (loading != null) await loading; // a load of a screen: its rows are this run's too
     final int now = FluentClock.millis;
-    final bool push = route.pushes && w.count > 0 && (force || FluentSyncEngine._due(route.window, w.count, w.oldest, w.newest, now));
-    final Duration? every = setup.pullEvery;
-    final bool pullDue = r.pullWanted && (force || r.lastPull == 0 || now - r.lastPull >= setup.pullMinInterval.inMilliseconds);
+    bool push = route.pushes && w.count > 0 && (force || FluentSyncEngine._due(route.window, w.count, w.oldest, w.newest, now));
+    if (route.pushes && w.count > 0 && _FluentSyncEngineAccounts._ruled(r) && !await _askUnmetered()) {
+      push = false;
+      r.held = w.count;
+    } else {
+      r.held = -1;
+    }
     // A retired account (signed out, draining) only sends: nothing of the server is stored for a user who left.
-    final bool pull = route.pulls && !FluentSyncEngine._retired(r) && (pullDue || (every != null && now - r.lastPull >= every.inMilliseconds));
+    final bool pull = await _loadDue(r, force: force);
     if (!push && !pull) return (sent: 0, failed: 0, dead: 0, pulled: 0, failure: null, error: null);
     final FluentSyncStrategy strategy = push && pull ? FluentSyncStrategy.full : (push ? FluentSyncStrategy.push : FluentSyncStrategy.pull);
     final bool worker = runner == FluentSyncRunner.worker;
@@ -199,20 +224,21 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
       stillHeld: stillHeld,
       stop: () async {
         _watch?.moved(progress: true); // asked after a call was answered
-        return halted = r.gone || await _mustStop(r.db, deadline); // gone: its database is closing
+        // gone: its database is closing. A push held to an unmetered network ends when the network changes.
+        return halted = r.gone || await _mustStop(r.db, deadline) || (push && _FluentSyncEngineAccounts._ruled(r) && !await _askUnmetered());
       },
     );
+    r.files += result.files;
+    if (result.rejected > 0) await _reportRefusedRows(r, now);
     // Stopped between two calls (or dropped with the worker): what was done counts, the rest goes with the next run.
-    if (halted || (result.isCancelled && _abandon.isCancelled)) return (sent: result.pushed, failed: 0, dead: 0, pulled: result.pulled, failure: null, error: null);
-    if (result.isSuccess && pull) {
-      r.pullWanted = false;
-      r.lastPull = FluentClock.millis;
-    }
+    if (halted || (result.isCancelled && _abandon.isCancelled)) return (sent: result.pushed, failed: 0, dead: result.rejected, pulled: result.pulled, failure: null, error: null);
+    r.conflicts += result.conflicts;
+    if (result.isSuccess && pull) _loadDone(r);
     if (worker && fluentIsBusy(result.error)) {
       // The app holds the file past the worker's wait (its budget, `busyTimeout`): not a failure of the route, the app
       // comes first. What is not stored yet goes with the app or the next run.
       _gaveWay = true;
-      return (sent: result.pushed, failed: 0, dead: 0, pulled: result.pulled, failure: null, error: null);
+      return (sent: result.pushed, failed: 0, dead: result.rejected, pulled: result.pulled, failure: null, error: null);
     }
     final _Failure? failure = result.isSuccess ? null : _FluentSyncEngineEvents._classify(result.error);
     if (failure == _Failure.network) {
@@ -221,7 +247,26 @@ extension _FluentSyncEngineRun on FluentSyncEngine {
       net.answer();
     }
     if (!result.isSuccess && !result.isCancelled) _reportError(r, result.error ?? FluentSyncException(result.errorMessage ?? 'sync failed', hint: 'Nothing local was lost; the remaining changes are sent with the next sync.'), null, const []);
-    return (sent: result.pushed, failed: result.isSuccess ? 0 : 1, dead: 0, pulled: result.pulled, failure: failure, error: result.isSuccess ? null : result.errorMessage);
+    return (sent: result.pushed, failed: result.isSuccess ? 0 : 1, dead: result.rejected, pulled: result.pulled, failure: failure, error: result.isSuccess ? null : result.errorMessage);
+  }
+
+  /// Hands the rows of [r] the server refused since [since] to `onError` and the log, with their reasons.
+  Future<void> _reportRefusedRows(_Route r, int since) async {
+    final List<Map<String, Object?>> rows = await r.provider.bookkeeping(
+      (ex) => FluentOutboxCore.outboxRows(ex, "WHERE tbl = ? AND kind = 'row' AND status = 'dead' AND last_attempt_at >= ? ORDER BY id LIMIT 200", [r.provider.tableName, since]),
+      write: false,
+    );
+    if (rows.isEmpty) return;
+    final String reasons = {for (final Map<String, Object?> row in rows) row['last_error'] as String? ?? 'refused'}.join('; ');
+    _reportError(
+      r,
+      FluentSyncException(
+        'The server refused ${rows.length} row(s) of "${r.provider.tableName}": $reasons',
+        hint: 'They stay as they are and are not sent again until they change: list them with rejectedChanges(), then edit them, retryRejected() or dropRejected().',
+      ),
+      null,
+      [for (final Map<String, Object?> row in rows) FluentOutboxEntry<Object?>.fromRecord({...row, 'route': r.route.name}, r.provider)],
+    );
   }
 
   /// The app applies the deletions a worker received (as the route's `remoteDeletes` says). Only the keys read here

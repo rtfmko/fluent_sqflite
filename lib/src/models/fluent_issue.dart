@@ -323,6 +323,9 @@ enum FluentIssueKind {
   /// `FluentTableConfig.serverKey` names unknown columns; the primary key is used.
   serverKeyIgnored(FluentIssueType.warning),
 
+  /// `FluentTableConfig.serverVersion` names a column that cannot hold the server's version; it is ignored.
+  serverVersionIgnored(FluentIssueType.warning),
+
   /// Several models were saved at once into a `FluentSingle` table; only the last one was written.
   singleExtraModels(FluentIssueType.warning),
 

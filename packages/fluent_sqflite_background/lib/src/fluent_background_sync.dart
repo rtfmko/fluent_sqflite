@@ -10,6 +10,7 @@ import 'package:fluent_sqflite/fluent_sqflite.dart';
 import 'package:fluent_sqflite/src/internal.dart' show FluentBackgroundLink, FluentDbInternals, FluentIssueKind, FluentLifecycleHooks, FluentLog;
 import 'package:fluent_sqflite/sync.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'background/fluent_background_list.dart';
@@ -77,6 +78,9 @@ abstract final class FluentBackgroundSync {
   /// The unique name of the shared task while it only waits for unsent changes ([FluentWake.whenPending]; Android).
   static const String pendingName = 'fluent_sqflite.sync.pending';
 
+  /// The unique name of the task that waits for an unmetered network, when nothing else is left to send (Android).
+  static const String unmeteredName = 'fluent_sqflite.sync.unmetered';
+
   /// The unique name of the one-off task ([syncWhenOnline]).
   static const String onceName = 'fluent_sqflite.sync.once';
 
@@ -88,7 +92,8 @@ abstract final class FluentBackgroundSync {
   @visibleForTesting
   static const String onceMark = 'fluent_sqflite.once';
 
-  /// The input data that says why a task was started: `pending` ([pendingName]) or `now` ([nowName]).
+  /// The input data that says why a task was started: `pending` ([pendingName]), `unmetered` ([unmeteredName]) or `now`
+  /// ([nowName]).
   @internal
   static const String kindMark = 'fluent_sqflite.kind';
 
@@ -198,6 +203,26 @@ abstract final class FluentBackgroundSync {
     existingWorkPolicy: ExistingWorkPolicy.replace,
   );
 
+  static const MethodChannel _network = MethodChannel('fluent_sqflite_background/network');
+
+  /// Whether the network costs nothing now, for `FluentSyncSetup(unmetered:)`: on Android a network the system does not
+  /// call metered (`ACCESS_NETWORK_STATE`, granted by itself), on iOS one that is not expensive (cellular, a personal
+  /// hotspot) and not in Low Data Mode. Without a network `false`. `true` on the desktop and the web, where it is not
+  /// asked. `false` when the system cannot be asked (a warning in the log).
+  ///
+  /// ```dart
+  /// FluentSyncSetup syncSetup() => FluentSyncSetup(..., unmetered: FluentBackgroundSync.isUnmetered);
+  /// ```
+  static Future<bool> isUnmetered() async {
+    if (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS) return true;
+    try {
+      return await _network.invokeMethod<bool>('unmetered') ?? false;
+    } catch (e, st) {
+      FluentLog.report(e, stackTrace: st, tag: 'background:network');
+      return false;
+    }
+  }
+
   /// The network the tasks wait for (also for tests).
   static NetworkType networkType({required bool requiresNetwork, required bool unmeteredOnly}) =>
       !requiresNetwork ? NetworkType.notRequired : (unmeteredOnly ? NetworkType.unmetered : NetworkType.connected);
@@ -211,6 +236,7 @@ abstract final class FluentBackgroundSync {
       _app.setups.remove('');
     }
     await BackgroundList.or(null, () => _list.remove(all ? null : ''));
+    await BackgroundList.or(null, () => _list.set(BackgroundList.heldKey, '0')); // its task goes too
     await Workmanager().cancelByUniqueName(onceName);
     await _app.start(force: true, unread: waker.cancel);
   }
@@ -308,7 +334,7 @@ abstract final class FluentBackgroundSync {
       if (once && (app == null || result.appCut || app.retryLater || const {FluentSyncSkip.offline, FluentSyncSkip.appActive, FluentSyncSkip.budget}.contains(app.skipped))) return false;
       // A task the system stopped is started again by it, whatever it answers.
       final bool stopped = cancel?.isCancelled ?? false;
-      if (!stopped && (result.retry || result.appCut || (kind == 'pending' && result.pendingLeft))) return false;
+      if (!stopped && (result.retry || result.appCut || (kind == 'pending' && result.pendingLeft) || (kind == 'unmetered' && (result.pendingLeft || result.unmeteredLeft)))) return false;
       // A permanent error (sign-in needed, entries refused) fails the same way on every retry: the task succeeds, the
       // app shows it (FluentAutoSync.status), and the next periodic run or the app tries again.
       return app == null || app.errors.isEmpty || !app.retryLater;
@@ -346,11 +372,24 @@ abstract final class FluentBackgroundSync {
 
   /// The last action of a run: where the system keeps one task for everything (iOS), it stops waiting for unsent changes
   /// once there are none. The app sets it again with its next unsent change; when it is open it was told that the run ends.
+  ///
+  /// Only changes for an unmetered network left: Android gets a task that waits for one; a system with one task (iOS)
+  /// keeps it, and each run looks at the network itself.
   static Future<void> _pendingDone(BackgroundResult result) async {
-    if (waker.pendingEndsItself || result.pendingLeft) return;
+    // For the app, which looks at the queues after a run: what only waits for an unmetered network needs no new task.
+    await BackgroundList.or(null, () => _list.set(BackgroundList.heldKey, !result.pendingLeft && result.unmeteredLeft ? '1' : '0'));
+    if (result.pendingLeft || (waker.pendingEndsItself && !result.unmeteredLeft)) return;
     final BackgroundPlan plan = BackgroundPlan(await BackgroundList.or(const [], _list.entries));
-    if (plan.pending == null) return;
+    final Duration? pending = plan.pending;
+    if (pending == null) return;
     try {
+      if (result.unmeteredLeft) {
+        if (waker.pendingEndsItself) {
+          final FluentWakeRules rules = await BackgroundList.or(const FluentWakeRules(), _list.rules);
+          await waker.waitForPending(pending, FluentWakeRules(unmeteredOnly: true, requiresBatteryNotLow: rules.requiresBatteryNotLow));
+        }
+        return;
+      }
       final Duration? clock = plan.clock;
       await (clock == null ? waker.cancel() : waker.repeat(clock, await BackgroundList.or(const FluentWakeRules(), _list.rules)));
     } catch (e, st) {
@@ -467,6 +506,9 @@ class _AppSide {
     FluentLifecycleHooks.beforeUnsent = (String dbName) async {
       if (spaces.contains(FluentDbInternals.spaceOfDb(dbName).name)) await _arm(pending, clockToo: clockToo);
     };
+    // The last run left only changes for an unmetered network, and their task is set: looking at the files would set the
+    // usual task for them, run after run. A new write still sets it (the hook above).
+    if (FluentBackgroundSync.waker.pendingEndsItself && await BackgroundList.or(null, () => const BackgroundList().setting(BackgroundList.heldKey)) == '1') return;
     for (final String space in spaces) {
       final FluentSyncSetup Function()? setup = setups[space];
       if (setup == null) continue;

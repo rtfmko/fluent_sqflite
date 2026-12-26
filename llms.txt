@@ -23,7 +23,7 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` (models, reads, writes) pl
 - [Relations](skills/fluent-sqflite-relations/SKILL.md): one, oneOwned, many, manyToMany, through, oneOf, auto, relations found in buildJson, loading, attach / detach
 - [Schema changes](skills/fluent-sqflite-schema/SKILL.md): automatic sync, FluentDbMigration, archive, quarantine, planMigrations / onMigrationPlan, schemaReport
 - [Accounts](skills/fluent-sqflite-accounts/SKILL.md): several users in one app: FluentGroup.account, signIn / switchTo / signOut, account:, following and pinned watches, retired accounts and drains, moveAccount, FluentAccountStatus, accountRoutes, workers and secrets per account
-- [Sync](skills/fluent-sqflite-sync/SKILL.md): watchRemote, FluentSyncable push / pull, conflicts, server keys, remote deletes, tombstones, watchSyncStatus, autoSync (state and event routes, windows, reachability), runSync in background workers
+- [Sync](skills/fluent-sqflite-sync/SKILL.md): watchRemote, FluentSyncable push / pull, conflicts, server keys, remote deletes, tombstones, watchSyncStatus, refreshAfter / refresh, online-only tables (FluentTableMode), mergeFields, row versions (serverVersion, optional), "start over" (FluentPullResult.startOver, optional), live data (applyLive), files of rows (keepFile / fileOf / onUpload), autoSync (state and event routes, windows, reachability), runSync in background workers
 - [Testing](skills/fluent-sqflite-testing/SKILL.md): fluent_sqflite_test (FluentTestDb, db.clock, db.settle, issues), benchmark
 - [Troubleshooting](skills/fluent-sqflite-troubleshooting/SKILL.md): FluentErrorCode, FluentIssue kinds, logging, report, performance
 - [Upgrading](skills/fluent-sqflite-upgrade/SKILL.md): renamed / removed members and how to rewrite them
@@ -42,6 +42,7 @@ Imports: `package:fluent_sqflite/fluent_sqflite.dart` (models, reads, writes) pl
 - [Relations](doc/relations.md)
 - [Schema and migrations](doc/schema.md)
 - [Sync](doc/sync.md)
+- [Server contract](doc/server_contract.md) (draft: what a server has to do for sync)
 - [Accounts](doc/accounts.md): several signed-in users, each with its own files
 - [Spaces](doc/spaces.md): databases of a package apart from the app's (FluentSpace), addGroups / addProviders at run time
 - [Performance](doc/performance.md)

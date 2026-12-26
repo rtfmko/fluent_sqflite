@@ -25,6 +25,7 @@ class FluentTask {
     this.executionWeight = 0,
     this.mergedTasks,
     this.committedOnly = false,
+    this.origin,
   });
 
   /// Identifies the queued call (set by the engine).
@@ -70,6 +71,10 @@ class FluentTask {
   /// watchdog never lets it into a running transaction it was not called in (that transaction may still roll back).
   final bool committedOnly;
 
+  /// Who inside the library made the call (`FluentEngine.originKey`), carried to its change events: a `watchRemote` knows
+  /// the writes of its own answer by it. `null` for every other call.
+  final Object? origin;
+
   /// Whether this task carries several merged calls.
   bool get isBatched => mergedTasks != null && mergedTasks!.isNotEmpty;
 
@@ -105,6 +110,7 @@ class FluentTask {
     executionWeight: executionWeight,
     mergedTasks: mergedTasks ?? this.mergedTasks,
     committedOnly: committedOnly,
+    origin: origin,
   );
 
   /// Whether the call changes data.

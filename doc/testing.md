@@ -111,6 +111,25 @@ expect(await notes.trash.count(), 0);
 db.clock.set(DateTime(2026, 1, 1));           // stopped at a fixed moment
 ```
 
+## Network
+
+`db.network` stands between the library and the callbacks of the app (`send`, `onPush` / `onPull`, `fetch` of
+`watchRemote`), so the fake server of a test needs no code for failures:
+
+```dart
+db.network.offline();              // a SocketException, the server is not reached
+await notes.save(Note(id: 1, text: 'written in a tunnel'));
+await sync.syncNow();
+expect(await notes.pendingChanges(), 1);
+db.network.online();
+await sync.syncNow();              // sent
+```
+
+`serverDown()`: HTTP 503. `loseAnswers()`: the server does its work, the answer is lost (the library sends the change again
+with the same key). `mobileData()` / `wifi()`: the network costs money or not (routes with `sendUnmeteredOnly` hold
+their changes on mobile data). `calls: 2` limits each to the next two calls. `reached` / `failed` count the calls. Closing the test
+database brings the network back.
+
 ## Streams
 
 `await db.settle()` waits until no call is queued or running and no change happened for one frame (watch streams

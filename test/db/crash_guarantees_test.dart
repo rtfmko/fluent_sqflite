@@ -216,12 +216,12 @@ void main() {
       final SyncNotes notes = SyncNotes();
       await db.open([notes]);
       await notes.saveAll([SyncNote(text: 'a'), SyncNote(text: 'b'), SyncNote(text: 'c')]);
-      // A push commits twice: first the sent marker (synced_version -1: the server may know the row, it stays pending),
-      // then the accepted versions. A copy between the two holds the state before with some rows marked -1: committed
+      // A push commits twice: first the sent marker (synced_version -1, for a new row -2: the server may know the row, it stays pending),
+      // then the accepted versions. A copy between the two holds the state before with some rows marked: committed
       // and safe (the rows are pushed again; a later delete sends a tombstone).
       String unmarked(String text) => text.replaceAll(RegExp(r'synced_version: -?\d+'), 'synced_version: *');
       bool Function(Map<String, String>) sentMarkedOver(Map<String, String> before) =>
-          (seen) => seen.values.any((t) => t.contains('synced_version: -1')) && seen.keys.every((k) => unmarked(seen[k]!) == unmarked(before[k] ?? ''));
+          (seen) => seen.values.any((t) => t.contains(RegExp(r'synced_version: -[12]'))) && seen.keys.every((k) => unmarked(seen[k]!) == unmarked(before[k] ?? ''));
       await record('push', () => notes.syncWithServer(strategy: FluentSyncStrategy.push, onPush: (_) async => const FluentPushResult.accepted()).then((_) {}), () => notes.db, accept: sentMarkedOver(await snapshotOf(notes.db)));
       await notes.deleteById(1);
       await notes.save(SyncNote(id: 2, text: 'b edited'));

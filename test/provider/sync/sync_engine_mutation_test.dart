@@ -1018,10 +1018,12 @@ void main() {
         await eventually(() => pushes >= 1, 'pushed');
       });
       expect(runs, lessThan(2));
-      expect(pushes, lessThan(4));
+      expect(pushes, 1);
       db.clock.advance(const Duration(minutes: 5));
-      final int before = pushes;
-      await eventually(() => pushes > before, 'tried again later');
+      await sync!.syncNow();
+      expect(pushes, 1, reason: 'the same row would be refused again');
+      await todos.save(Todo(id: 1, title: 'corrected'));
+      await eventually(() => pushes == 2, 'a new change goes again');
     });
 
     test('a file another executor holds is not asked for without a pause', () async {
@@ -1201,14 +1203,14 @@ void main() {
       expect(await states(), ['orders/row/state:sending', 'todos/delete/state:sending', 'todos/row/other:sending']);
     });
 
-    test('a cancelled-looking push (the server refuses a row) marks that row failed with the reason, the others sent', () async {
+    test('a cancelled-looking push (the server refuses a row) marks that row dead with the reason, the others sent', () async {
       await start(setupOf([
         FluentRoute.state<Todo>(window: FluentWindow.immediate, onPush: (b) async => FluentPushResult.accepted(rejected: [for (final Todo t in b.changed) if (t.id == 1) t.id!])),
       ]));
       await todos.saveAll([Todo(id: 1, title: 'a'), Todo(id: 2, title: 'b')]);
       await sync!.syncNow();
       final Map<Object?, FluentOutboxEntry<Object?>> by = {for (final FluentOutboxEntry<Object?> e in await sync!.entries(route: 'state:Todo')) e.rowKey: e};
-      expect((by[1]!.status, by[1]!.lastError), (FluentOutboxStatus.failed, 'rejected by the server'));
+      expect((by[1]!.status, by[1]!.lastError), (FluentOutboxStatus.dead, 'rejected by the server'));
       expect(by[2]!.status, FluentOutboxStatus.sent);
     });
 

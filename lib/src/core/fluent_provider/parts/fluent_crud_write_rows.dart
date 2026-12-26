@@ -206,6 +206,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
       }
     }
 
+    if (!synced && _keepsServer && toUpdate.isNotEmpty) await _keepBeforeSave(ex, [for (final int i in toUpdate) rows[i]], match);
     if (toUpdate.isNotEmpty) {
       final _SlicedBatch updates = _SlicedBatch(_globalConfig, ex, toUpdate.length, keepResults: true);
       // patch: the type tags of the patched fields are merged into the stored ones afterwards (see _mergePatchTags).
@@ -217,7 +218,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
       for (final int i in toUpdate) {
         final Map<String, Object?> set = {
           for (final MapEntry<String, dynamic> e in rows[i].entries)
-            if (!keys.contains(e.key) && !match.contains(e.key) && !(patch && (e.value == null || e.key == meta))) e.key: e.value,
+            if (!keys.contains(e.key) && !match.contains(e.key) && (synced || e.key != _serverVersion) && !(patch && (e.value == null || e.key == meta))) e.key: e.value,
           if (times != null) times.updated: now,
           if (times != null && overExpired.contains(i)) times.created: now,
         };
@@ -232,7 +233,8 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
           // A model without timeToLive keeps the stored expiry of a live row; a row that expired already is made
           // live again (the save renews it: it would stay invisible otherwise).
           if (renews && !rows[i].containsKey(_expiryColumn)) '$expiry = CASE WHEN $expiry <= ${_FluentCrudHelper._sqlNow} THEN NULL ELSE $expiry END',
-          if (!inPlace.contains(i)) ..._versionSet(synced: synced),
+          // A server row over one in the trash: only received, its version stays.
+          if (!inPlace.contains(i)) ..._versionSet(synced: synced) else if (_syncColumns case final sync?) '${sync.mark.quotedIdentifier} = NULLIF(${sync.mark.quotedIdentifier}, $_unseenMark)',
         ];
         if (set.isEmpty && extra.isEmpty) {
           // Nothing to change: a no-op update still tells whether the row exists.
@@ -274,6 +276,7 @@ extension _FluentCrudWriteRows<T extends FluentStorable> on FluentProvider<T> {
         final Map<String, Object?> row = {
           ...rows[i],
           if (times != null) ...{times.created: now, times.updated: now},
+          if (!synced) ?_serverVersion: null, // a new row here, whatever its model was before
           if (sync != null) ...{sync.version: 1, sync.synced: synced ? 1 : 0, sync.changed: synced ? 0 : now, sync.mark: synced ? null : _FluentCrudHelper._newMark()},
         };
         if (row.isEmpty) {

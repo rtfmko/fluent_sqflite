@@ -68,7 +68,7 @@ void main() {
     counter.uninstall();
   });
 
-  Future<List<String>> tempTables() async => [for (final Map<String, Object?> r in await docs.db.rawQuery("SELECT name FROM sqlite_temp_master WHERE type = 'table'")) r['name']! as String];
+  Future<List<String>> tempTables() async => [for (final Map<String, Object?> r in await docs.db.rawQuery("SELECT name FROM sqlite_temp_master WHERE type = 'table' AND name LIKE '%answered%'")) r['name']! as String];
   int created() => counter.statements.where((s) => s.contains('CREATE TABLE temp.')).length;
   Future<List<int>> ids() async => [for (final Doc d in await docs.find(orderBy: 'id')) d.id!];
 

@@ -22,6 +22,7 @@ void main() {
   // Issues (hints, automatic changes, warnings, errors), their routing and report, the diagnostics modes, and the tuner.
   group('diagnostics', () {
     late FluentTestDb db;
+    setUp(() => db = FluentTestDb()); // some tests open none, and may run alone
     late DynamicProvider users;
     final List<FluentIssue> issues = [];
     StreamSubscription<FluentIssue>? sub;

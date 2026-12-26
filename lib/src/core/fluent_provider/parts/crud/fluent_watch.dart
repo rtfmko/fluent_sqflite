@@ -24,6 +24,11 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   ///   builder: (context, snapshot) => TodoList(snapshot.data ?? const []),
   /// );
   /// ```
+  ///
+  /// [refreshAfter]: while the stream is listened to, rows loaded from the server longer ago than this are loaded again
+  /// (in the background, the rows on the device show at once). It needs `FluentDb.autoSync` with a `FluentRoute.state` of
+  /// this table that has `onPull`; the shortest time of all open watches and of the route counts.
+  ///
   /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
   /// `accountRemoved` error when it is deleted); ignored for shared tables.
   Stream<List<T>> watch({
@@ -36,142 +41,40 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
     Duration coalesce = const Duration(milliseconds: 16),
+    Duration? refreshAfter,
     String? account,
   }) {
-    final Stream<List<T>>? elsewhere = otherAccountStream(account, (p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce));
+    final Stream<List<T>>? elsewhere = otherAccountStream(account, (p) => p.watch(where: where, orderBy: orderBy, limit: limit, offset: offset, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce, refreshAfter: refreshAfter));
     if (elsewhere != null) return elsewhere;
     late final StreamController<List<T>> controller;
-    // Re-runs happen in event callbacks, outside the zone of this call: keep its trash scope (withTrash / trash).
-    final _TrashScope scope = _TrashScope.current;
-    StreamSubscription<FluentChangeEvent<dynamic>>? changes;
-    final List<FluentChangeEvent<dynamic>> pending = [];
-    Timer? frame;
-    FluentClockAlarm? expiry; // follows the library clock (a test that moves it sees rows expire)
-    bool running = false;
-    bool dirty = false;
-    // Set by onCancel: nothing runs, emits or arms a timer afterwards (a refresh in flight stops at its next step).
-    bool cancelled = false;
-    // The table was emptied since the last result: with its database gone (`deleteDatabases`) the result is empty.
-    bool cleared = false;
-    Set<String> shown = {};
-    // Tables (not model types: one model may live in several tables or databases) whose changes can alter the result.
-    final Set<String> loaded;
-    final Set<String> watched;
-    final bool selfLoaded;
+    final _LiveQuery<T> query;
     try {
-      loaded = {
-        ..._loadedTables(relations == FluentLoad.none ? 0 : maxDepth, all: relations == FluentLoad.all),
-        ..._relatedTables(where),
-      };
-      watched = {'$dbName/$tableName', ...loaded};
-      // A table whose relations load (or filter by) rows of itself: a changed row may be a child of a shown one.
-      selfLoaded = loaded.contains('$dbName/$tableName');
+      query = _LiveQuery<T>(
+        this,
+        where: where,
+        orderBy: orderBy,
+        limit: limit,
+        offset: offset,
+        includeExpired: includeExpired,
+        relations: relations,
+        maxDepth: maxDepth,
+        policy: policy,
+        coalesce: coalesce,
+        onRows: (rows) => controller.add(rows),
+        onError: (error, stack) => controller.addError(error, stack),
+      );
     } catch (e, s) {
       return Stream<List<T>>.error(e, s); // like every other failure of the stream (a provider that is not registered)
     }
-
-    Future<void> refresh() async {
-      if (cancelled) return;
-      if (running) {
-        dirty = true;
-        return;
-      }
-      running = true;
-      try {
-        do {
-          dirty = false;
-          final List<T> result = await scope.run(() => find(
-            where: where,
-            orderBy: orderBy,
-            limit: limit,
-            offset: offset,
-            includeExpired: includeExpired,
-            relations: relations,
-            maxDepth: maxDepth,
-            policy: policy,
-          ));
-          if (cancelled || controller.isClosed) return;
-          if (!dirty) cleared = false;
-          shown = {for (final T m in result) if (m.primaryKeyValue != null) _tupleKey(m.primaryKeyValue as Object)};
-          controller.add(result);
-          // Rows that expire leave the result without any change event: look again when the next one does.
-          expiry?.cancel();
-          expiry = null;
-          // Not asked while no row of the table can expire (the flag reads hide expired rows by).
-          if (!includeExpired && _mayExpire && result.isNotEmpty) {
-            final int? next = await scope.run(() => _nextExpiry(where, policy));
-            if (next != null && !cancelled && !controller.isClosed && !dirty) {
-              expiry = FluentClockAlarm(next + 1, refresh, tag: '$tableName:watch');
-            }
-          }
-        } while (dirty && !cancelled);
-      } catch (e, s) {
-        if (cancelled || controller.isClosed) return;
-        if (cleared && e is FluentException && const {FluentErrorCode.engineClosed, FluentErrorCode.databaseNotOpen, FluentErrorCode.notInitialized}.contains(e.code)) {
-          shown = {};
-          controller.add(const []);
-        } else {
-          controller.addError(e, s);
-        }
-      } finally {
-        running = false;
-      }
-      // A change that arrived while the failed query ran: the error ended the loop, the change still counts.
-      if (dirty && !cancelled) unawaited(refresh());
-    }
-
-    // Whether [events] can change the result (see the doc above); errors count as "yes".
-    Future<bool> affects(List<FluentChangeEvent<dynamic>> events) async {
-      // With an offset, a change in front of the window moves it; with self-loading relations, a changed row may be
-      // a loaded child: neither shows in the keys of the result.
-      if (offset != null || selfLoaded) return true;
-      final List<Object> keys = [];
-      for (final FluentChangeEvent<dynamic> event in events) {
-        if (event.table != tableName || event.dbName != dbName || event.items.isEmpty) return true;
-        for (final Object? item in event.items) {
-          final Object? key = item is FluentStorable ? item.primaryKeyValue : null;
-          if (key == null || shown.contains(_tupleKey(key))) return true;
-          keys.add(key);
-        }
-      }
-      if (keys.length > 500) return true;
-      try {
-        return await scope.run(() => count(where: _scoped(where, keysFilter(keys)), includeExpired: includeExpired, policy: policy)) > 0;
-      } catch (e) {
-        // Cannot tell whether the change matters: query again (safe, only costs one read).
-        FluentLog.debug('Relevance check of a change failed; the watch reads again: $e', tag: '$tableName:watch');
-        return true;
-      }
-    }
-
-    Future<void> onFrame() async {
-      frame = null;
-      if (cancelled) return;
-      final List<FluentChangeEvent<dynamic>> batch = [...pending];
-      pending.clear();
-      if (running) {
-        dirty = true;
-      } else if (await affects(batch) && !cancelled) {
-        await refresh();
-      }
-    }
-
+    final _WatchLoads loads = _WatchLoads(this, refreshAfter, others: () => query.loadedProviders, onError: (e, s) => controller.addError(e, s), start: () {
+      query.follow();
+      unawaited(query.refresh());
+    });
     controller = StreamController<List<T>>(
-      onListen: () {
-        changes = FluentEngine().changeStream.where((e) => watched.contains('${e.dbName}/${e.table}')).listen((event) {
-          if (cancelled) return;
-          if (event.kind == FluentChangeKind.clear && event.table == tableName && event.dbName == dbName) cleared = true;
-          pending.add(event);
-          frame ??= Timer(coalesce, onFrame);
-        });
-        refresh();
-      },
+      onListen: loads.open,
       onCancel: () {
-        cancelled = true;
-        pending.clear();
-        frame?.cancel();
-        expiry?.cancel();
-        return changes?.cancel();
+        loads.close();
+        return query.stop();
       },
     );
     return controller.stream;
@@ -195,8 +98,11 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
 
   /// Tables (`db/table`) the relations a read loads come from, [depth] levels deep: every target of a `oneOf`, the link
   /// model of a `through` relation; lazy relations only with [all].
-  Set<String> _loadedTables(int depth, {required bool all}) {
-    final Set<String> tables = {};
+  Set<String> _loadedTables(int depth, {required bool all}) => {for (final FluentProvider p in _loadedProviders(depth, all: all)) '${p.dbName}/${p.tableName}'};
+
+  /// The providers of [_loadedTables].
+  List<FluentProvider> _loadedProviders(int depth, {required bool all}) {
+    final Set<FluentProvider> tables = Set.identity();
     // Level by level, every table once: [depth] may be any number, and relations may form cycles.
     final Set<String> seen = {'$dbName/$tableName'};
     List<FluentProvider> level = [this];
@@ -206,16 +112,16 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
         for (final FluentRelationLink l in p._links) {
           if (l.relation.lazy && !all) continue;
           final FluentProvider? linkModel = l.linkModel;
-          if (linkModel != null) tables.add('${linkModel.dbName}/${linkModel.tableName}');
+          if (linkModel != null) tables.add(linkModel);
           for (final FluentProvider t in l.type == FluentRelationType.oneOf ? l.targets.values : [l.target]) {
-            tables.add('${t.dbName}/${t.tableName}');
+            tables.add(t);
             if (seen.add('${t.dbName}/${t.tableName}')) next.add(t);
           }
         }
       }
       level = next;
     }
-    return tables;
+    return tables.toList();
   }
 
   /// The result of [query] now, and again after every committed change of this table, of a table its relations
@@ -231,10 +137,15 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   ///   builder: (context, s) => Text('${s.data ?? 0}'),
   /// );
   /// ```
+  ///
+  /// [refreshAfter]: while the stream is listened to, rows loaded from the server longer ago than this are loaded again
+  /// (in the background, the rows on the device show at once). It needs `FluentDb.autoSync` with a `FluentRoute.state` of
+  /// this table that has `onPull`; the shortest time of all open watches and of the route counts.
+  ///
   /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
   /// `accountRemoved` error when it is deleted); ignored for shared tables.
-  Stream<R> watchValue<R>(Future<R> Function() query, {List<FluentProvider> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), String? account}) {
-    final Stream<R>? elsewhere = otherAccountStream(account, (p) => p.watchValue<R>(query, alsoOn: alsoOn, coalesce: coalesce));
+  Stream<R> watchValue<R>(Future<R> Function() query, {List<FluentProvider> alsoOn = const [], Duration coalesce = const Duration(milliseconds: 16), Duration? refreshAfter, String? account}) {
+    final Stream<R>? elsewhere = otherAccountStream(account, (p) => p.watchValue<R>(query, alsoOn: alsoOn, coalesce: coalesce, refreshAfter: refreshAfter));
     if (elsewhere != null) return elsewhere;
     late final StreamController<R> controller;
     StreamSubscription<FluentChangeEvent<dynamic>>? changes;
@@ -265,7 +176,7 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
       try {
         do {
           dirty = false;
-          final R result = await query();
+          final R result = await FluentOnlineGate.locally(query);
           if (cancelled || controller.isClosed) return;
           if (!emitted || !_sameValue(result, last)) {
             emitted = true;
@@ -282,8 +193,7 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
       if (dirty && !cancelled) unawaited(refresh());
     }
 
-    controller = StreamController<R>(
-      onListen: () {
+    final _WatchLoads loads = _WatchLoads(this, refreshAfter, others: () => alsoOn, onError: (e, s) => controller.addError(e, s), start: () {
         changes = FluentEngine().changeStream.where((e) => watched.contains('${e.dbName}/${e.table}')).listen((_) {
           if (cancelled) return;
           frame ??= Timer(coalesce, () {
@@ -292,8 +202,11 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
           });
         });
         refresh();
-      },
+      });
+    controller = StreamController<R>(
+      onListen: loads.open,
       onCancel: () {
+        loads.close();
         cancelled = true;
         frame?.cancel();
         return changes?.cancel();
@@ -344,6 +257,11 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
   /// ```dart
   /// StreamBuilder<Order?>(stream: orders.watchById(orderId), builder: (context, s) => OrderCard(s.data));
   /// ```
+  ///
+  /// [refreshAfter]: while the stream is listened to, rows loaded from the server longer ago than this are loaded again
+  /// (in the background, the rows on the device show at once). It needs `FluentDb.autoSync` with a `FluentRoute.state` of
+  /// this table that has `onPull`; the shortest time of all open watches and of the route counts.
+  ///
   /// [account] pins the stream to that account's database (see [FluentDb.watch]: silent while it is closed, an
   /// `accountRemoved` error when it is deleted); ignored for shared tables.
   Stream<T?> watchById(
@@ -353,9 +271,10 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
     int maxDepth = 1,
     ExecutionPolicy policy = const ExecutionPolicy(),
     Duration coalesce = const Duration(milliseconds: 16),
+    Duration? refreshAfter,
     String? account,
   }) {
-    final Stream<T?>? elsewhere = otherAccountStream(account, (p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce));
+    final Stream<T?>? elsewhere = otherAccountStream(account, (p) => p.watchById(id, includeExpired: includeExpired, relations: relations, maxDepth: maxDepth, policy: policy, coalesce: coalesce, refreshAfter: refreshAfter));
     if (elsewhere != null) return elsewhere;
     if (id == null) return Stream<T?>.value(null);
     final FluentFilter byKey;
@@ -372,6 +291,254 @@ extension FluentWatch<T extends FluentStorable> on FluentProvider<T> {
       maxDepth: maxDepth,
       policy: policy,
       coalesce: coalesce,
+      refreshAfter: refreshAfter,
     ).map((found) => found.isEmpty ? null : found.first);
+  }
+}
+
+/// The server side of one watch: it starts the query (at once; for an online-only table after its rows were loaded, and
+/// not before a load succeeded) and keeps the tables marked as watched until [close].
+final class _WatchLoads {
+  _WatchLoads(this._provider, this._after, {required this.others, required this.start, required this.onError});
+
+  final FluentProvider _provider;
+  final Duration? _after;
+
+  /// The other providers the result is read from.
+  final List<FluentProvider> Function() others;
+
+  /// Starts the query; called once.
+  final void Function() start;
+  final void Function(Object error, StackTrace stack) onError;
+  void Function()? _end;
+  bool _started = false, _closed = false;
+
+  void _start() {
+    if (_started || _closed) return;
+    _started = true;
+    start();
+  }
+
+  void open() {
+    final FluentOnlineGate? gate = _provider._onlineGate;
+    if (gate == null || FluentOnlineGate._isLocal) {
+      _start();
+    } else {
+      gate.read().then((_) => _start(), onError: (Object e, StackTrace s) {
+        if (!_started && !_closed) onError(e, s); // the next load that succeeds starts the query
+      });
+    }
+    if (!_closed) _end = FluentLoadWatch.open(_provider, _after, others: others(), onLoaded: Zone.current.bindCallback(_start));
+  }
+
+  void close() {
+    _closed = true;
+    _end?.call();
+  }
+}
+
+/// A query that runs again when its result may have changed: the core of [FluentWatch.watch], also used by
+/// `watchRemote`, which decides itself when the first run happens and what an event says about the rows.
+///
+/// Responsibilities: follow the change events of every table the result reads ([follow]), read once per frame of
+/// changes ([refresh]), look again when a shown row expires, and stop everything at once ([stop]).
+final class _LiveQuery<T extends FluentStorable> {
+  /// Throws when the relations of the provider cannot be read (it is not registered).
+  _LiveQuery(
+    this._provider, {
+    required this.where,
+    required this.orderBy,
+    required this.limit,
+    this.offset,
+    required this.includeExpired,
+    required this.relations,
+    required this.maxDepth,
+    required this.policy,
+    this.coalesce = const Duration(milliseconds: 16),
+    required this.onRows,
+    required this.onError,
+    this.ignores,
+  }) : _loaded = {
+         ..._provider._loadedTables(relations == FluentLoad.none ? 0 : maxDepth, all: relations == FluentLoad.all),
+         ..._provider._relatedTables(where),
+       };
+
+  final FluentProvider<T> _provider;
+
+  /// The providers the loaded relations of the result come from.
+  List<FluentProvider> get loadedProviders => _provider._loadedProviders(relations == FluentLoad.none ? 0 : maxDepth, all: relations == FluentLoad.all);
+
+  final FluentFilter? where;
+  final String? orderBy;
+  final int? limit;
+  final int? offset;
+  final bool includeExpired;
+  final FluentLoad relations;
+  final int maxDepth;
+  final ExecutionPolicy policy;
+
+  /// Changes within this time cause one read.
+  final Duration coalesce;
+
+  /// Gets every result; [onError] gets the error of a failed read.
+  final void Function(List<T> rows) onRows;
+  final void Function(Object error, StackTrace stack) onError;
+
+  /// Changes that cause no read (the owner reads by itself after them).
+  final bool Function(FluentChangeEvent<dynamic> event)? ignores;
+
+  // Re-runs happen in event callbacks, outside the zone of the call: keep its trash scope (withTrash / trash).
+  final _TrashScope _scope = _TrashScope.current;
+
+  // Tables (not model types: one model may live in several tables or databases) whose changes can alter the result.
+  final Set<String> _loaded;
+  late final String _own = '${_provider.dbName}/${_provider.tableName}';
+
+  // A table whose relations load (or filter by) rows of itself: a changed row may be a child of a shown one.
+  late final bool _selfLoaded = _loaded.contains(_own);
+
+  StreamSubscription<FluentChangeEvent<dynamic>>? _changes;
+  final List<FluentChangeEvent<dynamic>> _pending = [];
+  Timer? _frame;
+  FluentClockAlarm? _expiry; // follows the library clock (a test that moves it sees rows expire)
+  Completer<void>? _running;
+  bool _dirty = false;
+
+  // Set by [stop]: nothing runs, emits or arms a timer afterwards (a refresh in flight stops at its next step).
+  bool _stopped = false;
+
+  // The table was emptied since the last result: with its database gone (`deleteDatabases`) the result is empty.
+  bool _cleared = false;
+
+  // [refreshNow] waits for the running read: that one does not repeat itself, the waiting one sees every change.
+  bool _awaited = false;
+  Set<String> _shown = {};
+
+  /// Reads again from now on when a change may alter the result.
+  void follow() {
+    _changes ??= FluentEngine().changeStream.where((e) => (_own == '${e.dbName}/${e.table}' || _loaded.contains('${e.dbName}/${e.table}')) && !(ignores?.call(e) ?? false)).listen((event) {
+      if (_stopped) return;
+      if (event.kind == FluentChangeKind.clear && event.table == _provider.tableName && event.dbName == _provider.dbName) _cleared = true;
+      _pending.add(event);
+      _frame ??= Timer(coalesce, _onFrame);
+    });
+  }
+
+  /// Stops for good.
+  Future<void>? stop() {
+    _stopped = true;
+    _pending.clear();
+    _frame?.cancel();
+    _expiry?.cancel();
+    return _changes?.cancel();
+  }
+
+  /// Reads and emits; a call while a read runs makes that one read once more. `false` when the last read failed.
+  Future<bool> refresh() async {
+    if (_stopped) return false;
+    if (_running != null) {
+      _dirty = true;
+      return true;
+    }
+    final Completer<void> running = _running = Completer<void>();
+    bool ok = true;
+    try {
+      do {
+        _dirty = false;
+        final List<T> result = await _scope.run(() => FluentOnlineGate.locally(() => _provider.find(
+          where: where,
+          orderBy: orderBy,
+          limit: limit,
+          offset: offset,
+          includeExpired: includeExpired,
+          relations: relations,
+          maxDepth: maxDepth,
+          policy: policy,
+        )));
+        if (_stopped) return false;
+        if (!_dirty) _cleared = false;
+        _shown = {for (final T m in result) if (m.primaryKeyValue != null) _tupleKey(m.primaryKeyValue as Object)};
+        onRows(result);
+        // Rows that expire leave the result without any change event: look again when the next one does.
+        _expiry?.cancel();
+        _expiry = null;
+        // Not asked while no row of the table can expire (the flag reads hide expired rows by), or nobody follows.
+        if (!includeExpired && _changes != null && _provider._mayExpire && result.isNotEmpty) {
+          final int? next = await _scope.run(() => _provider._nextExpiry(where, policy));
+          if (next != null && !_stopped && !_dirty) _expiry = FluentClockAlarm(next + 1, refresh, tag: '${_provider.tableName}:watch');
+        }
+      } while (_dirty && !_stopped && !_awaited);
+    } catch (e, s) {
+      ok = false;
+      if (_stopped) return false;
+      if (_cleared && e is FluentException && const {FluentErrorCode.engineClosed, FluentErrorCode.databaseNotOpen, FluentErrorCode.notInitialized}.contains(e.code)) {
+        _shown = {};
+        onRows(const []);
+      } else {
+        onError(e, s);
+      }
+    } finally {
+      _running = null;
+      running.complete();
+    }
+    // A change that arrived while the failed query ran: the error ended the loop, the change still counts.
+    if (_dirty && !_stopped && !_awaited) unawaited(refresh());
+    return ok;
+  }
+
+  /// One read that sees everything written until now, after the one that may run: [before] runs just before it (the
+  /// owner switches there what its events say). `false` when it failed or the query was stopped.
+  Future<bool> refreshNow([void Function()? before]) async {
+    _awaited = true;
+    try {
+      while (_running != null) {
+        await _running!.future;
+      }
+    } finally {
+      _awaited = false;
+    }
+    if (_stopped) return false;
+    before?.call();
+    // The changes that wait for their frame are in this read.
+    _pending.clear();
+    _frame?.cancel();
+    _frame = null;
+    return refresh();
+  }
+
+  Future<void> _onFrame() async {
+    _frame = null;
+    if (_stopped) return;
+    final List<FluentChangeEvent<dynamic>> batch = [..._pending];
+    _pending.clear();
+    if (_running != null) {
+      _dirty = true;
+    } else if (await _affects(batch) && !_stopped) {
+      await refresh();
+    }
+  }
+
+  /// Whether [events] can change the result (see [FluentWatch.watch]); errors count as "yes".
+  Future<bool> _affects(List<FluentChangeEvent<dynamic>> events) async {
+    // With an offset, a change in front of the window moves it; with self-loading relations, a changed row may be
+    // a loaded child: neither shows in the keys of the result.
+    if (offset != null || _selfLoaded) return true;
+    final List<Object> keys = [];
+    for (final FluentChangeEvent<dynamic> event in events) {
+      if (event.table != _provider.tableName || event.dbName != _provider.dbName || event.items.isEmpty) return true;
+      for (final Object? item in event.items) {
+        final Object? key = item is FluentStorable ? item.primaryKeyValue : null;
+        if (key == null || _shown.contains(_tupleKey(key))) return true;
+        keys.add(key);
+      }
+    }
+    if (keys.length > 500) return true;
+    try {
+      return await _scope.run(() => FluentOnlineGate.locally(() => _provider.count(where: _provider._scoped(where, _provider.keysFilter(keys)), includeExpired: includeExpired, policy: policy))) > 0;
+    } catch (e) {
+      // Cannot tell whether the change matters: query again (safe, only costs one read).
+      FluentLog.debug('Relevance check of a change failed; the watch reads again: $e', tag: '${_provider.tableName}:watch');
+      return true;
+    }
   }
 }

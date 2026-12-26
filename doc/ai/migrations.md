@@ -516,3 +516,20 @@ These compile unchanged but act differently; check the code that depends on them
 * `signOut()` with `delete` no longer drops the unsent changes of an earlier sign-in (`signIn(fresh: true)`); `deleteNow` and
   `removeAccount` do. A damaged account registry no longer fails `init` with `databaseCorrupt`: it is set aside and a new one is made
   (`accountsRecreated`) (2.0.0-dev.8.4).
+* `watchRemote` keeps the rows that changed while `fetch` ran and stores the rest; before, the answer overwrote them. `fetch` can be
+  called up to two more times for one stream (another isolate wrote, or a related table the answer carries changed). A paged answer
+  emits after its first page and at the end, not after each page; the last page and its deletions are one transaction; paged
+  `replace` deletes permanently, like a single answer (2.0.0-dev.9).
+* `watchRemote`: local changes are emitted while `fetch` runs (phase `fetching`): a `switch` or test that counts events sees more of
+  them. `clearCacheOn` also resets the `since` of `syncWithServer`. Every stored answer counts for `maxAge`. A stream of an account's
+  provider object made without `account:` ends its load with `failed` (`syncCancelled`) when the active account changes (2.0.0-dev.9).
+* A row the server refused (`FluentPushResult.accepted(rejected:)`) is not sent again by the next `syncWithServer`: it waits until it
+  changes, or `retryRejected()`. It is not in `pendingChanges()` / `status.pending` any more but in `FluentSyncStatus.rejected` and
+  `rejectedChanges()`; its push record is `FluentOutboxStatus.dead`, before `failed`. A server that refused rows only for a while answers with
+  `FluentPushResult.failed` or a 5xx instead (2.0.0-dev.9).
+* A row created and deleted for good before the server heard of it is not sent, nor is a new row in the trash. A route that must see every
+  step (a journal) sets `FluentRoute.event(collapse: false)` (2.0.0-dev.9).
+* A row whose new parent row (a relation) is not on the server yet, or was refused, waits while the others go. A server that takes
+  children before their parents: `waitForParents: false` on the route (2.0.0-dev.9).
+* Changes made before `FluentDb.autoSync` starts, or after its `stop()`, reach the event routes; before, they were lost to them. A table
+  that must not record them: `FluentTableConfig(queueBeforeSync: false)` (2.0.0-dev.9).

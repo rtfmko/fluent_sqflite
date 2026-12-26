@@ -256,7 +256,7 @@ void main() {
           .last;
       expect(page, 2);
       expect(last.phase, FluentRemotePhase.failed);
-      expect((await codes.findAll()).map((c) => c.code), containsAll(['keep', 'p1', 'p2']), reason: 'the pages were stored, the delete was refused');
+      expect((await codes.findAll()).map((c) => c.code), unorderedEquals(['keep', 'p1']), reason: 'the first page was stored; the last one comes with its deletions, which were refused');
       expect(issuesOf(db, FluentIssueKind.syncStoreFailed), hasLength(1));
     });
 
@@ -277,7 +277,7 @@ void main() {
       expect(last.phase, FluentRemotePhase.failed);
       expect(last.hasError, isTrue);
       expect(issuesOf(db, FluentIssueKind.syncStoreFailed), hasLength(1));
-      expect((await codes.findAll()).map((c) => c.code), containsAll(['p1', 'p2']));
+      expect((await codes.findAll()).map((c) => c.code), unorderedEquals(['keep', 'p1']), reason: 'the last page and its fetch time are one transaction');
     });
 
     test('maxAge: a failed bookkeeping write of a single answer is a failed event too', () async {

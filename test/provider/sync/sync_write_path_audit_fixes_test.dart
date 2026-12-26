@@ -143,13 +143,13 @@ void main() {
       expect(await items.pendingSyncCount(), 1, reason: 'the edit waits for the next push');
     });
 
-    test('refused rows of the attempt are failed, accepted ones sent; many rows stay one statement per chunk', () async {
+    test('refused rows of the attempt are dead, accepted ones sent; many rows stay one statement per chunk', () async {
       await items.saveAll([for (int i = 1; i <= 600; i++) Item(id: i, name: 'n$i')]);
       counter.reset();
       await items.syncWithServer(strategy: FluentSyncStrategy.push, batchSize: null, onPush: (b) async => const FluentPushResult<Item>.accepted(rejected: [3]));
       final List<Map<String, Object?>> records = await items.outboxRecords();
       expect(records.where((r) => r['status'] == 'sent'), hasLength(599));
-      expect(records.where((r) => r['status'] == 'failed').single['last_error'], 'rejected by the server');
+      expect(records.where((r) => r['status'] == 'dead').single['last_error'], 'rejected by the server');
       final int recordUpdates = counter.batchStatements.where((s) => s.startsWith('UPDATE __fluent_outbox SET status = ')).length;
       expect(recordUpdates, lessThanOrEqualTo(4), reason: 'chunks of keys, not one statement per row');
     });

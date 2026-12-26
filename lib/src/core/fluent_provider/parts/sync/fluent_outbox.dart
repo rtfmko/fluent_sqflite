@@ -9,7 +9,7 @@ part of '../../fluent_provider.dart';
 @internal
 class FluentEventCapture {
   /// Creates a capture (by the sync engine).
-  const FluentEventCapture(this.route, this.when, {this.coalesce = false});
+  const FluentEventCapture(this.route, this.when, {this.coalesce = false, this.after = const [], this.collapse = true, this.waitsForParents = true});
 
   /// The route name.
   final String route;
@@ -19,7 +19,19 @@ class FluentEventCapture {
 
   /// Whether a new entry replaces the waiting (not taken) entries of the same row and route.
   final bool coalesce;
+
+  /// The routes this one goes after: together they are one description of the row ([collapse] looks at all of them).
+  final List<String> after;
+
+  /// Whether the entries of a row the server never got are dropped when the row is deleted.
+  final bool collapse;
+
+  /// Whether an entry waits while a parent row is not on the server, and the entries of child rows wait for this route.
+  final bool waitsForParents;
 }
+
+/// See [FluentOutboxCore.pendingWindow].
+typedef FluentPendingWindow = ({int count, int oldest, int newest, int blocked, int rejected});
 
 /// Captures registered per provider instance, and how deep a capturing write is nested (the outermost one captures).
 final Expando<List<FluentEventCapture>> _eventCaptures = Expando('fluentEventCaptures');
@@ -70,7 +82,12 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
 
   /// Registers the event routes of this provider (the sync engine, before any write of the run).
   @internal
-  void setEventCaptures(List<FluentEventCapture> captures) => _eventCaptures[this] = captures.isEmpty ? null : List.unmodifiable(captures);
+  void setEventCaptures(List<FluentEventCapture> captures) =>
+      _eventCaptures[this] = captures.isNotEmpty ? List.unmodifiable(captures) : ((_queuesEarly[this] ?? false) ? FluentEarlyChanges._captures : null);
+
+  /// Whether this table records its changes for event routes that are not known yet ([FluentEarlyChanges]).
+  @internal
+  bool get recordsEarly => _queuesEarly[this] ?? false;
 
   List<FluentEventCapture>? get _captures => _eventCaptures[this];
 
@@ -152,7 +169,9 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   }
 
   /// Pairs [before] / [after] by key, asks every capture and inserts the entries (one per matching change and route).
-  Future<void> _captureChanges(DatabaseExecutor ex, List<FluentEventCapture> captures, List<Map<String, Object?>> before, List<Map<String, Object?>> after, {List<String>? order, String? oldKey}) async {
+  ///
+  /// [madeAt]: when the change was made, for one recorded before auto sync started ([FluentEarlyChanges]).
+  Future<void> _captureChanges(DatabaseExecutor ex, List<FluentEventCapture> captures, List<Map<String, Object?>> before, List<Map<String, Object?>> after, {List<String>? order, String? oldKey, int? madeAt}) async {
     // [oldKey]: the key the (one) old row is paired under, when its key changed.
     final Map<String, Map<String, Object?>> old = {for (final Map<String, Object?> r in before) oldKey ?? _keyText(idFromRow(r)!): r};
     final Map<String, Map<String, Object?>> now = {for (final Map<String, Object?> r in after) _keyText(idFromRow(r)!): r};
@@ -163,6 +182,7 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
       for (final String k in now.keys) if (!old.containsKey(k) && !ordered.contains(k)) k,
     ];
     if (keys.isEmpty) return;
+    if (identical(captures, FluentEarlyChanges._captures)) return _recordEarly(ex, keys, old, now);
     final List<T> oldModels = _mapRowsSync([for (final String k in keys) ?old[k]]);
     final List<T> newModels = _mapRowsSync([for (final String k in keys) ?now[k]]);
     final Map<String, T> oldBy = {};
@@ -174,11 +194,15 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
     }
     final Batch writes = ex.batch();
     bool any = false;
-    final int at = FluentClock.millis;
+    final int at = madeAt ?? FluentClock.millis;
+    await _ensureOutboxOnce(ex);
+    final Map<String, List<_UnsentLife>> unsent = await _unsentLives(ex, captures, [for (final String k in keys) if (now[k] == null) FluentSyncCore._encodeKey(_dartIdOf(old[k]!)!)]);
+    final Map<String, List<_ParentWait>> parents = await _unsentParents(ex, captures, old, now);
     for (final String k in keys) {
       final Map<String, Object?> row = now[k] ?? old[k]!;
       if (now[k] != null && old[k] != null && _sameRow(old[k]!, now[k]!)) continue; // nothing changed
       final String rowKey = FluentSyncCore._encodeKey(_dartIdOf(row)!);
+      final Set<_UnsentLife> collapsed = {};
       for (final FluentEventCapture c in captures) {
         bool hit;
         try {
@@ -197,12 +221,21 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
           );
         }
         if (!hit) continue;
+        // The server never heard of this row: neither its creation nor its deletion is sent.
+        final _UnsentLife? life = now[k] == null ? unsent[rowKey]?.where((l) => l.routes.contains(c.route)).firstOrNull : null;
+        if (life != null) {
+          if (collapsed.add(life)) {
+            life.drop(writes);
+            any = true;
+          }
+          continue;
+        }
         final String op = now[k] == null ? 'delete' : (old[k] == null ? 'insert' : 'update');
         final String entryKey = _newEntryKey();
         if (c.coalesce) {
           // One entry for the changes not sent yet; its operation is what the server has to do: an insert stays an
           // insert, an insert deleted again is nothing, a delete followed by an insert is an update.
-          const String waiting = "tbl = ? AND kind = 'event' AND row_key = ? AND route = ? AND status = 'pending' AND attempts = 0";
+          const String waiting = "tbl = ? AND kind = 'event' AND row_key = ? AND route = ? AND status = 'pending' AND attempts = 0 AND version IS NULL";
           writes.rawInsert(
             'INSERT INTO $_outboxTable (tbl, kind, row_key, route, status, attempts, created_at, entry_key, payload, op) '
             "SELECT ?, 'event', ?, ?, 'pending', 0, ?, ?, ?, o FROM (SELECT CASE (SELECT op FROM $_outboxTable WHERE $waiting ORDER BY id DESC LIMIT 1) "
@@ -217,11 +250,19 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
             [tableName, rowKey, c.route, at, entryKey, _encodeStoredRow(row), op],
           );
         }
+        if (c.waitsForParents) {
+          for (final _ParentWait w in parents[k] ?? const <_ParentWait>[]) {
+            writes.rawInsert(
+              'INSERT OR IGNORE INTO $_waitsTable (entry_id, tbl, route, row_key) '
+              "SELECT id, ?, ?, ? FROM $_outboxTable WHERE kind = 'event' AND tbl = ? AND route = ? AND row_key = ? AND entry_key = ?",
+              [w.table, w.route, w.rowKey, tableName, c.route, rowKey, entryKey],
+            );
+          }
+        }
         any = true;
       }
     }
     if (!any) return;
-    await _ensureOutboxOnce(ex);
     await writes.commit(noResult: true);
   }
 
@@ -236,19 +277,28 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
       if (!_FluentBigRows.isRowTooBig(e)) rethrow;
     }
     final List<Map<String, Object?>> records = await ex.rawQuery('SELECT $_smallOutboxColumns, LENGTH(CAST(payload AS BLOB)) AS bytes FROM $_outboxTable $tail', args);
-    final int chunk = FluentProviderInternals.chunkBytes;
     final List<Map<String, Object?>> rows = [];
     for (final Map<String, Object?> record in records) {
       final int? length = record['bytes'] as int?;
-      final BytesBuilder bytes = BytesBuilder(copy: false);
-      for (int start = 1; length != null && start <= length; start += chunk) {
-        final Object? part = (await ex.rawQuery('SELECT SUBSTR(CAST(payload AS BLOB), ?, $chunk) AS v FROM $_outboxTable WHERE id = ?', [start, record['id']])).firstOrNull?['v'];
-        if (part is! Uint8List) break;
-        bytes.add(part);
-      }
-      if (bytes.length == (length ?? 0)) rows.add({...record, 'payload': length == null ? null : utf8.decode(bytes.takeBytes(), allowMalformed: true)}..remove('bytes'));
+      final String? payload = await textInChunks(ex, _outboxTable, 'payload', length, 'id = ?', [record['id']]);
+      if (length == null || payload != null) rows.add({...record, 'payload': payload}..remove('bytes'));
     }
     return rows;
+  }
+
+  /// The text in [column] of the one row matching [where] ([length] bytes long), read in chunks that fit into Android's
+  /// window; `null` when it is `NULL` or the row went away meanwhile.
+  @internal
+  static Future<String?> textInChunks(DatabaseExecutor ex, String table, String column, int? length, String where, List<Object?> args) async {
+    if (length == null) return null;
+    final int chunk = FluentProviderInternals.chunkBytes;
+    final BytesBuilder bytes = BytesBuilder(copy: false);
+    for (int start = 1; start <= length; start += chunk) {
+      final Object? part = (await ex.rawQuery('SELECT SUBSTR(CAST($column AS BLOB), ?, $chunk) AS v FROM $table WHERE $where', [start, ...args])).firstOrNull?['v'];
+      if (part is! Uint8List) break;
+      bytes.add(part);
+    }
+    return bytes.length == length ? utf8.decode(bytes.takeBytes(), allowMalformed: true) : null;
   }
 
   static const String _smallOutboxColumns =
@@ -303,21 +353,36 @@ extension FluentOutboxCore<T extends FluentStorable> on FluentProvider<T> {
   Future<R> _ownTask<R>(Future<R> Function() call) =>
       Future.sync(() => FluentTransactionScope.of(dbName) != null ? call() : FluentEngine().asLibraryTask(dbName, call));
 
-  /// The waiting changes of a state route: rows and deletions not pushed yet, the oldest and newest change (epoch ms;
-  /// 0 when unknown).
+  /// The count of rows waiting (`pending`) and refused (`rejected`) in a file that may be older than the models: [tableSql]
+  /// is its `CREATE TABLE`.
   @internal
-  Future<({int count, int oldest, int newest})> pendingWindow() => _ownTask(() => _run<({int count, int oldest, int newest})>(
+  String unsentCountSql(String tableSql) {
+    final String from = 'FROM ${tableName.quotedIdentifier} WHERE ';
+    if (!tableSql.contains(_syncColumns!.changed)) return 'SELECT COUNT(*) AS pending, 0 AS rejected $from${_unsynced.whereClause}';
+    final String changed = _syncColumns!.changed.quotedIdentifier;
+    final bool trash = _softDeleteColumn != null && tableSql.contains(_softDeleteColumn);
+    return 'SELECT SUM($changed >= 0) AS pending, SUM($changed < 0) AS rejected $from${(trash || _softDeleteColumn == null ? _unsettled : _unsynced).whereClause}';
+  }
+
+  /// The waiting changes of a state route: rows and deletions that may be pushed now (`count`), their oldest and newest
+  /// change (epoch ms; 0 when unknown), the rows that wait for a parent the server does not have (`blocked`) and the ones the
+  /// server refused (`rejected`).
+  @internal
+  Future<FluentPendingWindow> pendingWindow() => _ownTask(() => _run<FluentPendingWindow>(
     FluentDbAction.relationRead,
     data: () async {
       final ({String version, String synced, String changed, String mark}) c = _syncColumns!;
       final String at = c.changed.quotedIdentifier;
+      final String table = tableName.quotedIdentifier;
       final Map<String, Object?> rows = (await executor.rawQuery(
-        'SELECT COUNT(*) AS n, MIN($at) AS o, MAX($at) AS m FROM ${tableName.quotedIdentifier} WHERE ${c.version.quotedIdentifier} > ${c.synced.quotedIdentifier}',
+        'SELECT SUM(CASE WHEN t >= 0 AND NOT w THEN 1 END) AS n, MIN(CASE WHEN t >= 0 AND NOT w THEN t END) AS o, MAX(CASE WHEN t >= 0 AND NOT w THEN t END) AS m, '
+        'SUM(CASE WHEN t >= 0 AND w THEN 1 END) AS b, SUM(CASE WHEN t < 0 THEN 1 END) AS r '
+        'FROM (SELECT $at AS t, ${_waitsForParent(table) ?? '0'} AS w FROM $table WHERE ${_unsettled.whereClause})',
       )).first;
       final Map<String, Object?> gone = (await executor.rawQuery('SELECT COUNT(*) AS n, MIN(deleted_at) AS o, MAX(deleted_at) AS m FROM $_tombstoneTable WHERE tbl = ?', [tableName])).first;
       final int n = (rows['n'] as int? ?? 0) + (gone['n'] as int? ?? 0);
       final List<int> times = [for (final Object? v in [rows['o'], rows['m'], gone['o'], gone['m']]) if (v is int && v > 0) v];
-      return (count: n, oldest: times.isEmpty ? 0 : times.reduce(math.min), newest: times.isEmpty ? 0 : times.reduce(math.max));
+      return (blocked: rows['b'] as int? ?? 0, rejected: rows['r'] as int? ?? 0, count: n, oldest: times.isEmpty ? 0 : times.reduce(math.min), newest: times.isEmpty ? 0 : times.reduce(math.max));
     },
   ));
 

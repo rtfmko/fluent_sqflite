@@ -115,6 +115,7 @@ extension _FluentCrudDelete<T extends FluentStorable> on FluentProvider<T> {
     if (!synced && _eventCaptures[this] != null && (_captureDepth[this] ?? 0) == 0) return _capturing(ex, where, () => _hardDeleteWhere(ex, where), deletes: true);
     // Sync: the server learns about the deletion with the next push — also of owned children the cascade removes.
     if (!synced) await _writeTombstones(ex, where);
+    if (_keepsServer) await _dropServerRows(ex, [for (final Object id in await _keysWhere(ex, where)) FluentSyncCore._encodeKey(id)]);
     await _polymorphicCascade(ex, where, synced: synced);
     await _prepareCascade(ex, where, synced: synced, visited: {});
     final int count = await ex.delete(tableName.quotedIdentifier, where: _FluentCrudHelper._clause(where), whereArgs: _args(where));
@@ -258,9 +259,10 @@ extension _FluentCrudDelete<T extends FluentStorable> on FluentProvider<T> {
   FluentFilter _deletedBefore(Duration olderThan) {
     final String column = _softDeleteColumn!;
     FluentFilter deleted = FluentFilter.isNotNull(column.quotedIdentifier);
-    // Sync: a deletion the server has not received yet stays in the trash until it is pushed.
+    // Sync: a deletion the server has not received yet stays in the trash until it is pushed; a row the server never heard of
+    // (synced_version 0) has nothing to push.
     final ({String version, String synced, String changed, String mark})? sync = _syncColumns;
-    if (sync != null) deleted = deleted.and(FluentFilter('${sync.version.quotedIdentifier} <= ${sync.synced.quotedIdentifier}'));
+    if (sync != null) deleted = deleted.and(FluentFilter('${sync.version.quotedIdentifier} <= ${sync.synced.quotedIdentifier} OR ${sync.synced.quotedIdentifier} = 0'));
     if (olderThan <= Duration.zero) return deleted;
     final DateTime now = FluentClock.now();
     // A period reaching before the earliest DateTime (e.g. "keep forever" as a huge Duration) matches no row.

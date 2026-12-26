@@ -420,7 +420,7 @@ void main() {
       );
       expect(result.isSuccess, isTrue);
       expect(result.rejected, 7);
-      expect(await items.pendingChanges(), 7);
+      expect((await items.pendingChanges(), (await items.rejectedChanges()).length), (0, 7));
     });
   });
 

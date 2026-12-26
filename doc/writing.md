@@ -190,7 +190,7 @@ made after it see the empty tables.
 ## Backups
 
 ```dart
-await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main);
+await FluentDb.backup(join(backupDir, 'app.db'), dbKey: AppDb.main); // without the files of keepFile
 ```
 
 `backup` pauses the queue, merges the write-ahead log into the database file, lets SQLite write a copy

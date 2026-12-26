@@ -104,6 +104,7 @@ With several databases, statics take `dbKey:` when a model lives in more than on
 | `dateTimeFormat` | `FluentDateTimeFormat.timestamp` (default, epoch ms), `timestampMicros` (epoch µs, exact) or `iso8601` text |
 | `storeEnumsAsNames` | enums stored by name (default) or index |
 | `serverKey` | columns that match server rows (sync) |
+| `serverVersion` | nullable column with the server's version of a row, for servers that detect conflicts (optional) |
 | `trashRetention`, `indexReferences`, `autoRelations`, `fullText` | override the database / global value |
 
 ```dart

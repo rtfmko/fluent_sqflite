@@ -283,7 +283,7 @@ void main() {
       expect(await notes.pendingChanges(), 0);
     });
 
-    test('rows rejected in one batch do not block the others and stay pending', () async {
+    test('rows rejected in one batch do not block the others and stay refused', () async {
       final FluentSyncResult<PNote> result = await notes.syncWithServer(
         strategy: FluentSyncStrategy.push,
         onPush: (batch) async => FluentPushResult.accepted(rejected: [for (final PNote n in batch.changed) if (n.id == 7 || n.id == 600) n.id!]),
@@ -291,7 +291,7 @@ void main() {
       expect(result.isSuccess, isTrue);
       expect(result.pushed, 1198);
       expect(result.rejected, 2);
-      expect(await notes.pendingChanges(), 2);
+      expect((await notes.rejectedChanges()).map((r) => r.model.id), [7, 600]);
     });
 
     test('a failure in batch 2 keeps batch 1 synced; the next sync sends the rest', () async {
@@ -437,7 +437,7 @@ void main() {
       expect(counts, [10, 10, 10], reason: 'nothing is deleted before the last page');
       expect(events.last.phase, FluentRemotePhase.fresh);
       expect((await items.findAll(orderBy: 'id')).map((r) => r.uid).toList(), ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7']);
-      expect(events.where((e) => e.isFetching).length, greaterThanOrEqualTo(3), reason: 'a fetching event follows each stored page');
+      expect([for (final e in events) (e.phase.name, e.items.length)], [('cached', 10), ('fetching', 10), ('fetching', 10), ('fresh', 7)], reason: 'the first page shows at once, the others together at the end');
     });
 
     test('a page that fails keeps the stored pages and deletes nothing', () async {

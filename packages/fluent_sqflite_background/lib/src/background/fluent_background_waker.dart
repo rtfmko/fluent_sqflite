@@ -51,6 +51,9 @@ abstract interface class FluentBackgroundWaker {
   /// Wakes the app once, [after] from now at the earliest, and again later while a run says it did not send
   /// everything. One that waits already stays as it is. Completes once the system has it: the first unsent change is
   /// committed after that.
+  ///
+  /// With [FluentWakeRules.unmeteredOnly] it may be a second task next to the first: a run asks for it when only changes
+  /// of routes with `sendUnmeteredOnly` are left.
   Future<void> waitForPending(Duration after, FluentWakeRules rules);
 
   /// Whether the task of [waitForPending] is one of its own that ends with a successful run. When not, a run that leaves
@@ -102,10 +105,11 @@ class FluentWorkmanagerWaker implements FluentBackgroundWaker {
       if (!await Workmanager().isScheduledByUniqueName(FluentBackgroundSync.periodicName)) await repeat(after, rules);
       return;
     }
+    // A name of its own: the task for changes that may use any network must not wait for Wi-Fi with this one.
     await Workmanager().registerOneOffTask(
-      FluentBackgroundSync.pendingName,
+      rules.unmeteredOnly ? FluentBackgroundSync.unmeteredName : FluentBackgroundSync.pendingName,
       FluentBackgroundSync.taskName,
-      inputData: const {FluentBackgroundSync.kindMark: 'pending'},
+      inputData: {FluentBackgroundSync.kindMark: rules.unmeteredOnly ? 'unmetered' : 'pending'},
       initialDelay: after,
       constraints: _constraints(rules),
       existingWorkPolicy: ExistingWorkPolicy.keep,
@@ -126,6 +130,8 @@ class FluentWorkmanagerWaker implements FluentBackgroundWaker {
   @override
   Future<void> cancel() async {
     await Workmanager().cancelByUniqueName(FluentBackgroundSync.periodicName);
-    if (!_ios) await Workmanager().cancelByUniqueName(FluentBackgroundSync.pendingName);
+    if (_ios) return;
+    await Workmanager().cancelByUniqueName(FluentBackgroundSync.pendingName);
+    await Workmanager().cancelByUniqueName(FluentBackgroundSync.unmeteredName);
   }
 }

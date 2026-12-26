@@ -75,8 +75,8 @@ void main() {
     db.clock.advance(const Duration(minutes: 1));
     await notes.deleteById(2);
     final int first = t0.add(const Duration(minutes: 1)).millisecondsSinceEpoch;
-    expect(await notes.pendingWindow(), (count: 2, oldest: first, newest: first + 60000));
-    expect(await memos.pendingWindow(), (count: 0, oldest: 0, newest: 0));
+    expect(await notes.pendingWindow(), (count: 2, oldest: first, newest: first + 60000, blocked: 0, rejected: 0));
+    expect(await memos.pendingWindow(), (count: 0, oldest: 0, newest: 0, blocked: 0, rejected: 0));
   });
 
   test('a reset of one table keeps the deletions another table waits to send', () async {

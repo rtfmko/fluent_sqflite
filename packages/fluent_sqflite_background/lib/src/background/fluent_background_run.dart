@@ -81,6 +81,9 @@ class BackgroundResult {
   /// Something still waits to be sent, and the shared task is the one that waits for it.
   bool pendingLeft = false;
 
+  /// Only changes that wait for an unmetered network are left (`sendUnmeteredOnly`).
+  bool unmeteredLeft = false;
+
   /// What ran.
   final List<FluentWakeUpItem> items = [];
 }
@@ -578,7 +581,10 @@ class BackgroundRun {
       if (j.sync?.wake != FluentWake.whenPending || j.setup == null) continue;
       // Ran without a wish to be tried again: what is left cannot be sent now (refused, no route for it).
       final FluentSyncRunReport? r = j.report;
-      if (r != null && r.skipped == null && !r.retryLater && !j.cut) continue;
+      if (r != null && r.skipped == null && !r.retryLater && !j.cut) {
+        if (r.waitingForUnmetered > 0) _result.unmeteredLeft = true;
+        continue;
+      }
       if (await _unsent(j)) {
         _result.pendingLeft = true;
         return;

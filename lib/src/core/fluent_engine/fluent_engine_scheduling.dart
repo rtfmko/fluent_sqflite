@@ -173,8 +173,11 @@ extension _FluentEngineScheduling on FluentEngine {
     }
   }
 
-  static FluentChangeEvent<dynamic> _event(FluentProvider provider, FluentDbAction action, List<dynamic> items, [Object? tag]) =>
-      FluentChangeEvent<dynamic>(modelType: provider.modelType, table: provider.tableName, dbName: provider.dbName, kind: action.changeKind, items: items, tag: tag);
+  static FluentChangeEvent<dynamic> _event(FluentProvider provider, FluentDbAction action, List<dynamic> items, {Object? tag, Object? origin}) {
+    final FluentChangeEvent<dynamic> event = FluentChangeEvent<dynamic>(modelType: provider.modelType, table: provider.tableName, dbName: provider.dbName, kind: action.changeKind, items: items, tag: tag);
+    if (origin != null) FluentEngine._origins[event] = origin;
+    return event;
+  }
 
   /// Gives [task] an id and its scheduling weight, remembers the caller's zone (and the task as the head of
   /// [collapseKey]), queues it and completes with its result.

@@ -236,7 +236,6 @@ void main() {
 
     final Map<int, String> current = {};
     final List<({int row, String status})> expected = [];
-    bool capturing = true;
     final List<Future<List<Object?>>> workers = [];
     final List<Isolate> hung = [];
     int workerNo = 0;
@@ -282,7 +281,7 @@ void main() {
               final int id = f.intIn(1, 12);
               final String status = f.pick(const ['new', 'paid', 'done']);
               await orders.save(Order(id: id, status: status));
-              if (capturing && current[id] != status) expected.add((row: id, status: status));
+              if (current[id] != status) expected.add((row: id, status: status));
               current[id] = status;
             }
             if (f.chance(0.3)) await todos.save(Todo(id: f.intIn(10, 12), title: 'local $step'));
@@ -308,7 +307,7 @@ void main() {
                 final int id = f.intIn(1, 12);
                 final String status = f.pick(const ['new', 'paid', 'done']);
                 await orders.save(Order(id: id, status: status));
-                if (capturing && current[id] != status) expected.add((row: id, status: status));
+                if (current[id] != status) expected.add((row: id, status: status));
                 current[id] = status;
               }
               for (int i = 0; i < f.intIn(1, 3); i++) {
@@ -326,13 +325,9 @@ void main() {
             if (sync != null) {
               await sync.stop();
               sync = null;
-              capturing = false;
             }
           case 'start':
-            if (sync == null) {
-              sync = await FluentDb.autoSync(appSetup);
-              capturing = true;
-            }
+            sync ??= await FluentDb.autoSync(appSetup);
           case 'sync':
             await sync?.syncNow();
           case 'clock':

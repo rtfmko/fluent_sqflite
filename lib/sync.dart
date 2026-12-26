@@ -8,8 +8,8 @@ library;
 
 export 'src/internal.dart'
     show
-        FluentSyncSetup, FluentRoute, FluentSend, FluentSendResult, FluentSendOutcome, FluentSyncBatch,
-        FluentPushResult, FluentPullRequest, FluentPullResult, FluentConflictPolicy, FluentAutoSync,
+        FluentSyncSetup, FluentRoute, FluentTableMode, FluentSend, FluentSendResult, FluentSendOutcome, FluentSyncBatch, FluentUpload,
+        FluentPushResult, FluentRejectedChange, FluentPullRequest, FluentPullResult, FluentConflictPolicy, FluentAutoSync,
         FluentAutoSyncStatus, FluentSyncProgress, FluentSyncResult, FluentSyncError, FluentSyncState,
         FluentSyncStatus, FluentSyncStrategy, FluentRemoteDeleteBehavior, FluentRemoteStore, FluentCancelToken,
         FluentOutboxEntry, FluentOutboxStatus, FluentAfterSignOut, FluentReachability, FluentSyncStats,
